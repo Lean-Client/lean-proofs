@@ -22,6 +22,7 @@
   "rewrites": [
     { "source": "/mcp", "destination": "/api/mcp" },
     { "source": "/agents", "destination": "/agents.html" },
+    { "source": "/amm-v2", "destination": "/index.html" },
     {
       "source": "/(.*)",
       "has": [

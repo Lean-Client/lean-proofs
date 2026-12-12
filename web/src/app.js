@@ -9,6 +9,8 @@ import { Connection, Keypair, PublicKey, SystemProgram, Transaction, Transaction
 import { getWallets } from "@wallet-standard/app";
 import * as M from "./market.js";
 import * as V from "./verify.js";
+import { featured,showEvidence } from "./ammPage.js";
+import { ammEvidence } from "./ammEvidence.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "./pkg.js";
 import { positionPanel } from "./positions.js";
 import * as FV from "./farmverify.js";
@@ -911,6 +913,7 @@ function renderDir(filterChanged = false) {
   const focus = document.activeElement?.closest(".dlist a.drow")?.href;
   const previous = $("dmore").hidden || !$("dlistUnproven").children.length;
   const all = dir.programs, query = dfilters.q.trim(), q = query.toLowerCase(), exactAddress = M.isKey(query);
+  const hasFeature=featured(dfilters,exactAddress);
   $("dsListed").textContent = dir.loaded ? all.length : "–";
   $("dsFrozen").textContent = dir.loaded ? all.filter(evidence.frozen).length : "–";
   $("dsProven").textContent = dir.loaded ? all.filter(evidence.proven).length : "–";
@@ -922,10 +925,10 @@ function renderDir(filterChanged = false) {
   $("dClear").hidden = !filtered;
   $("dClear").textContent = dfilters.evidence ? `${$("dEvidence").selectedOptions[0].text} ×` : "Clear filters";
   $("dClear").setAttribute("aria-label", dfilters.evidence ? `Remove ${$("dEvidence").selectedOptions[0].text} filter` : "Clear filters");
-  $("dCount").textContent = dir.loaded ? `${list.length}${filtered ? ` of ${all.length}` : ""} program${(filtered ? all : list).length === 1 ? "" : "s"}` : "";
+  $("dCount").textContent = hasFeature && q && !list.length ? "1 proof collection" : dir.loaded ? `${list.length}${filtered ? ` of ${all.length}` : ""} program${(filtered ? all : list).length === 1 ? "" : "s"}` : "";
   const empty = !dir.loaded ? ($("dStatus") ? "" : '<span class="spin"></span>Loading the directory…') : !all.length ? 'No programs listed yet. <a href="/#list">List a program</a>'
     : `No programs match these filters. <button type="button" class="linkbtn" id="dReset">Clear filters</button>`;
-  $("dlist").innerHTML = proven.length ? dirHead + proven.map(dirRow).join("") : list.length || !empty ? "" : `<div class="empty-state">${empty}</div>`;
+  $("dlist").innerHTML = proven.length ? dirHead + proven.map(dirRow).join("") : list.length || !empty || (hasFeature && q) ? "" : `<div class="empty-state">${empty}</div>`;
   $("dmore").hidden = !rest.length;
   $("dmoreN").textContent = String(rest.length);
   $("dlistUnproven").innerHTML = rest.length ? dirHead + rest.map(dirRow).join("") : "";
@@ -1001,7 +1004,10 @@ async function loadProgram(arg) {
 const readAt = (f) => (f ? `Read ${rel(f.read_at)}${f.read_slot ? `, at slot ${Number(f.read_slot).toLocaleString("en-US")}` : ""} · ${date(f.read_at)}` : "Not read yet");
 function renderProgram() {
   if (!curProg) { $("program").innerHTML = `<div class="empty-state">Loading…</div>`; return; }
-  const back = `<a class="back" href="/">← The directory</a>`;
+  const isAmm = (curProg.data?.program?.address ?? curProg.address) === ammEvidence.program &&
+    (curProg.data?.program?.cluster ?? curProg.cluster ?? "mainnet-beta") !== "devnet";
+  const back = `<a class="back" href="/">← The directory</a>` + (isAmm ?
+    `<a class="av-feature" href="/amm-v2"><span class="av-desc"><b>Lean AMM v2</b><span>Check the deployed program and replay its proofs.</span></span><span class="av-link">View evidence →</span></a>` : "");
   if (curProg.missing) {
     const ok = M.isKey(curProg.address);
     $("program").innerHTML = `${back}<div class="bhead"><h1>Not listed</h1></div><div class="card panel" style="max-width:720px">
@@ -1117,7 +1123,7 @@ function renderProgram() {
     <div class="program-context">
       ${isOldFarm(p) ? `<div class="msg warn"><b>Superseded reference farm.</b> This frozen program still handles claims and exits for existing positions.</div>` : ""}
       ${launchVenue(p) ? `<div class="msg warn"><b>The Lean Proofs launch program · ${esc(launchVenue(p))} · under review</b>
-        <p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} Individual Lean source proofs cover some launch rules. Full Finalize and LockLp coverage is pending. There is no proof here for the deployed launch bytecode. <a href="/launch">Browse presales →</a></p></div>` : ""}
+        <p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} Individual Lean source proofs cover some launch rules. Full Finalize and LockLp coverage is pending. There is no proof here for the deployed launch bytecode. <a href="https://launch.leanclient.app/">Browse presales →</a></p></div>` : ""}
       ${isRefFarm(p) ? `<div class="msg warn"><b>Reference farm · under review</b>
         <p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} The farm's Lean source and its deployed bytecode are distinct proof targets. Check the level on each property below.</p></div>` : ""}
       ${p.description || p.url ? `<details class="listing-info"><summary>Details from the lister · self-described</summary><p>${esc(p.description || "")} ${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener nofollow ugc">${esc(p.url)} ↗</a>` : ""}</p></details>` : ""}
@@ -1230,12 +1236,13 @@ function arrived() { oldLink(); $("main").focus({ preventScroll: true }); if (vi
 function go(href) { history.pushState(null, "", href); arrived(); }
 document.addEventListener("click", (e) => {
   const a = e.target.closest?.('a[href^="/"]');
-  if (a?.pathname === "/agents" || !a || a.target || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  if (a?.pathname === "/agents" || !a || a.hasAttribute("download") || a.target || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   e.preventDefault(); go(a.getAttribute("href"));
 });
 async function refreshView(force = false) {
   const [v, arg] = viewOf();
   try {
+    if (v === "amm") await showEvidence(cfg.verify?.["mainnet-beta"] || [],force);
     if (v === "dir") { await loadDir(force); $("dStatus")?.remove(); renderDir(); }
     if (v === "program") {
       if ((!curProg || curProg.key !== arg || force) && !await loadProgram(arg)) return;
@@ -1251,7 +1258,7 @@ async function refreshView(force = false) {
   } catch (e) {
     if (v === "bounty") $("bounty").innerHTML = `<a class="back" href="/bounties">← All bounties</a><div class="empty-state">${esc(e.message)}</div>`;
     else if (v === "program") $("program").innerHTML = `<a class="back" href="/">← The directory</a><div class="empty-state">${esc(e.message)}</div>`;
-    else if (v === "launch") { if (!force) $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a><div class="empty-state">${esc(e.message)}</div>`; }
+    else if (v === "launch") { if (!force) $("launch").innerHTML = `<a class="back" href="https://launch.leanclient.app/">← Launches</a><div class="empty-state">${esc(e.message)}</div>`; }
     else if (v === "dir" && viewOf()[0] === "dir") {
       if (!$("dStatus")) $("dlist").insertAdjacentHTML("beforebegin", `<div id="dStatus" class="msg warn" role="alert">
         ${dir.loaded ? "Couldn’t refresh. Showing the last directory read." : "Couldn’t load the directory."}
@@ -1282,7 +1289,7 @@ function route() {
   const [v, arg] = viewOf();
   document.title = LAUNCH_HOST ? LAUNCH_TITLE : TITLES[v];
   for (const s of document.querySelectorAll(".view")) s.hidden = s.id !== `view-${v}`;
-  const tab = LAUNCH_HOST ? ({ new: "lnew", mine: "lmine", check: "lcheck" }[String(arg || "").split("/")[0]] || "llist") : { bounty: "browse", program: "dir" }[v] || v;
+  const tab = LAUNCH_HOST ? ({ new: "lnew", mine: "lmine", check: "lcheck" }[String(arg || "").split("/")[0]] || "llist") : { bounty: "browse", program: "dir", amm:"dir" }[v] || v;
   for (const a of document.querySelectorAll(".tabs a")) { if (a.dataset.view === tab) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
   if (v === "bounty" && cur?.b.address !== arg) { cur = null; renderBounty(); }
   if (v === "program" && curProg?.key !== arg) { curProg = null; renderProgram(); }
@@ -1290,7 +1297,7 @@ function route() {
   if (v !== "mine" && $("positions")) $("positions").open = false;
   updateNetwork();
   const chip = () => { if (viewOf()[0] === v) updateNetwork(); };
-  const done = v === "launch" ? LAUNCH.show(arg, "nav").then(chip).catch((e) => { $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a><div class="empty-state">${esc(e.message)}</div>`; }) : refreshView().then(chip);
+  const done = v === "launch" ? LAUNCH.show(arg, "nav").then(chip).catch((e) => { $("launch").innerHTML = `<a class="back" href="https://launch.leanclient.app/">← Launches</a><div class="empty-state">${esc(e.message)}</div>`; }) : refreshView().then(chip);
   if (v === "dir" && arg) {
     const target = $(arg);
     if (target instanceof HTMLDetailsElement) target.open = true;
@@ -1303,7 +1310,7 @@ function route() {
 }
 addEventListener("popstate", arrived);
 setInterval(() => { for (const el of document.querySelectorAll("[data-until]")) el.textContent = rel(Number(el.dataset.until)); }, 1000);
-setInterval(() => { if (document.visibilityState === "visible" && !document.querySelector("dialog[open]") && !["post"].includes(viewOf()[0]) && !(viewOf()[0] === "dir" && document.activeElement?.closest?.("#list")) && viewOf()[0] !== "program") refreshView(true); }, 20000);
+setInterval(() => { if (document.visibilityState === "visible" && !document.querySelector("dialog[open]") && !["post"].includes(viewOf()[0]) && !(viewOf()[0] === "dir" && document.activeElement?.closest?.("#list")) && !["program","amm"].includes(viewOf()[0])) refreshView(true); }, 20000);
 
 $("connect").onclick = async () => {
   if (user) { try { await wallet.features["standard:disconnect"]?.disconnect(); } catch {} wallet = account = user = null; store.set("lpm.wallet", ""); onWallet(); return; }

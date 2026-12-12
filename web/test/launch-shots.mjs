@@ -288,6 +288,8 @@ for (const vp of ["desktop", "mobile"]) {
   check(`${vp}: wizard, pool: an unlocked LP is said in red`, (await tab.locator("#wPanel .msg.bad").filter({ hasText: "can remove the pool's liquidity" }).count()) === 1);
   await tab.click('[data-lp="0"]'); await tab.waitForTimeout(200);
   await tab.click(`[data-venue="${LV.DAMM}"]`); await tab.waitForTimeout(300);
+  await tab.locator("#ecAfter").evaluate(el=>{el.open=true;});
+  check(`${vp}: no constant product illustration for the bounded DAMM`, /Meteora/.test(await tab.innerText("#ecPoolOpen")) && !(await tab.isVisible("#ecPoolSimulator")));
   await tab.check("#wAnti"); await tab.waitForTimeout(300);
   check(`${vp}: wizard, Meteora: the trading fee, an anti-sniper fee (start and minutes), the dynamic fee, fees in SOL only`, (await tab.locator("#wDFee").count()) === 1 && (await tab.locator("#wAStart").count()) === 1 && (await tab.locator("#wQOnly").isChecked()));
   await tab.uncheck("#wAnti"); await tab.waitForTimeout(200);
@@ -383,10 +385,10 @@ for (const vp of ["desktop", "mobile"]) {
 {
   const { ctx, tab } = await open("desktop", "blue", false);
   await tab.goto(`${page0}/`); await tab.waitForSelector("#dlist a.drow, #dlistUnproven a.drow", { timeout: 20000 });
-  check("the front page links to the launches; the nav has a Launch tab", (await tab.locator('a.callout[href="/launch"]').count()) === 1 && (await tab.locator('.tabs a[href="/launch"]').count()) === 1);
+  check("the directory callout and navigation both open the Launch site", (await tab.locator('a.callout[href="https://launch.leanclient.app/"]').count()) === 1 && (await tab.locator('.tabs a[href="https://launch.leanclient.app/"]').count()) === 1);
   check("the directory labels the launch program's rows", /launch program · Raydium CPMM/i.test(await tab.locator("#view-dir").textContent()));
   await tab.goto(`${page0}/p/${LA.cpmm}/devnet`); await tab.waitForSelector("#program .fgrid", { timeout: 20000 });
-  check("the launch program's page says what it is and links to its launches", (await tab.locator('#program a[href="/launch"]').count()) === 1 && /The Lean Proofs launch program/.test(await tab.locator("#program").innerText()));
+  check("the launch program's page says what it is and links to its launches", (await tab.locator('#program a[href="https://launch.leanclient.app/"]').count()) === 1 && /The Lean Proofs launch program/.test(await tab.locator("#program").innerText()));
   await shot(tab, "launch-program-row-desktop");
   await ctx.close();
 }

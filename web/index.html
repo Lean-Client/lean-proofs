@@ -25,7 +25,7 @@
     <a class="brand" href="/" aria-label="Lean Proofs"><svg viewBox="0 0 643 602" aria-hidden="true"><use href="#lc"/></svg><span>Lean Proofs</span></a>
     <nav class="tabs" aria-label="Pages">
       <a href="/" data-view="dir">Directory</a>
-      <a href="/launch" data-view="launch">Launch</a>
+      <a href="https://launch.leanclient.app/">Launch</a>
       <a class="amm-link" href="https://amm.leanclient.app/">AMM</a>
       <a href="/bounties" data-view="browse">Bounties</a>
       <details class="more-nav"><summary>More</summary>
@@ -83,9 +83,10 @@
     </div>
     <div class="directory-note"><span>Anyone can list a program. Check the address before you rely on a name.</span>
       <div class="filter-state"><button type="button" id="dClear" hidden></button><span id="dCount" role="status"></span></div></div>
+    <div id="ammFeature" hidden></div>
     <div class="dlist" id="dlist"></div>
     <details id="dmore"><summary>Listed, unproven <span id="dmoreN"></span></summary><div class="dlist" id="dlistUnproven"></div></details>
-    <a class="callout" href="/launch"><span>Looking for a token presale?</span><b>Explore Lean Launch →</b></a>
+    <a class="callout" href="https://launch.leanclient.app/"><span>Looking for a token presale?</span><b>Explore Lean Launch →</b></a>
 
     <div class="sec" id="read" tabindex="-1"><h2>How to read this</h2>
       <div class="read">
@@ -153,6 +154,7 @@
   </section>
 
   <!-- ======================= one program ======================= -->
+  <section hidden class="view" id="view-amm"></section>
   <section hidden class="view" id="view-program"><div id="program"></div></section>
 
   <!-- ======================= the fair-presale launches (web/src/launchpage.js) ======================= -->
@@ -267,7 +269,7 @@
     <nav aria-label="More">
       <a href="/#read">How to read this</a>
       <a href="https://github.com/MidTermDev/lean-proofs" target="_blank" rel="noopener">GitHub</a>
-      <a href="/launch">Launches</a>
+      <a href="https://launch.leanclient.app/">Launches</a>
       <a href="https://amm.leanclient.app" target="_blank" rel="noopener">Lean AMM</a>
       <a href="https://leanclient.app/verify" target="_blank" rel="noopener">Lean Verify</a>
       <a href="https://leanclient.app/" target="_blank" rel="noopener">Lean Client</a>

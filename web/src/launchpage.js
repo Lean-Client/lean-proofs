@@ -1,4 +1,5 @@
 import { icon } from "./ui.js";
+import { presaleView,clearScenario } from "./presaleView.js";
 import { readDraft } from "./draft.js";
 // The fair-presale launches (lean-launch): `/launch` lists them by phase, `/launch/<launch>[/<cluster>]` is one launch
 // (its phases, the raise against its caps, the price, the connected wallet's share, the allocation table, the venue,
@@ -236,6 +237,7 @@ export function launchPage(x) {
       <p>One final price for everyone. Check the terms on Solana before you contribute, or set up your own presale.</p>
       <div class="hero-links">
         ${clusters().length ? `<a class="primary" href="${B}/new${B && net ? `/${esc(net)}` : ""}">${icon("plus")}Launch your token</a>` : ""}
+        ${clusters().length ? `<a class="ec-jump" href="${B}/new${B && net ? `/${esc(net)}` : ""}#price">Preview a raise</a>` : ""}
         <button type="button" id="lGuideToggle" aria-controls="lGuide" aria-expanded="${guideOpen}">${icon("book")}How it works ${icon("down")}</button>
       </div>
     </div>
@@ -633,6 +635,7 @@ export function launchPage(x) {
     if (!cur || cur.address !== address) { $("launch").innerHTML = `${back}<div class="bhead"><h1 class="addr">${esc(address)}</h1></div><div class="empty-state"><span class="spin"></span>Reading the launch from the chain…</div>`; return; }
     if (cur.missing) { $("launch").innerHTML = `${back}<div class="bhead"><h1 class="addr">${esc(address)}</h1></div><div class="empty-state">This address is not a launch of a pinned launch program${cluster ? ` on ${esc(clusterName(cluster))}` : ""}.${cur.why && !/belongs to|no account|not an announced/.test(cur.why) ? ` (${esc(cur.why)})` : ""}</div>`; return; }
     const r = cur, l = r.l, c = r.cluster, p = LV.phase(l, r.now), qd = l.quoteDecimals, q = qsym(l), supply = l.tPresale + l.tPool + l.tTeam + l.tProtocol, nv = Object.keys(r.verified || {}).length;
+    const economics=presaleView(l,{key:l.mint+"-"+r.address,now:r.now});
     $("launch").innerHTML = `${back}
       <div class="bhead lhead">${avatar(r.name, l.mint, true)}<div><h1>${plainName(r)}${r.name?.symbol ? ` <small>${esc(r.name.symbol)}</small>` : ""}</h1>
         <div class="row">${phasePill(p)}${clusterChip(c)}<span class="chip">${esc(VENUE_PICK[l.venue]?.[0] || LV.VENUES[l.venue])}</span><span class="chip">${q}</span>${l.protocol ? '<span class="chip">protocol handover</span>' : ""}</div></div>
@@ -642,6 +645,7 @@ export function launchPage(x) {
         ${heroCard(r)}
         <aside class="side">${youCard(r)}</aside>
         <div class="lcol">
+        ${economics?.body||""}
         ${trustHtml(r)}
         <h2 class="ldh">Presale details</h2>
         <div class="ldxs">
@@ -655,6 +659,7 @@ export function launchPage(x) {
         ${dx("On-chain accounts", "Every address, read straight from the chain", chainCard(r))}</div></div></div>`;
     for (const d of document.querySelectorAll("#launch details.ldx")) d.ontoggle = () => { openDx[d.querySelector("summary b").textContent] = d.open; };
     for (const d of document.querySelectorAll("#launch details.ldx")) if (openDx[d.querySelector("summary b").textContent]) d.open = true;
+    economics?.bind($("pricePreview"));
     wire(r);
   }
   // ---- sending: every transaction built by launchverify.js from a fresh direct read, shown in words first ----
@@ -896,6 +901,7 @@ export function launchPage(x) {
   const isWizard = () => x.route()[0] === "launch" && parseRoute(x.route()[1]).view === "new";
   const creating = () => W.tm.mode === "new" && !W.tm.made;
   function resetWizard(cluster) {
+    clearScenario("draft");
     const seq = (W.seq || 0) + 1;
     clearTimeout(W.t);
     clearTimeout(W.tt);
@@ -915,11 +921,37 @@ export function launchPage(x) {
       if (pos != null && target.setSelectionRange) target.setSelectionRange(pos, end);
     };
   }
+  // The planner also works before a mint exists. Never copy a suggested cap
+  // or a tentative supply into the transaction plan.
+  function draftProjection(pl) {
+    if (!W.step || W.soft.includes(",") || W.hard.includes(",")) return null;
+    const prospective=creating() && !pl.m;
+    let solved=pl.solved, decimals=pl.m?.decimals;
+    if (prospective) {
+      decimals=Number(W.tm.decimals);
+      if (!Number.isInteger(decimals) || decimals<0 || decimals>9) return null;
+      const supply=parse(W.tm.supply,decimals);
+      const team=pctBps(W.teamPct), protocol=W.handover?pctBps(W.protoPct):0n;
+      if (!supply || team==null || team>1000n || protocol==null || protocol>=9000n || !pl.bps || pl.bps>9500) return null;
+      solved=LV.solveTable(supply,supply*team/10000n,supply*protocol/10000n,pl.bps);
+    }
+    if (!solved) return null;
+    const example=!W.soft && !W.hard && W.step===1;
+    const soft=example?parse(W.quote?"10000":"50",pl.qd):pl.soft;
+    const hard=example?parse(W.quote?"50000":"250",pl.qd):pl.hard;
+    return presaleView({...pl, solved, decimals, soft, hard, quote:W.quote, venue:W.venue, protocol:W.handover, mintMode:W.mintMode},
+      {key:"draft",example,prospective});
+  }
   function renderNew(cluster) {
     if (!clusters().length) { $("launch").innerHTML = `<a class="back" href="${HOME}">← Launches</a><div class="bhead"><h1>Launch your token</h1></div>${notDeployed()}`; return; }
     if (cluster && W.cluster && cluster !== W.cluster) resetWizard(cluster);
     W.cluster = cluster || W.cluster || clusters()[0].cluster;
     const restoreFocus = wizardFocus();
+    const showPrice=location.hash==="#price";
+    if (showPrice) {
+      W.step=1;
+      history.replaceState(history.state,"",location.pathname+location.search);
+    }
     if (location.hash.startsWith("#draft=")) {
       const hash = location.hash;
       history.replaceState(history.state, "", location.pathname + location.search);
@@ -945,6 +977,7 @@ export function launchPage(x) {
     if (W.tiersFor && W.tiersFor !== W.cluster) { W.tiers = null; W.tier = null; W.tiersFor = null; }
     if (W.venue === LV.CPMM && !W.tiers) loadTiers();
     const pl = plan(), c = W.cluster, review = W.step === STEPS.length - 1;
+    const economics=draftProjection(pl);
     const nav = W.step === 0 && creating() ? "" : `<div class="wnav">
       ${W.step ? '<button class="go ghost" id="wBack" type="button">Back</button>' : ""}
       ${!review ? `<button class="go" id="wNext" type="button">Next · ${STEPS[W.step + 1]} ${icon("arrow")}</button>`
@@ -962,13 +995,15 @@ export function launchPage(x) {
         return `<li class="${now ? "now" : done ? "done" : ""}" data-step="${i}"><button type="button"${now ? ' aria-current="step"' : ""}><i aria-hidden="true">${done && !now ? "✓" : i + 1}</i><span>${label}</span></button></li>`;
       }).join("")}</ol>
       <div class="wiz2">
-        <section class="card panel" id="wPanel" aria-label="${STEPS[W.step]}">${stepHtml(pl)}
+        <section class="card panel" id="wPanel" aria-label="${STEPS[W.step]}">${stepHtml(pl,economics)}
           <div class="msgs" role="status" id="wProblems">${problemsHtml(pl)}</div>${nav}
         </section>
         <aside class="card panel wsum" id="wSum" aria-label="Presale preview">${summaryHtml(pl)}</aside>
       </div>`;
     wireNew();
+    economics?.bind($("pricePreview"));
     restoreFocus();
+    if (showPrice) $("wSoft")?.focus({preventScroll:true});
   }
   function problemsHtml(pl) {
     if (W.step === 0 && !pl.m) return ""; // The token editor has its own validation.
@@ -979,7 +1014,7 @@ export function launchPage(x) {
   }
   const check = (ok, text) => `<div class="ck ${ok === true ? "good" : ok === false ? "bad" : "none"}"><i>${ok === true ? "✓" : ok === false ? "✗" : "·"}</i><span>${text}</span></div>`;
   const pick = (attr, cur, opts) => `<div class="lquick">${opts.map(([v, label]) => `<button type="button" ${attr}="${esc(v)}" aria-pressed="${String(cur) === String(v)}">${label}</button>`).join("")}</div>`;
-  function stepHtml(pl) {
+  function stepHtml(pl,economics) {
     const t = W.tok, m = t?.mint, c = W.cluster, qn = W.quote ? "USDC" : "SOL", d = m?.decimals ?? 0, f = (n) => fmt(n, d, 2), pin = pinOf(c);
     const s = [
       () => `<h3>Your token</h3>
@@ -993,10 +1028,10 @@ export function launchPage(x) {
           ${check(me() ? t.held === m.supply : null, me() ? `This wallet holds ${f(t.held ?? 0n)} of it` : "Connect the wallet that holds the supply")}</div>`}`}`,
       () => `<h3>The presale</h3>
         <div class="field"><label>Contributors pay in</label><div class="opts two">${[[0, "SOL", "Contributions and refunds use SOL."], [1, "USDC", LV.usdcOn(c) ? "Circle can freeze USDC accounts and block refunds or claims." : "Not on mainnet for now. The treasury has no spendable USDC account."]].map(([v, n, d2]) => `<button type="button" class="opt" data-quote="${v}" aria-pressed="${W.quote === v}"${v === 1 && !LV.usdcOn(c) ? " disabled" : ""}><b>${n}</b><span>${d2}</span></button>`).join("")}</div></div>
-        <div class="frow"><div class="field"><label for="wSoft">Minimum to launch (${qn})</label><input id="wSoft" inputmode="decimal" value="${esc(W.soft)}" placeholder="${W.quote ? "10000" : "50"}"><small class="hint">Below this amount, contributors can claim a refund.</small></div>
-          <div class="field"><label for="wHard">Maximum (${qn})</label><input id="wHard" inputmode="decimal" value="${esc(W.hard)}" placeholder="${W.quote ? "50000" : "250"}"><small class="hint">${W.fill ? "Contributions stop at this amount." : "Any excess is returned proportionally when contributors claim."}</small></div></div>
+        <div class="frow"><div class="field"><label for="wSoft">Soft cap · minimum (${qn})</label><input id="wSoft" inputmode="decimal" value="${esc(W.soft)}" placeholder="${W.quote ? "10000" : "50"}"><small class="hint">Below this amount, contributors can claim a refund.</small></div>
+          <div class="field"><label for="wHard">Hard cap · maximum (${qn})</label><input id="wHard" inputmode="decimal" value="${esc(W.hard)}" placeholder="${W.quote ? "50000" : "250"}"><small class="hint">${W.fill ? "Contributions stop at this amount." : "Any excess is returned proportionally when contributors claim."}</small></div></div>
         <div class="field"><label>When the maximum is reached</label><div class="opts two">${[[0, "Split proportionally", "Everyone can join until the close. The same share of each contribution goes into the launch."], [1, "First come, first served", "Close when full and allow an early launch. Bots can fill it in the first seconds."]].map(([v, n, d2]) => `<button type="button" class="opt" data-fill="${v}" aria-pressed="${W.fill === v}"><b>${n}</b><span>${d2}</span></button>`).join("")}</div></div>
-        ${pl.solved && pl.soft && pl.hard ? `<div class="facts"><div><span>Token price at the minimum</span><b class="num">${sig(price(pl.soft, pl.solved.presale, d, pl.qd))} ${qn}</b></div><div><span>Token price at the maximum and above</span><b class="num">${sig(price(pl.hard, pl.solved.presale, d, pl.qd))} ${qn}</b></div><div><span>Fee at the maximum (5%)</span><b class="num">${fmt(L.fee(pl.hard), pl.qd)} ${qn}</b></div></div>` : ""}
+        ${economics?.body||'<div class="ec-guide">Choose your token supply and enter both caps to preview the allocation, opening price and pool.</div>'}
         <h3 class="sub">When</h3>
         <div class="frow"><div class="field"><label for="wStart">Opens</label>${pick("data-open", W.openPick, [["earliest", `Soonest (${span(pin.notice)} notice)`], ["2", "In 2 days"], ["7", "In a week"]])}<input id="wStart" type="datetime-local" value="${esc(W.start)}"></div>
           <div class="field"><label for="wEnd">Closes</label>${pick("data-len", W.lenPick, [["1", "After 1 day"], ["3", "After 3 days"], ["7", "After a week"]])}<input id="wEnd" type="datetime-local" value="${esc(W.end)}"></div></div>
@@ -1010,10 +1045,12 @@ export function launchPage(x) {
         ${pl.solved ? `<h3 class="sub">Who gets the supply</h3>${stack(pl.table.map(([k, n]) => [KIND[k][0], n, KIND[k][1]]), pl.supply)}<table class="t"><thead><tr><th>to</th><th>tokens</th><th>share</th></tr></thead><tbody>${pl.table.map(([k, n]) => `<tr><td><span class="sw" style="background:${KIND[k][1]}"></span>${KIND[k][0]}</td><td class="num">${f(n)}</td><td class="num">${pct(n, pl.supply)}</td></tr>`).join("")}
           <tr class="sum"><td>Total</td><td class="num">${f(pl.solved.supply)}</td><td class="num ${pl.table.reduce((a, [, n]) => a + n, 0n) === pl.solved.supply ? "good" : "bad"}">${pct(pl.table.reduce((a, [, n]) => a + n, 0n), pl.solved.supply)} ${pl.table.reduce((a, [, n]) => a + n, 0n) === pl.solved.supply ? "✓" : "✗"}</td></tr></tbody></table>
           <p class="note">The pool gets just enough tokens that it opens at the price contributors paid.${pl.burn ? ` This supply does not split exactly, so the Announce transaction first burns ${pl.burn} base unit (${f(pl.burn)}) from your account.` : ""}</p>` : m ? "" : `<p class="note">Choose the token first.</p>`}
+        ${economics?.body||""}
         <details class="wadv" id="pAdv"${W.handover || W.pAdv ? " open" : ""}><summary>Advanced: hand part of the launch to a protocol program</summary>
           <label class="check"><input type="checkbox" id="wHand"${W.handover ? " checked" : ""}> <span>Hand part of the supply and of the raise to a protocol program (pinned by its id and the hash of its bytes)</span></label>
           ${W.handover ? `<div class="frow"><div class="field"><label for="wProto">Protocol, % of supply</label><input id="wProto" inputmode="decimal" value="${esc(W.protoPct)}"></div><div class="field"><label for="wBps">Pool's share of the raise, % (at most 95)</label><input id="wBps" inputmode="decimal" value="${esc(W.bps)}"></div></div><p class="note">Of what is used: 5% fee, ${esc(W.bps)}% to the pool, the rest (${(95 - Number(W.bps || 0)).toFixed(2)}%) to the protocol.</p>${protoHtml(pl)}` : ""}</details>`,
       () => `<h3>Review your launch</h3>${plainHtml(pl)}
+        ${economics?.body||""}
         ${dx("Everything that goes on chain", "Read the final terms and destinations", reviewHtml(pl), false)}
         <label class="check"><input type="checkbox" id="wAck"${W.ack ? " checked" : ""}> <span>I understand that Announce moves the whole supply into the launch's vault and that none of these terms can be changed afterwards. I can take the supply back only before the presale opens, or once refunds open.${isTest(c) ? "" : " This is mainnet."}</span></label>`,
     ];
@@ -1127,6 +1164,7 @@ export function launchPage(x) {
       <div><span>Minimum – maximum</span><b class="num">${pl.soft && pl.hard ? `${fmt(pl.soft, pl.qd)} – ${fmt(pl.hard, pl.qd)} ${qn}` : "–"}</b></div>
       <div><span>Opens</span><b>${pl.start ? date(pl.start) : "–"}</b></div><div><span>Closes</span><b>${pl.end ? date(pl.end) : "–"}</b></div>
       <div><span>Trades on</span><b>${W.venue ? VENUE_PICK[W.venue][0] : "–"}</b></div>${W.handover ? `<div><span>Protocol</span><b>${pl.protocol ? `<code>${esc(short(pl.protocol.program))}</code>` : "to choose"}</b></div>` : ""}<div><span>Fee</span><b>5% of funds used</b></div></div>
+      ${!W.step?'<button id="wPriceJump" type="button" class="ec-jump">Preview supply &amp; price →</button>':""}
       <h3 class="sub">What happens next</h3>
       <ol class="lhow small"><li><span>Announce to move your tokens into the vault.</span></li>
         <li><span>Contributions open at the time you set.</span></li>
@@ -1163,6 +1201,7 @@ export function launchPage(x) {
       const fix = e.target.closest("[data-fix]");
       if (fix) jump(Number(fix.dataset.fix));
     };
+    if ($("wPriceJump")) $("wPriceJump").onclick=()=>jump(1);
     if ($("wBack")) $("wBack").onclick = () => jump(W.step - 1);
     if ($("wNext")) $("wNext").onclick = () => jump(W.step + 1);
     soft("wTeam", "teamPct", 250); soft("wTeamTo", "team", 400); soft("wProto", "protoPct", 250); soft("wBps", "bps", 250); soft("wSoft", "soft", 250); soft("wHard", "hard", 250); soft("wHash", "phash", 300); soft("wSeed", "seed", 300);

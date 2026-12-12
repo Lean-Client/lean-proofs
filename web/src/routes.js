@@ -24,6 +24,7 @@ export function pathOfHash(h) {
 export function viewOfPath(pathname, hash = "", launchHost = false) {
   const p = String(pathname || "/").replace(/\/+$/, "").slice(1), [head, ...rest] = p.split("/"), arg = rest.join("/");
   if (launchHost) return ["launch", head === "launch" ? arg : p];
+  if (head === "amm-v2" && !arg) return ["amm",null];
   if (head === "p" && arg) return ["program", arg];
   if (head === "farms" && arg && rest[0] !== "open") return ["mine", null];
   if (head === "launch") return ["launch", arg];
@@ -33,7 +34,7 @@ export function viewOfPath(pathname, hash = "", launchHost = false) {
 }
 
 /** The pages' titles, by view. */
-export const TITLES = { dir: "Lean Proofs · a directory of Solana programs ranked by what is machine-checked about them", program: "Program · Lean Proofs",
+export const TITLES = { amm:"Lean AMM v2 · Lean Proofs", dir: "Lean Proofs · a directory of Solana programs ranked by what is machine-checked about them", program: "Program · Lean Proofs",
   browse: "Bounties · Lean Proofs", bounty: "Bounty · Lean Proofs", post: "Post a bounty · Lean Proofs", mine: "My activity · Lean Proofs", checker: "Checker · Lean Proofs", treasury: "Treasury · Lean Proofs", launch: "Launches · Lean Proofs" };
 /** The launch app's title (launch.leanclient.app). */
 export const LAUNCH_TITLE = "Lean Launch · fair presales on Solana";
