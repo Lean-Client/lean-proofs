@@ -67,4 +67,4 @@ nice -n 19 node test/bountyMcp.mjs
 nice -n 19 node test/vaultPanel.mjs
 ```
 
-[Lean source results](Market/InstantProofs.lean) cover selected guard, timing and release properties. The tests include LiteSVM execution of the compiled build and synthetic examples of nested instruction metadata. A complete bytecode refinement and a real off-host rehearsal are still outstanding.
+[Lean source results](Market/InstantProofs.lean) cover selected guard, timing and release properties. The tests run the compiled market in LiteSVM. A [test program](tests/SubmitCpi.lean) invokes it with a program-derived signer between two direct wallet submissions. The [indexing check](tests/instant-cpi.mjs) reads the resulting instruction trace with the logs removed. The API and signer must recover the same three indices, payees, commitments and expiry. A stale nested submission must roll back the transaction. A complete bytecode refinement and a real off-host rehearsal are still outstanding.

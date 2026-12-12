@@ -1,6 +1,8 @@
 //! Offline checks for the separate market-instant build. Run with `make instant-test`.
 //! Fixtures use ephemeral signers in LiteSVM only.
 
+mod cpi;
+
 use super::*;
 use vaults::{canonical, contribute, post_canonical_sol_ix, refund_contribution_ix};
 

@@ -37,7 +37,14 @@ build/market-instant.so: Market/Program.lean lakefile.toml lean-toolchain
 	$(NICE) $(LAKE) exe lean-svm build Market.Program Market.entrypointInstant -o $@ > /dev/null
 	sha256sum $@
 
-instant-test: build/market-instant.so build/amm_stub.so
+# Test-only Submit wrapper. Keep the generated module, ELF and JSON trace inside
+# Cargo's ignored output directory. The market program has no dependency on it.
+tests/target/submit-cpi.so: tests/SubmitCpi.lean lakefile.toml lean-toolchain
+	mkdir -p tests/target
+	$(NICE) $(LAKE) --no-cache env lean -DwarningAsError=true --root=tests -o tests/target/SubmitCpi.olean $<
+	LEAN_PATH="$(CURDIR)/tests/target" $(NICE) $(LAKE) --no-cache exe lean-svm build SubmitCpi SubmitCpi.entrypoint -o $@ > /dev/null
+
+instant-test: build/market-instant.so build/amm_stub.so tests/target/submit-cpi.so
 	CARGO_BUILD_JOBS=2 $(NICE) cargo test --release --locked --offline --manifest-path tests/Cargo.toml instant:: -- --ignored --test-threads=1
 
 instant-proofs:
@@ -56,6 +63,7 @@ check-instant-built: build/market-instant.so
 
 check-instant: check-instant-built instant-proofs instant-test
 	$(NICE) node tests/market-js.mjs
+	$(NICE) node tests/instant-cpi.mjs
 	$(NICE) node server/test/roles.mjs
 	$(NICE) node server/test/journal.mjs
 	$(NICE) node server/test/vault.mjs
