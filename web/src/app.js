@@ -15,6 +15,9 @@ import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "./pkg.js";
 import { positionPanel } from "./positions.js";
 import * as FV from "./farmverify.js";
 import { launchPage } from "./launchpage.js";
+import { ACTIVE_VAULT,resolveVault } from "./vaultRelease.js";
+import { vaultActions } from "./vaultClient.js";
+import { mountVault } from "./vaultPanel.js";
 import * as LV from "./launchverify.js";
 import { pathOfHash, viewOfPath, TITLES, LAUNCH_TITLE } from "./routes.js";
 
@@ -27,7 +30,7 @@ const PROOFS_SITE = (cfg.site || "https://proofs.leanclient.app").replace(/\/$/,
 const API = (cfg.api || "").replace(/\/$/, "");
 // Public checker builds are paused until a dedicated worker and signer are pinned.
 // Keep the loopback demo independent of the hosted market.
-const ARCHIVE = !((location.hostname === "localhost" || location.hostname === "127.0.0.1") &&
+const ARCHIVE = !!ACTIVE_VAULT || !((location.hostname === "localhost" || location.hostname === "127.0.0.1") &&
   (!API || /^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/.test(API)));
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -350,7 +353,7 @@ function renderBrowse() {
   $("stEscrow").textContent = `${fmt(sum(live, "sol"), "sol", 2)} SOL` + (sum(live, "lean") ? ` · ${fmt(sum(live, "lean"), "lean", 0)} $LEAN` : "");
   $("stPaid").textContent = `${fmt(sum(paid, "sol"), "sol", 2)} SOL`;
   const q = filters.q.toLowerCase();
-  const list = bounties.filter((b) => (!filters.state || (b.state === filters.state && (filters.state !== "open" || current(b)))) && (!filters.kind || subjectOf(b) === filters.kind) && (!filters.token || b.kind === filters.token)
+  const list = bounties.filter((b) => (!release || b.state==="closed") && (!filters.state || (b.state === filters.state && (filters.state !== "open" || current(b)))) && (!filters.kind || subjectOf(b) === filters.kind) && (!filters.token || b.kind === filters.token)
     && (filters.small || b.listed || b.state !== "open") && (!q || [titleOf(b), b.program_id, b.statement?.campaign, b.address].some((x) => String(x || "").toLowerCase().includes(q))));
   $("blist").innerHTML = (ARCHIVE ? "" : marketNote()) + (list.length ? headRow + list.map(rowHtml).join("") : `<div class="empty-state">${loadedAt ? ARCHIVE && filters.state === "open" ? "No open bounties. Choose Closed for past examples." : "No bounty matches these filters." : "Loading bounties…"}</div>`);
 }
@@ -1248,6 +1251,54 @@ document.addEventListener("click", (e) => {
   handle();
 });
 
+// The first paid vault uses its own pinned API. All historical browsing,
+// directory requests and practice data remain on the existing devnet host.
+const release = !LAUNCH_HOST && resolveVault(ACTIVE_VAULT,API);
+const isPaidDetail=(view,arg)=>!!release && view==="bounty" && arg===release.bounty;
+let mountedVault;
+function syncPaidView(view,arg) {
+  if (!release) return;
+  const detail=isPaidDetail(view,arg);
+  const root=detail?$("bounty"):view==="browse"?$("paidVault"):null;
+  if (!root || mountedVault?.root!==root) {
+    mountedVault?.control.dispose();
+    mountedVault=null;
+  }
+  if (!root) return;
+  if (mountedVault) {
+    if (mountedVault.wallet!==user?.toBase58()) {
+      mountedVault.wallet=user?.toBase58();
+      mountedVault.control.refresh();
+    }
+    return;
+  }
+  root.replaceChildren();
+  const panel=document.createElement("div");
+  if (detail) {
+    const back=document.createElement("a");
+    back.href="/bounties";back.className="back";back.textContent="← All bounties";
+    root.append(back);
+  }
+  root.hidden=false;
+  root.append(panel);
+  const nodes=(cfg.verify?.["mainnet-beta"]||[]).filter(u=>u.startsWith("https://"));
+  const read=V.rpcReader(nodes,fetch,{min:2});
+  const deps=vaultActions(release,{
+    read,wallet:()=>user?.toBase58()||null,connect:askWallet,
+    async sign(transaction) {
+      if (!panel.isConnected || !account || !wallet) throw Error("Reconnect your wallet first.");
+      const [out]=await wallet.features["solana:signTransaction"].signTransaction({transaction,account,chain:"solana:mainnet"});
+      return out.signedTransaction;
+    },
+    async send(bytes) {
+      if (!panel.isConnected || !nodes.length) throw Error("Reopen this vault.");
+      return directOn("mainnet-beta").sendRawTransaction(bytes,{skipPreflight:false,maxRetries:3});
+    }
+  });
+  const control=mountVault(panel,deps);
+  mountedVault={root,control,wallet:user?.toBase58()};
+}
+
 // ------------------------------------------------------------------ routing, chrome, start
 
 // Pages are paths (routes.js); a link of this site is followed here, without loading the page again.
@@ -1275,12 +1326,16 @@ async function refreshView(force = false) {
     }
     if (v === "launch") await LAUNCH.show(arg, force);
     if (v === "browse") { await loadBounties(force); renderBrowse(); }
-    if (v === "bounty") { if (!cur || cur.b.address !== arg || force) await loadBounty(arg); renderBounty(); }
+    if (v === "bounty" && !isPaidDetail(v,arg)) {
+      if (!cur || cur.b.address !== arg || force) await loadBounty(arg);
+      if (viewOf()[0]==="bounty" && viewOf()[1]===arg) renderBounty();
+    }
     if (v === "mine") { positions.sync(); await renderMine(); }
     if (v === "checker") await renderChecker();
     if (v === "treasury") await renderTreasury();
     if (v === "post") renderPost();
   } catch (e) {
+    if (v === "bounty" && (viewOf()[0]!=="bounty" || viewOf()[1]!==arg || isPaidDetail(v,arg))) return;
     if (v === "bounty") $("bounty").innerHTML = `<a class="back" href="/bounties">← All bounties</a><div class="empty-state">${esc(e.message)}</div>`;
     else if (v === "program") $("program").innerHTML = `<a class="back" href="/">← The directory</a><div class="empty-state">${esc(e.message)}</div>`;
     else if (v === "launch") { if (!force) $("launch").innerHTML = `<a class="back" href="https://launch.leanclient.app/">← Launches</a><div class="empty-state">${esc(e.message)}</div>`; }
@@ -1298,7 +1353,8 @@ function updateNetwork() {
   const [view, arg] = viewOf();
   const isMarket = ["browse", "bounty", "post", "mine", "checker", "treasury"].includes(view);
   if (LAUNCH_HOST) return;
-  const c = view === "launch" ? LAUNCH.shown(arg)
+  const c = isPaidDetail(view,arg) ? "mainnet-beta" : release && view==="browse" ? null
+    : view === "launch" ? LAUNCH.shown(arg)
     : view === "program" ? (curProg?.key === arg && curProg?.data?.program?.cluster) || arg.split("/")[1] : isMarket ? C.cluster : null;
   const mainnet = c === "mainnet-beta", test = c === "devnet";
   $("cluster").hidden = view === "mine" || (!mainnet && !test);
@@ -1316,7 +1372,9 @@ function route() {
   for (const s of document.querySelectorAll(".view")) s.hidden = s.id !== `view-${v}`;
   const tab = LAUNCH_HOST ? ({ new: "lnew", mine: "lmine", check: "lcheck" }[String(arg || "").split("/")[0]] || "llist") : { bounty: "browse", program: "dir", amm:"dir" }[v] || v;
   for (const a of document.querySelectorAll(".tabs a")) { if (a.dataset.view === tab) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
-  if (v === "bounty" && cur?.b.address !== arg) { cur = null; renderBounty(); }
+  syncPaidView(v,arg);
+  if (v === "bounty" && !isPaidDetail(v,arg) && cur?.b.address !== arg) { cur = null; renderBounty(); }
+  if (isPaidDetail(v,arg)) cur=null;
   if (v === "program" && curProg?.key !== arg) { curProg = null; renderProgram(); }
   if (v === "dir") renderDir();
   if (v !== "mine" && $("positions")) $("positions").open = false;
@@ -1382,7 +1440,16 @@ function launchChrome() {
     document.querySelector('.tabs [data-view="post"]')?.remove();
     $("bStats").hidden = true;
     $("proofHistory").hidden = false;
-    $("bLead").textContent = "Explore completed bounties, inspect the checker’s verdicts or practice a Lean proof locally. Practice has no payout.";
+    $("bLead").textContent = release ? "Check the current reward, read the target and submit your proof with a wallet or agent." :
+      "Explore completed bounties, inspect the checker’s verdicts or practice a Lean proof locally. Practice has no payout.";
+    if (release) {
+      $("practiceTitle").hidden=false;
+      $("practiceTitle").after($("proofHistory"));
+      $("proofHistory").style.marginBottom="20px";
+      $("fState").querySelector('[data-v="open"]').hidden=true;
+      $("fState").querySelector('[data-v="awarded"]').hidden=true;
+      $("q").placeholder="Search practice examples";
+    }
     for (const button of $("fState").children) button.setAttribute("aria-pressed", String(button.dataset.v === "closed"));
     if (location.pathname === "/bounties/post") history.replaceState(null, "", "/bounties");
   }

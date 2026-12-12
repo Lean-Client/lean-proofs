@@ -2,41 +2,69 @@
 // to a real checker, account files or execution of any Lean source.
 import assert from "node:assert/strict";
 import { VersionedTransaction } from "@solana/web3.js";
+import { gunzipSync } from "node:zlib";
+import { ACTIVE_VAULT, resolveVault, routeTools } from "../src/vaultRelease.js";
+import { vaultActions, checkedCommit, receiptMatches } from "../src/vaultClient.js";
+import { FIRST, firstVault } from "../src/firstVault.js";
+import { checkPackage,readTar } from "../src/pkg.js";
+import * as V from "../src/verify.js";
 import { readFileSync } from "node:fs";
 import { addr, keyOf } from "../../server/test/world.mjs";
 import { encodeBounty, encodeConfig } from "../../server/test/encode.mjs";
-import { toyStatement, pkgTar } from "../../server/test/tar.mjs";
+import { pkgTar } from "../../server/test/tar.mjs";
 import { signedBytes, sha256 } from "../../server/chain.mjs";
-import { bountyTools, handleBountyMcp } from "../src/bountyMcp.js";
+import { bountyTools, handleBountyMcp, matchSubmit } from "../src/bountyMcp.js";
 import handler from "../api/bounty-mcp.js";
 import * as M from "../src/market.js";
 import { resolve } from "./site.mjs";
 
 const api = "https://example.invalid", node = "https://rpc.example.invalid";
-const market = addr("market"), config = addr("config"), mint = addr("mint"), sponsor = addr("sponsor"), payee = keyOf("wallet").publicKey;
+const market = addr("market"), config = addr("config"), mint = FIRST.leanMint, sponsor = addr("sponsor"), payee = keyOf("wallet").publicKey;
 const checker = keyOf("checker"), receipt = keyOf("receipt"), base = M.canonBase(config,market);
 const origin = "https://proofs.leanclient.app", feeVault = addr("fee");
 const hex = b => sha256(Buffer.from(b)).toString("hex");
 const sign = (k,bytes,kind = "verdict") => M.b58encode(k.sign(signedBytes(sha256(Buffer.from(bytes)),kind)));
-const envHash = hex("test-image"), envName = "lean-4.36.0-kit-0.2.0";
-const files = Object.entries(toyStatement()).sort(([a],[b]) => a < b ? -1 : 1)
-  .map(([path,text]) => ({path,text,sha256:hex(text),size:Buffer.byteLength(text)}));
-const statementHash = hex(files.map(f => f.sha256 + "  " + f.path + "\n").join(""));
-const bounty = M.canonicalBounty({market,config,kind:M.SOL,programId:null,buildHash:null,statementHash,envHash}).address;
-const cluster = "devnet";
-let now = 1815000000, authorized = true, failSim = false, posted = 0, tamper = false, wrongGenesis = false;
-const c = {cluster,market_program:market,config,checker:checker.publicKey,receipt_key:receipt.publicKey,
+const envHash = hex("test-image"), envName = FIRST.environment;
+// Hash the reviewed files. No Lean module or program binary is run in this test.
+const packageBytes = readFileSync(new URL("../../market-challenges/RequireSolvent.tar.gz",import.meta.url));
+const programBytes = readFileSync(new URL("../../build/market-instant.so",import.meta.url));
+assert.equal(hex(packageBytes),FIRST.archiveSha256);
+assert.equal(hex(programBytes),FIRST.marketSha256);
+assert.equal(programBytes.length,FIRST.marketBytes);
+const pkg = await checkPackage(readTar(gunzipSync(packageBytes)));
+const files = pkg.files.map(f => ({path:f.path,text:Buffer.from(f.data).toString("utf8"),sha256:f.sha256,size:f.data.length}));
+const statementHash = pkg.statementHash;
+assert.equal(statementHash,FIRST.statementHash);
+const bounty = firstVault(market,config,envHash).address;
+const cluster = "mainnet-beta";
+const loader = "BPFLoaderUpgradeab1e11111111111111111111111";
+const programData = M.findProgramAddress([M.key(market)],loader)[0];
+const program = Buffer.alloc(36);
+program.writeUInt32LE(2);
+program.set(M.key(programData),4);
+const programStorage = Buffer.alloc(45+FIRST.marketBytes+147);
+programStorage.writeUInt32LE(3);
+programStorage.writeBigUInt64LE(31n,4);
+programStorage.set(programBytes,45);
+const loaderAccount = (data,executable) => ({owner:loader,executable,space:data.length,data:[data.toString("base64"),"base64"]});
+let wrongProgram = false, wrongArchive = false, indexRace = false;
+const post = M.b58encode(Buffer.alloc(64,29));
+const instant = {post_signature:post,env_hash:envHash,statement_hash:statementHash, program_id:FIRST.programId, package_sha256:FIRST.archiveSha256,
+  market_sha256:FIRST.marketSha256, bounty, submission_enabled:true, reveal_enabled:true};
+let now = Math.floor(Date.now()/1000), authorized = true, failSim = false, posted = 0, tamper = false, wrongGenesis = false;
+const c = {cluster,market_program:market,config,checker:checker.publicKey,receipt_key:receipt.publicKey,instant,
   lean_mint:mint,checking:"allow-list",lean_decimals:6,reveal_window:300,environments:[{name:envName,env_hash:envHash}]};
-const preflight = {kind:"preflight",result:"ok",cluster,program:"",env_hash:envHash,statement_hash:statementHash,build_hash:"",flags:["MODEL_LEVEL"]};
+const preflight = {kind:"preflight",result:"ok",cluster,program:FIRST.programId,env_hash:envHash,statement_hash:statementHash,build_hash:"",flags:["MODEL_LEVEL"]};
 const record = JSON.stringify(preflight);
 const statement = {statement_hash:statementHash,files,preflight:{record,signature:sign(checker,record)}};
-const b = {address:bounty,market,sponsor,canonical:true,state:"open",chain_state:"open",listed:true,expiry:now+5000,submissions:0,
-  grace:500,delay:0,reward:"1000000000",kind:"sol",program_id:null,build_hash:null,statement_hash:statementHash,env_hash:envHash,
-  statement:{title:"Addition",preflight_result:"ok",subject:"model"},submission_list:[],fee_vault:feeVault};
+const b = {posted:{slot:32,sig:post},address:bounty,market,sponsor,canonical:true,state:"open",chain_state:"open",listed:true,expiry:now+5000,submissions:1,
+  grace:500,delay:0,reward:"1000000000",kind:"sol",program_id:FIRST.programId,build_hash:null,statement_hash:statementHash,env_hash:envHash,
+  statement:{title:"Vault coverage",preflight_result:"ok",subject:"model"},submission_list:[],fee_vault:feeVault};
 const closed = {...b,address:addr("closed"),state:"closed",closed:{how:"released"},chain_state:null};
 const configData = encodeConfig({admin:addr("admin"),checker:c.checker,feeVault,leanMint:mint,canonBase:base[0],canonBump:base[1],delay:172800,grace:500});
-const data = () => encodeBounty({config,sponsor,feeVault,base:BigInt(M.BOUNTY_RENT),expiry:b.expiry,
-  grace:b.grace,delay:b.delay,statementHash,envHash,submissions:b.submissions});
+const chain = {};
+const data = () => encodeBounty({config,sponsor,feeVault,programId:FIRST.programId,base:BigInt(M.BOUNTY_RENT),expiry:b.expiry,
+  grace:b.grace,delay:b.delay,statementHash,envHash,submissions:b.submissions,...chain});
 const image = (raw,lamports) => ({owner:market,data:[Buffer.from(raw).toString("base64"),"base64"],lamports});
 const archive = pkgTar({"Solution.lean":"-- synthetic submission, not compiled\n"});
 const sha = hex(archive);
@@ -46,12 +74,22 @@ const operation = "prepare_submission", reveal = "reveal_submission";
 let submitTx = null;
 const fetchFn = async (url,opts = {}) => {
   const ok = o => Response.json(o);
-  if (url === node) {
+  if (url === node || url === node+"2") {
     const {method,params} = JSON.parse(opts.body);
-    if (method === "getGenesisHash") return ok({result:wrongGenesis ? "another" : "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG"});
+    if (method === "getGenesisHash") return ok({result:wrongGenesis ? "another" : "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"});
+    if (method === "getMultipleAccounts" && params[0][0] === market) {
+      assert.deepEqual(params[0],[market,programData]);
+      assert.equal(params[1].commitment,"finalized");
+      const storage = Buffer.from(programStorage);
+      if (wrongProgram && url !== node) storage[100] ^= 1;
+      return ok({result:{context:{slot:url === node ? 102 : 103},value:[loaderAccount(program,true),loaderAccount(storage,false)]}});
+    }
     if (method === "getMultipleAccounts") return ok({result:{value:params[0].map(k => k === config ? image(configData,10000) : k === bounty ? image(data(),M.BOUNTY_RENT+1e9) : null)}});
     if (method === "getLatestBlockhash") return ok({result:{value:{blockhash:addr("block"),lastValidBlockHeight:12345}}});
-    if (method === "simulateTransaction") return ok({result:{value:{err:failSim ? {} : null}}});
+    if (method === "simulateTransaction") {
+      if (indexRace) chain.submissions = b.submissions+1;
+      return ok({result:{value:{err:failSim || indexRace ? {} : null}}});
+    }
     if (method === "getTransaction") { assert.equal(params[1].commitment,"finalized"); return ok({result:submitTx}); }
     throw Error("Unknown RPC");
   }
@@ -64,6 +102,7 @@ const fetchFn = async (url,opts = {}) => {
   if (path === "bounties/"+bounty) return ok(b);
   if (path === "bounties/"+closed.address) return ok(closed);
   if (path === "statements/"+statementHash) return ok(statement);
+  if (path === "statements/"+statementHash+"/package") return new Response(wrongArchive ? Buffer.of(1) : packageBytes);
   if (path === "submissions/"+bounty+"/1/archive") {
     assert.equal(opts.method,"POST"); assert.deepEqual(opts.body,archive);
     posted++;
@@ -72,8 +111,10 @@ const fetchFn = async (url,opts = {}) => {
   }
   throw Error("Unknown API");
 };
-const options = {api,pins:{devnet:{program:market,config,mint}},verify:{devnet:[node]},verifyMin:{devnet:1},fetchFn,clock:()=>now};
-const tools = bountyTools({...options,remote:{api,cluster,market,config,checker:c.checker,receipt:c.receipt_key}});
+const options = {api,cluster,pins:{[cluster]:{program:market,config,mint}},verify:{[cluster]:[node,node+"2"]},
+  verifyMin:{[cluster]:2},fetchFn,clock:()=>now};
+const remote = {api,post,cluster,market,config,checker:c.checker,receipt:c.receipt_key,envHash};
+const tools = bountyTools({...options,remote});
 const pass = async (name,params,t=tools) => {
   const r = await t.call(name,params);
   assert(!r.isError, name+" failed. "+r.content[0].text.slice(0,75));
@@ -81,6 +122,54 @@ const pass = async (name,params,t=tools) => {
   return r.structuredContent;
 };
 const blocked = async (name,a,t=tools) => assert((await t.call(name,a)).isError,name+" should be refused");
+
+// The devnet archive stays read-only even if its backend advertises a
+// future instant profile and marks a wallet eligible.
+const devRecord = JSON.stringify({...preflight,cluster:"devnet"});
+const devArchive = bountyTools({
+  ...options,cluster:"devnet",remote:{...remote,cluster:"devnet"},pins:{devnet:options.pins[cluster]},
+  verify:{devnet:[node]},verifyMin:{devnet:1},fetchFn:(u,o) => u.endsWith("/config")
+    ? Promise.resolve(Response.json({...c,cluster:"devnet"}))
+    : u.endsWith("/statements/"+statementHash)
+      ? Promise.resolve(Response.json({...statement,preflight:{record:devRecord,signature:sign(checker,devRecord)}}))
+      : fetchFn(u,o)
+});
+const devAccess = await pass("check_eligibility",{wallet:payee},devArchive);
+assert(devAccess.eligible && !devAccess.remote_checker_enabled && !devAccess.submission_enabled);
+assert.equal((await pass("list_bounties",{},devArchive)).available,1);
+assert((await pass("get_statement",{bounty:closed.address},devArchive)).practice_only);
+await blocked(operation,prep,devArchive);
+await blocked(reveal,upload,devArchive);
+
+// Only canonical zero-delay SOL vaults use the new wire format.
+const pin = {market,config,mint};
+const makeSubmit = async (kind,delay,canonical,submissions=0) => {
+  const address = canonical ? M.canonicalBounty({market,config,kind,programId:FIRST.programId,buildHash:null,statementHash,envHash}).address
+    : addr("extra-vault");
+  const account = encodeBounty({config,sponsor,feeVault,kind,vault:kind===M.LEAN ? addr("token-vault") : null,
+    programId:FIRST.programId,base:BigInt(M.BOUNTY_RENT),expiry:b.expiry,grace:b.grace,delay,statementHash,envHash,submissions});
+  const read = async keys => keys.map(k => k === config ? {owner:market,data:configData} : k === address ?
+    {owner:market,data:account,lamports:BigInt(M.BOUNTY_RENT)+FIRST.gross} : null);
+  return V.submitTx({read,pin,address,prover:payee,payee,archiveSha256:sha,now});
+};
+const first = await makeSubmit(M.SOL,0,true);
+assert.equal(first.expectedIndex,0);
+assert.equal(first.ixs[0].data.length,45);
+for (const params of [[M.SOL,60,true],[M.SOL,0,false],[M.LEAN,0,true],[M.LEAN,60,true]]) {
+  const legacy = await makeSubmit(...params);
+  assert.equal(legacy.ixs[0].data.length,33);
+  assert.equal(legacy.expectedIndex,undefined);
+}
+const old = await makeSubmit(M.SOL,60,true);
+const oldRow = {prover:payee,payee,sig:M.b58encode(Buffer.alloc(64,42)),slot:42,index:1,commitment:old.commitment};
+const oldTx = {slot:42,blockTime:now,meta:{err:null,logMessages:["Program "+market+" invoke [1]",
+  "Program log: 0x4c504d53, 0x1, 0x0, 0x0, 0x0","Program "+market+" success"]},
+  transaction:{signatures:[oldRow.sig],message:{accountKeys:[payee,bounty,market],header:{numRequiredSignatures:1},
+    instructions:[{accounts:[0,1,0],programIdIndex:2,data:M.b58encode(old.ixs[0].data)}]}}};
+assert(matchSubmit(oldTx,pin,oldRow,bounty));
+oldTx.meta.logMessages=[];
+assert(!matchSubmit(oldTx,pin,oldRow,bounty));
+assert(!matchSubmit(oldTx,pin,oldRow,bounty,b.expiry));
 
 assert.equal(tools.list().length,8);
 assert.equal((await handleBountyMcp(tools,{id:1,method:"initialize"})).result.serverInfo.name,"lean-proofs");
@@ -122,7 +211,106 @@ await blocked(operation,prep);
 failSim=false;
 await blocked(operation,{...prep,env_hash:sha});
 await blocked(operation,{...prep,statement_hash:sha});
+// No unpinned market, package, checker, environment or program may be used.
+for (const change of [{program_id:addr("program")},{statement_hash:sha},{package_sha256:sha},
+  {market_sha256:sha},{post_signature:null},{env_hash:sha},{bounty:addr("another")},{submission_enabled:false}]) {
+  c.instant={...instant,...change};
+  assert(!(await pass("check_eligibility",{wallet:payee})).submission_enabled);
+  await blocked(operation,prep);
+}
+c.instant=instant;
+for (const change of [{receipt:addr("other-receipt")},{checker:addr("other-checker")},{envHash:sha},{config:addr("other-config")}]) {
+  const other = bountyTools({...options,remote:{...remote,...change}});
+  await blocked(operation,prep,other);
+}
+wrongProgram=true;
+await blocked(operation,prep);
+wrongProgram=false;
+wrongArchive=true;
+await blocked(operation,prep);
+wrongArchive=false;
+programStorage[programStorage.length-1]=1;
+await blocked(operation,prep);
+programStorage[programStorage.length-1]=0;
+programStorage.writeBigUInt64LE(102n,4);
+await blocked(operation,prep);
+programStorage.writeBigUInt64LE(31n,4);
+for (const patch of [{canonical:false},{posted:null},{delay:1},{kind:"lean"},{program_id:addr("other")},{statement_hash:sha}]) {
+  const original = {...b};
+  Object.assign(b,patch);
+  await blocked(operation,prep);
+  Object.assign(b,original);
+}
+chain.delay=60;
+await blocked(operation,prep);
+delete chain.delay;
+for (const when of ["before","during"]) {
+  indexRace = when==="during";
+  if (!indexRace) chain.submissions=b.submissions+1;
+  const response = await tools.call(operation,prep);
+  assert(response.isError);
+  assert.match(response.content[0].text,/index changed.*get_submission.*prepare_submission/);
+  delete chain.submissions;
+}
+indexRace=false;
 const prepared = await pass(operation,prep);
+const release=resolveVault(remote,"https://dev.example.invalid");
+assert.equal(release.bounty,bounty);
+assert.equal(resolveVault(ACTIVE_VAULT,api),null);
+for(const patch of [{post:""},{cluster:"devnet"},{foo:1},{receipt:checker.publicKey},{envHash:"f"},
+  {api:"http://example.invalid"},{api:"https://example.invalid/path"},{api:"https://127.0.0.1"}])
+  assert.throws(()=>resolveVault({...remote,...patch},"https://dev.example.invalid"));
+assert.throws(()=>resolveVault(remote,api));
+const routed=routeTools(devArchive,release,tools);
+const selected=await pass("list_bounties",{wallet:payee},routed);
+assert.equal(selected.cluster,"mainnet-beta");
+assert.equal(selected.available,1);
+let delivered=0;
+const clientOptions = {wallet:()=>payee,connect:()=>{throw Error("unexpected connect");},
+  read:V.rpcReader([node,node+"2"],fetchFn,{min:2,retryMs:0}),
+  fetcher:async (path,{body})=>{
+    assert.equal(path,"/mcp");
+    return Response.json(await handleBountyMcp(routed,JSON.parse(body)));
+  },
+  async sign(wire) {
+    const tx=VersionedTransaction.deserialize(wire);
+    tx.signatures[0]=keyOf("wallet").sign(tx.message.serialize());
+    return tx.serialize();
+  },
+  async send(signed) {
+    delivered++;
+    return M.b58encode(VersionedTransaction.deserialize(signed).signatures[0]);
+  }
+};
+const ui=vaultActions(release,clientOptions);
+assert.equal((await ui.call("get_statement",{bounty})).statement_hash,statementHash);
+await assert.rejects(ui.signAndSend(prepared));
+const approved=await ui.call(operation,prep);
+await ui.signAndSend(approved);
+assert.equal(delivered,1);
+await assert.rejects(ui.signAndSend(approved));
+for(const patch of [{expected_index:42},{market:config},{commitment:sha},{payer:config},
+  {expected_expiry:now},{archive_sha256:envHash},{reward:{gross_base_units:"89",token:"SOL"}}])
+  await assert.rejects(checkedCommit(release,{...prepared,...patch},payee,clientOptions.read));
+const changed = Buffer.from(prepared.transaction_base64,"base64"); changed[changed.length-4]^=1;
+await assert.rejects(checkedCommit(release,{...prepared,transaction_base64:changed.toString("base64")},payee,clientOptions.read));
+const stale=vaultActions(release,{...clientOptions,sign:async wire=>{
+  wire[wire.length-5]^=1;
+  return clientOptions.sign(wire);
+}});
+await assert.rejects(stale.signAndSend(await stale.call(operation,prep)));
+const cancellation=new AbortController();
+const cancelled=vaultActions(release,{...clientOptions,sign:async wire=>{
+  cancellation.abort();
+  return clientOptions.sign(wire);
+}});
+await assert.rejects(cancelled.signAndSend(await cancelled.call(operation,prep),cancellation.signal));
+const waiting=await ui.call(operation,prep);
+chain.submissions=2;
+await assert.rejects(ui.signAndSend(waiting));
+delete chain.submissions;
+assert.equal(delivered,1);
+
 assert.equal(prepared.commitment,M.hex(M.commitment(bounty,payee,sha)));
 assert(!prepared.sent && !prepared.signed);
 const v = VersionedTransaction.deserialize(Buffer.from(prepared.transaction_base64,"base64"));
@@ -132,16 +320,68 @@ assert.equal(m.compiledInstructions.length,1);
 assert.equal(keys[ix.programIdIndex],market);
 assert.deepEqual(ix.accountKeyIndexes.map(i=>keys[i]),[payee,bounty,payee]);
 assert.equal(ix.data[0],3);
-assert.equal(M.hex(ix.data.slice(1)),prepared.commitment);
+assert.equal(ix.data.length,45);
+assert.equal(M.hex(ix.data.slice(1,33)),prepared.commitment);
+assert.equal(prepared.expected_index,1);
+assert.equal(prepared.expected_expiry,b.expiry);
+assert.equal(Buffer.from(ix.data).readUInt32LE(33),prepared.expected_index);
+assert.equal(Buffer.from(ix.data).readBigUInt64LE(37),BigInt(prepared.expected_expiry));
+const decoded = M.decodeIx(ix.data,ix.accountKeyIndexes.map(i=>keys[i]));
+assert.equal(decoded.expectedIndex,1);
+assert.equal(decoded.expectedExpiry,b.expiry);
 assert.equal((await pass("get_submission",args)).found,false);
 await blocked(reveal,upload);
-const signature = M.b58encode(Buffer.alloc(64,42));
+v.signatures[0] = keyOf("wallet").sign(m.serialize());
+const signature = M.b58encode(v.signatures[0]);
 const s = {index:1,commitment:prepared.commitment,prover:payee,payee,sig:signature,slot:42,time:now,reveal_by:now+300,status:"committed"};
 b.submissions = 2;
 b.submission_list.push(s);
-submitTx = {slot:s.slot,blockTime:now,meta:{err:null,logMessages:["Program "+market+" invoke [1]","Program log: 0x4c504d53, 0x1, 0x0, 0x0, 0x0","Program "+market+" success"]},
-  transaction:{signatures:[signature],message:{accountKeys:keys,header:m.header,instructions:[{programIdIndex:ix.programIdIndex,accounts:ix.accountKeyIndexes,data:M.b58encode(ix.data)}]}}};
+// The successful bound instruction determines the index, with no complete log.
+const signedWire = () => [Buffer.from(v.serialize()).toString("base64"),"base64"];
+submitTx = {slot:s.slot,blockTime:now,meta:{err:null,logMessages:["Program "+market+" invoke [1]","Log truncated"]},
+  transaction:signedWire()};
 await blocked(operation,prep);
+// Truncated and missing logs cannot change a signed 45-byte index. Changing
+// the message invalidates its signature, even with the same indexed sig.
+assert(matchSubmit(submitTx,pin,s,bounty,b.expiry));
+submitTx.meta.logMessages=null;
+assert(matchSubmit(submitTx,pin,s,bounty,b.expiry));
+assert(!matchSubmit(submitTx,pin,s,bounty,b.expiry+1));
+assert(!matchSubmit(submitTx,pin,{...s,index:0},bounty,b.expiry));
+assert(!matchSubmit(submitTx,pin,{...s,prover:sponsor,payee:sponsor},bounty,b.expiry));
+assert(!matchSubmit(submitTx,pin,{...s,commitment:envHash},bounty,b.expiry));
+assert(!matchSubmit(submitTx,pin,s,addr("other-bounty"),b.expiry));
+assert(!matchSubmit(submitTx,pin,s,bounty));
+const originalBlockhash = m.recentBlockhash;
+m.recentBlockhash=addr("different-blockhash");
+submitTx.transaction=signedWire();
+await blocked(reveal,upload);
+m.recentBlockhash=originalBlockhash;
+submitTx.transaction=signedWire();
+const originalExpiry=b.expiry;
+b.expiry++;
+await blocked(reveal,upload);
+b.expiry=originalExpiry;
+chain.expiry=b.expiry+1;
+await blocked(reveal,upload);
+delete chain.expiry;
+wrongArchive=true;
+await blocked(reveal,upload);
+wrongArchive=false;
+wrongProgram=true;
+await blocked(reveal,upload);
+await blocked("get_submission",args);
+wrongProgram=false;
+c.instant={...instant,submission_enabled:false,reveal_enabled:false};
+const disabled = await pass("get_submission",args);
+assert(!disabled.can_reveal && !disabled.upload);
+await blocked(reveal,upload);
+c.instant=instant;
+assert.equal(posted,0);
+c.instant={...instant,submission_enabled:false,reveal_enabled:true};
+assert((await pass("get_submission",args)).can_reveal);
+await blocked(operation,prep);
+c.instant=instant;
 const sub = await pass("get_submission",args);
 assert.equal(sub.index,1);
 assert(sub.upload.url.endsWith("/1/archive"));
@@ -164,7 +404,10 @@ assert.equal(posted,0);
 tamper=true;
 await blocked(reveal,upload);
 tamper=false;
-const receiptResult = await pass(reveal,upload);
+const receiptResult = await ui.call(reveal,upload);
+assert(receiptMatches(release,receiptResult,sha));
+assert(!receiptMatches(release,receiptResult,envHash));
+assert(!receiptMatches(release,{...receiptResult,index:2},sha));
 assert(receiptResult.receipt_verified && receiptResult.receipt.archive_sha256===sha && receiptResult.index===1);
 const signedVerdict = JSON.stringify({kind:"check",cluster,market,config,bounty,index:1,statement_hash:statementHash,env_hash:envHash,
   commitment:s.commitment,payee,archive_sha256:sha,result:"accepted"});
@@ -196,4 +439,4 @@ assert.equal((await http(msg,{"mcp-protocol-version":"bad"})).s,400);
 assert.equal((await http({jsonrpc:"2.0",method:"notifications/initialized"})).s,202);
 assert.equal((await http("bad")).s,400);
 assert.equal((await http({...msg,params:{x:"A".repeat(33000)}})).s,413);
-console.log("Bounty MCP passed discovery, signed statements, wallet policy, simulation, exact finalized index, archive receipt, signed verdict, origin and host routes.");
+console.log("Bounty MCP passed devnet read-only mode, pinned profile, market bytes, wallet signature, bound and legacy submits, index retries, receipt, verdict and host routes.");
