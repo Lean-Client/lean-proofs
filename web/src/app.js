@@ -14,6 +14,7 @@ import { ammEvidence } from "./ammEvidence.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "./pkg.js";
 import { positionPanel } from "./positions.js";
 import * as FV from "./farmverify.js";
+import { uploadHeaders } from "./projectUpload.js";
 import { launchPage } from "./launchpage.js";
 import { ACTIVE_VAULT,resolveVault } from "./vaultRelease.js";
 import { vaultActions } from "./vaultClient.js";
@@ -1217,6 +1218,7 @@ async function verifySlot(prop, slot, build) {
   } catch (e) { return { ok: false, why: e.message }; }
 }
 const LAUNCH = launchPage({ $, esc, getJson: LAUNCH_HOST ? () => Promise.reject(new Error("no backend")) : getJson, rawRpc: LAUNCH_HOST ? () => Promise.reject(new Error("no backend")) : rawRpc,
+  signProject: (body, origin) => uploadHeaders(body, { wallet, account, user }, origin),
   send, toast, askWallet, runButton, short, date, span, sleep, user: () => user, route: () => viewOf(), go: (href) => go(href),
   network: updateNetwork, base: LAUNCH_HOST ? "" : "/launch", proofs: LAUNCH_HOST ? PROOFS_SITE : "",
   pins: LAUNCH_HOST ? { "mainnet-beta": cfg.launches?.["mainnet-beta"] ?? null } : cfg.launches || {}, readerOn, verifyOn: (c) => cfg.verify?.[c] || [], readNote: readNoteOn, confirmTx,

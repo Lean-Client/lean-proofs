@@ -1,3 +1,4 @@
+import { uploadProject } from "./projectUpload.js";
 import { publicLink, assetUrls, projectRef, verifyMetadata, drawProject } from "./project.js";
 
 export const emptyProject = () => ({
@@ -91,7 +92,7 @@ export function projectEditor(p, esc, existing = false, uri = "") {
       <div><input class="sr" type="file" id="prFile" accept="image/png,image/jpeg,image/webp,image/gif" tabindex="-1" aria-label="Project image">
         <button id="prChoose" type="button" class="linkbtn">${p.image ? "Change image" : existing ? "Add presale image" : "Upload token image"}</button>
         ${p.image || p.error ? '<button id="prRemove" type="button" class="linkbtn">Remove</button>' : ""}
-        <small>PNG, JPEG or WebP up to 10 MB, GIF up to 1 MB</small>
+        <small>Drop a PNG, JPEG or WebP up to 10 MB, or a GIF up to 1 MB.</small>
       </div>
     </div>
     <div class="field"><label for="prDescription">Description <small id="prChars">${p.description.length}/500</small></label>
@@ -102,7 +103,7 @@ export function projectEditor(p, esc, existing = false, uri = "") {
       <div class="frow">${inp("twitter","X","@project")}${inp("telegram","Telegram","t.me/project")}</div>
     </details>
     <p id="prError" role="alert" class="msg bad"${warning ? "" : " hidden"}>${esc(warning)}</p>
-    ${hasProject(p) ? `<small class="hint">${!p.image && !existing ? "Your symbol will be used as a monogram. " : ""}The image, description and links will be public. They can remain online if you cancel in your wallet.</small>` : ""}
+    ${hasProject(p) ? `<small class="hint">${!p.image && !existing ? "Your symbol will be used as a monogram. " : ""}Approve a wallet message to publish on IPFS. The files may remain public if you cancel the transaction.</small>` : ""}
     <div id="prPending" class="hint" role="status"></div>
   </section>`;
 }
@@ -114,16 +115,18 @@ export function bindProject(p, update) {
   const current = () => p === update.current();
   const change = async file => {
     if (!file || p.busy || !current()) return;
-    p.busy = true; p.error = ""; p.saved = null;
+    p.busy = true; p.error = ""; p.saved = null; update.changed();
     get("prPending").textContent = "Preparing image…";
     try { p.image = await prepareArt(file); }
     catch (e) { p.image = ""; p.error = e.message; }
     finally { p.busy = false; if (current()) update.render(); }
   };
-  get("prChoose").onclick = () => pick.click();
+  drop.onclick = e => {
+    if (!p.busy && !e.target.closest("#prRemove, #prFile")) pick.click();
+  };
   pick.onchange = () => change(pick.files?.[0]);
   if (get("prRemove")) get("prRemove").onclick = () => {
-    p.image = ""; p.error = ""; p.saved = null; update.render();
+    if (!p.busy) { p.image = ""; p.error = ""; p.saved = null; update.render(); }
   };
   drop.ondragover = e => { e.preventDefault(); drop.classList.add("drag"); };
   drop.ondragleave = () => drop.classList.remove("drag");
@@ -149,7 +152,7 @@ const keyOf = (p, name, symbol) => JSON.stringify({ ...fields(p), name: name.tri
 export function published(p, name, symbol) {
   return p?.saved && p.saved.key === keyOf(p, name, symbol) ? p.saved.result : null;
 }
-export async function publishProject(p, name, symbol, request = fetch) {
+export async function publishProject(p, name, symbol, sign, unchanged, request = fetch) {
   const issue = projectProblem(p);
   if (issue) throw Error(issue);
   if (!hasProject(p)) return null;
@@ -161,21 +164,17 @@ export async function publishProject(p, name, symbol, request = fetch) {
   let result = published(p, name, symbol);
   if (!result) {
     body.image ||= initials(body.symbol);
-    let response;
-    try {
-      response = await request("/project", { method: "POST", credentials: "omit", redirect: "error",
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(45000) });
-    } catch { throw Error("Could not publish the project. Check your connection and retry."); }
-    if (!response.ok) throw Error(response.status === 429 ? "Too many uploads. Wait a few minutes and retry." :
-      response.status === 400 || response.status === 413 ? "Check the image size, short symbol and public links, then retry." :
-      "Project storage did not respond. Your wallet has not been asked to sign.");
-    const { uri, image } = await response.json();
+    const { uri, image } = await uploadProject(body, async (...args) => {
+      const headers = await sign(...args);
+      if (!unchanged() || key !== keyOf(p, name, symbol)) throw Error("The project changed. Review the updated details.");
+      return headers;
+    }, request);
     result = { uri, image, ref: projectRef(uri, Boolean(p.image)) };
     if (key !== keyOf(p, name, symbol)) throw Error("The project changed. Review the updated details.");
     p.saved = { key, result };
   }
   const info = await verifyMetadata(result.uri, { requireImage: true, request });
-  if (!info.urls.some(u => u === result.image) || ["description","website","telegram","twitter"].some(k => info[k] !== body[k])) {
+  if (!info.urls.some(u => u === result.image) || ["name","symbol","description","website","telegram","twitter"].some(k => info[k] !== body[k])) {
     throw Error("The published image or project details do not match your preview. Check the details and try again.");
   }
   return result;

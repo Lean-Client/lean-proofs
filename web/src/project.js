@@ -81,7 +81,7 @@ export function displayFields(j, uri) {
   const file = Array.isArray(j.properties?.files) && j.properties.files.find(f => typeof f?.uri === "string" && /^image\//.test(f.type));
   const art = j.image || j.image_uri || file?.uri;
   const urls = assetUrls(art, uri);
-  const out = { urls, description: clean(j.description), imageProvided: Boolean(art) };
+  const out = { urls, name: j.name, symbol: j.symbol, description: clean(j.description), imageProvided: Boolean(art) };
   for (const kind of ["website", "twitter", "telegram", "discord"]) {
     const value = j[kind] || j.extensions?.[kind] || j.links?.[kind] ||
       (kind === "website" ? j.external_url : kind === "twitter" ? j.x : "");
