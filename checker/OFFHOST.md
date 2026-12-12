@@ -51,7 +51,7 @@ Give each controller only its own service credential file under `/run/credential
 | `LPM_INSTANT_MARKET`, `LPM_INSTANT_CONFIG` | Independently pinned to those same addresses |
 | `LPM_VAULT_POST` | Omit during preflight. At activation use the funding signature in `post`, also set on the API. |
 | `LPM_BACKEND_KEY` | Public receipt verification key |
-| `LPM_ENV`, `LPM_IMAGE` | Approved name and `ghcr.io/midtermdev/lean-proof-env@sha256:<digest>` |
+| `LPM_ENV`, `LPM_IMAGE` | Approved name and `ghcr.io/lean-client/lean-proof-env@sha256:<digest>` |
 | `DOCKER_HOST` | `unix:///run/user/<uid>/docker.sock` |
 
 Signer only, set `LPM_STATE` to the enrolled volume. The reveal window defaults to 7,200 seconds on mainnet and the refusal threshold defaults to 86,400 seconds. Both must agree with the backend. Leave `LPM_SEND` unset while verifying readiness. Only the signer may use `LPM_SEND=1` after separate approval of the enrolled posting. Even with sends disabled, a running signer publishes verdicts. A separate decision to enable sends applies to pending accepted results too.

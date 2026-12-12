@@ -315,7 +315,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
   tool("replay_proofs", "The exact commands to rebuild the launch program, check it is the deployed build, and replay the v5 source proofs with Lean's kernel. One honest replay is enough.", { cluster: P.cluster }, [], async (a) => {
     const c = cl(a), programs = pinOf(c).programs.filter(p => !p.walletCaps);
     return { steps: [
-      { do: "Check out the v5 proof revision", run: ["git clone https://github.com/MidTermDev/lean-launch && cd lean-launch && git checkout --detach 2fe9969b2af6085ac8b7cfc7d5bf7e39bf8f6475"] },
+      { do: "Check out the v5 proof revision", run: ["git clone https://github.com/Lean-Client/lean-launch && cd lean-launch && git checkout --detach 2fe9969b2af6085ac8b7cfc7d5bf7e39bf8f6475"] },
       { do: "Rebuild and verify build/SHA256SUMS", run: ["make check-built"], published: programs.map((p) => ({ venue: VENUE_NAME[p.venue], program: p.program, sha256: p.build, size: p.size })) },
       { do: "Compare deployed bytes using a CLI configured for the selected cluster and your own RPC", run: programs.map(p => {
         const f = "build/lean_launch_" + ["", "amm", "cpmm", "damm"][p.venue] + (c === "devnet" ? "_devnet" : "") + ".so";

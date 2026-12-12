@@ -12,7 +12,7 @@ const size = 44616
 const toolchain = 'leanprover/lean4:v4.36.0'
 const dependencies = [
   { name: 'lean-svm', revision: '0b534f9df7dbb53c39579a1c89f827b26ae20e42', url: 'https://github.com/aeyakovenko/lean-svm' },
-  { name: 'lean-solana-kit', revision: '490190a5da8e195a93a172203863c15a6e5abf7f', url: 'https://github.com/MidTermDev/lean-solana-kit' },
+  { name: 'lean-solana-kit', revision: '490190a5da8e195a93a172203863c15a6e5abf7f', url: 'https://github.com/Lean-Client/lean-solana-kit' },
 ]
 const digest = data => createHash('sha256').update(data).digest('hex')
 const expectedEntry = 'def entrypoint (input : Ptr) : SolanaM Unit := run Keys.feeMain0 Keys.feeMain1 Keys.feeMain2 Keys.feeMain3 input'

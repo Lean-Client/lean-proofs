@@ -23,7 +23,7 @@ function candidate(role) {
     LPM_MARKET: approval.market, LPM_INSTANT_MARKET: approval.market,
     LPM_CONFIG: approval.config, LPM_INSTANT_CONFIG: approval.config,
     LPM_API: approval.api, LPM_RPC: 'https://endpoint.example.org/', LPM_BACKEND_KEY: approval.receipt,
-    LPM_ENV: approval.environment, LPM_IMAGE: 'ghcr.io/midtermdev/lean-proof-env@' + approval.digest,
+    LPM_ENV: approval.environment, LPM_IMAGE: 'ghcr.io/lean-client/lean-proof-env@' + approval.digest,
     DOCKER_HOST: 'unix:///run/user/1500/docker.sock',
     ...(role === 'build' ? { LPM_BUILD_TOKEN_FILE: 'build credential' } :
       { LPM_SIGN_TOKEN_FILE: 'sign credential', LPM_KEY: 'signer only', LPM_STATE: approval.state }),

@@ -14,7 +14,7 @@ const PROFILE = 'offhost-mainnet';
 const MAINNET = 'mainnet-beta';
 const GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
 const APPROVAL = '/etc/lean-proof-market/offhost.json';
-const IMAGE = 'ghcr.io/midtermdev/lean-proof-env@';
+const IMAGE = 'ghcr.io/lean-client/lean-proof-env@';
 const ROOT_TOOLS = { PATH: '/usr/bin:/bin', HOME: '/nonexistent' };
 const ensure = (ok, message) => { if (!ok) throw new Error('offhost: ' + message); };
 const hex = s => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s) && !/^0+$/.test(s);
