@@ -4,11 +4,11 @@ export const ammEvidence = {
   "sha256": "487a7a9b77bdb4a2f12bea1482d107440af0ebce31aad5214338e36756d8e640",
   "size": 44616,
   "toolchain": "leanprover/lean4:v4.36.0",
-  "sourceRef": "18fd332bac82f418",
-  "sourceSha256": "18fd332bac82f418bb8f5ffd81d4684aec30f113e8d45ac15deb705c9d85ce19",
-  "archive": "/amm-evidence/lean-amm-v2-487a7a9b77bd-18fd332bac82f418.tar.gz",
-  "archiveSha256": "5ce47fd9a4609650c5188b7cb2d2830b1d97d40e0d8ec5d1701844a32bd58874",
-  "replay": "(\n  set -eu\n  work=$(mktemp -d)\n  cd \"$work\"\n  curl -fsSL 'https://proofs.leanclient.app/amm-evidence/lean-amm-v2-487a7a9b77bd-18fd332bac82f418.tar.gz' -o proofs.tar.gz\n  printf '%s  %s\\n' '5ce47fd9a4609650c5188b7cb2d2830b1d97d40e0d8ec5d1701844a32bd58874' proofs.tar.gz | sha256sum -c -\n  tar -xzf proofs.tar.gz\n  cd lean-amm-v2-487a7a9b77bd-18fd332bac82f418\n  nice -n 19 sh replay.sh\n)",
+  "sourceRef": "7aea48c4d4a68fee",
+  "sourceSha256": "7aea48c4d4a68feea3c3961c8510efa05207e5994d32a590d5c2d8d4588acd5a",
+  "archive": "/amm-evidence/lean-amm-v2-487a7a9b77bd-7aea48c4d4a68fee.tar.gz",
+  "archiveSha256": "b1b08390554d6c1a9fbff44bbf9386bb39aed09170a317eeb1f9459a5222a4bc",
+  "replay": "(\n  set -eu\n  work=$(mktemp -d)\n  cd \"$work\"\n  curl -fsSL 'https://proofs.leanclient.app/amm-evidence/lean-amm-v2-487a7a9b77bd-7aea48c4d4a68fee.tar.gz' -o proofs.tar.gz\n  printf '%s  %s\\n' 'b1b08390554d6c1a9fbff44bbf9386bb39aed09170a317eeb1f9459a5222a4bc' proofs.tar.gz | sha256sum -c -\n  tar -xzf proofs.tar.gz\n  cd lean-amm-v2-487a7a9b77bd-7aea48c4d4a68fee\n  nice -n 19 sh replay.sh\n)",
   "dependencies": [
     {
       "name": "lean-svm",
@@ -18,7 +18,7 @@ export const ammEvidence = {
     {
       "name": "lean-solana-kit",
       "revision": "490190a5da8e195a93a172203863c15a6e5abf7f",
-      "url": "https://github.com/MidTermDev/lean-solana-kit"
+      "url": "https://github.com/Lean-Client/lean-solana-kit"
     }
   ],
   "limitations": [
