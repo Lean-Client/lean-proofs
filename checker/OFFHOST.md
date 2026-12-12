@@ -4,6 +4,12 @@ This profile is inactive until explicitly enrolled on two separate machines. Thi
 
 The build host elaborates solutions inside gVisor. It cannot sign verdicts. The signer host verifies the upload receipt and finalized submission, runs the kernels and comparison in isolated containers, publishes the signed verdict and handles eligible payments. Statement preflight runs in a sandbox on the signer. Both hosts require their own unprivileged Linux service account and rootless daemon.
 
+## Transfer a worker release
+
+Use a reviewed commit and a new private output directory outside the checkout. For example, run `nice -n 19 python3 scripts/offhost-bundle.py COMMIT OUTPUT_DIRECTORY --staging` using the commit hash. The command packages committed files only. It checks the role-specific file list, JavaScript imports, executable bits and revision embedded in the signer. It makes no network requests.
+
+The historical local image reference permits staging only. After publishing and verifying the image, commit its registry digest and rebuild from that new revision without `--staging`. Compare the tarball SHA-256 on each destination with the local manifest through a separate trusted channel. Transfer only the matching role's package. Install into a fresh root-owned directory with the file modes preserved. Enroll each machine separately. Never transfer a checkout, host credentials, a signer volume or receipts from the shared server.
+
 ## Enroll the hosts
 
 An administrator provisions `/etc/lean-proof-market/offhost.json` separately on each dedicated machine. The file and its parent directories belong to root and are readable by the service user, with no group or other write access. Use a shared pair of distinct host digests in both approvals. The role and service UID are local to each machine.

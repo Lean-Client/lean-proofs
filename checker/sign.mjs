@@ -59,7 +59,11 @@ const instantContext = api => ({ api, pins, key: C.loadKey(E.LPM_KEY ?? C.fail('
 let service = null;
 const ZERO = '0'.repeat(64);
 const now = () => Math.floor(Date.now() / 1000);
-const commit = () => spawnSync('git', ['-C', C.HERE, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim() || 'unknown';
+// Git substitutes the exact source revision in a role-specific archive.
+// A normal checkout still reads its own commit, including for local replay.
+const archiveCommit = '$Format:%H$';
+const commit = () => /^[0-9a-f]{40}$/.test(archiveCommit) ? archiveCommit :
+  spawnSync('git', ['-C', C.HERE, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout?.trim() || 'unknown';
 mkdirSync(join(cfg.state, 'xs'), { recursive: true });
 
 // ---- S3: the kernels and the comparison, each in its own sandbox, verdict by exit code ----
