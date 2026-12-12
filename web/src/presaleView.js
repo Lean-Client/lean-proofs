@@ -31,11 +31,19 @@ export function presaleView(input,{key="draft",example=false,prospective=false,n
   const upper=m.fill?high:high>MAX*4n/5n?MAX:high*5n/4n;
   const money=(n,sig=7)=>precise(n,m.quoteUnit,sig)+" "+q;
   const price=p=>formatRatio(p,6)+" "+q;
+  const exactMoney=n=>whole(n,m.quoteUnit)+" "+q;
+  const wallets=n=>n.toLocaleString("en-US")+(n===1n?" wallet":" wallets");
+  const capped=m.walletCap>0n;
   const tokens=n=>precise(n,m.tokenUnit,11);
+  const walletTokens=n=>{
+    const label=tokens(n);
+    return label===whole(n,m.tokenUnit)?label:"≈ "+label;
+  };
   const caps=(id,label,p)=>`<button type="button" data-ec-choose="${id}" class="ec-cap">
     <span>${label}</span><strong>${whole(p.used,m.quoteUnit)} ${q}</strong>
     <span>Token price at the ${id==="soft"?"minimum":"maximum"}</span>
-    <b>${price(p.price)}</b></button>`;
+    <b>${price(p.price)}</b>
+    ${capped?`<small class="ec-count">At least ${wallets(p.minWallets)}</small>`:""}</button>`;
   const active=["open","finalize","claim"].includes(m.phase) && m.current.raised>0n;
   const defaultKey=active?"actual":"soft";
   const labels={soft:"Soft cap",hard:"Hard cap",actual:m.phase==="claim"?"Final raise":"Raised so far"};
@@ -43,7 +51,7 @@ export function presaleView(input,{key="draft",example=false,prospective=false,n
   if (!active && s.choice==="actual") s.choice="soft";
   if(saved.size>20 && !saved.has(key))saved.delete(saved.keys().next().value);
   saved.set(key,s);
-  const allocation=[[m.tPresale,"For sale"],[m.tPool,"Pool"],[m.tTeam,"Team"],[m.tProtocol,"Protocol"]].filter(([n])=>n);
+  const allocation=[[m.tPresale,"For sale"],[m.tPool,"Pool liquidity"],[m.tTeam,"Team"],[m.tProtocol,"Protocol"]].filter(([n])=>n);
   const body=`<section class="ec" id="pricePreview" aria-label="Supply and price calculator">
     <div class="ec-title"><h3>Supply &amp; price</h3><span>${example?"Example caps":m.phase==="draft"?"Presale preview":"What if"}</span></div>
     ${example?`<p>Explore a sample raise before you set your caps. These values are only a preview.</p>`:""}
@@ -51,6 +59,11 @@ export function presaleView(input,{key="draft",example=false,prospective=false,n
     <div class="ec-bar" aria-hidden="true">${allocation.map(([n])=>`<i style="flex:${ratio(n,m.supply)}"></i>`).join("")}</div>
     <div class="ec-legend">${allocation.map(([n,label])=>`<span title="${whole(n,m.tokenUnit)} tokens"><i></i>${label} ${pct(n,m.supply)}</span>`).join("")}</div>
     <p>${prospective?"This uses the token settings from step 1. ":""}A successful sale splits the same tokens among contributors. A larger raise increases the price everyone pays, up to the hard cap.</p>
+    <div class="ec-rules">
+      <div><span>Presale fee</span><strong>5% of ${q} used</strong></div>
+      <div><span>Wallet cap</span><strong>${capped?exactMoney(m.walletCap):"No limit"}</strong></div>
+      <p>No launch tokens go to fees. Pool tokens provide liquidity.${capped?" Deposits from the same wallet count together before refunds.":""}</p>
+    </div>
     <div class="ec-caps">${caps("soft","Soft cap",m.soft)}${caps("hard","Hard cap",m.hard)}</div>
     <div class="ec-stage">
       <div class="ec-title"><label for="ecRange">${m.fill?"Accepted":"Contributed"}</label>
@@ -73,7 +86,7 @@ export function presaleView(input,{key="draft",example=false,prospective=false,n
         <p>Each point shows one purchase from the opening pool. This constant product example excludes trading fees, deposit rounding and later trades.</p>
       </div>
     </details>
-    <p class="ec-small">${example?'Enter your own caps above to replace this example. ':''}Figures assume the pool opens by the deadline. Actual claims and deposits can differ by rounding. The implied valuation uses the announced supply.${m.mintCanExpand?" The protocol can issue additional tokens.":""}</p>
+    <p class="ec-small">${example?'Enter your own caps above to replace this example. ':''}Figures assume the pool opens by the deadline. The fee rounds down to whole ${m.quote?"USDC base units":"lamports"}. Token claims and excess refunds round down per receipt. The implied valuation uses the ${m.phase==="draft"?"planned":"announced"} supply.${m.mintCanExpand?" The protocol can issue additional tokens.":""}</p>
   </section>`;
   function bind(root) {
     if (!root) return;
@@ -113,8 +126,10 @@ export function presaleView(input,{key="draft",example=false,prospective=false,n
         `<span>Price per token</span>`;
       el("ecValues").innerHTML=item("Tokens sold",tokens(p.sold))+item("Price per token",p.price?price(p.price):"—")+
         item("To the pool",money(p.poolQuote))+item("Implied valuation",p.fdv?price(p.fdv):"—")+
-        item("Presale fee · 5%",money(p.fee))+item("For refunds",money(p.refund))+
-        (m.protocol?item("To the protocol",money(p.protocolQuote)):"");
+        item("Presale fee · 5%",exactMoney(p.fee))+item("For refunds",money(p.refund))+
+        (m.protocol?item("To the protocol",money(p.protocolQuote)):"")+
+        (capped?item("Minimum wallets",p.minWallets.toLocaleString("en-US"))+
+          item("Max tokens per wallet",p.sold?walletTokens(p.maxWalletTokens):"—"):"");
       el("ecStatus").textContent=!p.used?"Below the soft cap. If the sale closes here, contributors can claim a full refund and the pool stays closed.":
         p.excess?"Only "+money(p.used)+" sets the price. Contributors can claim back a proportional share of the excess.":
         m.fill?"The sale closes as soon as the hard cap is reached.":"At the hard cap the price stops rising. Contributions above it are refunded proportionally.";

@@ -7,6 +7,7 @@ import { resolve } from "./site.mjs";
 import { addr } from "../../server/test/world.mjs";
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE || "/home/ubuntu/site-reorg/tools/node_modules/playwright-core/index.mjs");
 const PORT = Number(process.env.PORT || 18548), base = `http://127.0.0.1:${PORT + 1}`, launch = `http://launch.localhost:${PORT + 1}`;
+const proofs = "http://proofs.localhost:" + (PORT + 1);
 const demo = spawn(process.execPath, [fileURLToPath(new URL("../../server/test/demo.mjs", import.meta.url))],
   { env: { ...process.env, PORT }, stdio: ["ignore", "pipe", "inherit"] });
 let browser, scans = "normal", directoryDown = false;
@@ -17,13 +18,19 @@ const fit = async (page) => {
 };
 async function localOnly(route) {
   const req = route.request(), u = new URL(req.url());
-  if (u.origin === launch) {
-    const path = req.isNavigationRequest() ? resolve("launch.leanclient.app", u.pathname)?.file?.split("/").pop() : null;
-    const page = path === "index.html" ? "/" : u.pathname;
+  if (u.origin === launch || u.origin === proofs) {
+    const path = req.isNavigationRequest() ? resolve(u.origin === launch ? "launch.leanclient.app" : "proofs.leanclient.app", u.pathname)?.file?.split("/").pop() : null;
+    const page = path === "index.html" ? "/" : path === "proof-agents.html" ? "/" + path : u.pathname;
     const response = await route.fetch({ url: base + page, maxRedirects: 0 });
     return route.fulfill({ response });
   }
   if (u.hostname !== "127.0.0.1" || !ports.has(Number(u.port))) return route.abort();
+  // The demo API permits the loopback page. Give the simulated proofs host
+  // the same access while keeping all requests on the fixture ports.
+  if (req.headers().origin === proofs && req.method() === "GET" && u.pathname.startsWith("/api/")) {
+    const response = await route.fetch({headers:{...req.headers(),origin:base},maxRedirects:0});
+    return route.fulfill({response,headers:{...response.headers(),"access-control-allow-origin":proofs}});
+  }
   if (directoryDown && u.pathname === "/api/programs") return route.abort();
   if (req.method() === "POST") {
     if (scans !== "normal" && req.postDataJSON()?.method === "getProgramAccounts") {
@@ -278,6 +285,35 @@ try {
       assert.equal(await p.inputValue("#tName"), "");
       console.log("ok    empty and failed reads, recovery, separate drafts on each network");
     }
+    await p.goto(proofs + "/bounties");
+    await visible("#view-browse #blist a.brow");
+    await fit(p);
+    assert.equal(await p.locator("#stOpen").innerText(), "0");
+    assert.equal(await p.locator('[data-view="post"]').count(), 0);
+    assert.equal(await p.locator('#fState [aria-pressed=true]').innerText(), "Closed");
+    assert.equal(await p.locator("#bFilters").isVisible(), false);
+    await p.click("#bMore");
+    await visible("#bFilters");
+    await fit(p);
+    await p.click('#fKind [data-v="source"]');
+    await p.click('#fKind [data-v=""]');
+    await p.click("#bMore");
+    await visible("#proofHistory");
+    await p.click('#fState [data-v="open"]');
+    await visible("#view-browse .empty-state");
+    await p.click('#fState [data-v=""]');
+    await visible("#blist a.brow");
+    await p.locator("#blist a.brow").first().click();
+    await visible("#bounty h1");
+    assert.equal(await p.locator('#actSubmit, [data-reveal], #actFund').count(),0);
+    await p.goto(proofs + "/bounties/post");
+    await visible("#view-browse");
+    assert.equal(await p.locator("#view-post").isVisible(),false);
+    await p.click('#view-browse .vhead [href="/agents"]');
+    await visible("#paTitle");
+    assert.equal((await p.locator("#endpoint").textContent()).trim(), "https://proofs.leanclient.app/mcp");
+    await fit(p);
+    console.log("ok   ", width, "archived bounties, paused uploads and distinct Proofs agent guide");
     await ctx.close();
     assert.deepEqual(errors, []);
   }

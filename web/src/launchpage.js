@@ -12,6 +12,8 @@ import * as M from "./market.js";
 import * as L from "./launch.js";
 import * as LV from "./launchverify.js";
 import * as LM from "./launchmint.js";
+import { hydrateBadges, verifyMetadata, drawProject } from "./project.js";
+import { emptyProject, bindProject, fields as projectFields, hasProject, projectEditor, projectProblem, previewProfile, publishProject } from "./projectForm.js";
 
 /** The Fair Presale Standard v1's slots (lean-launch standard/FairPresale/Standard.lean), each with the theorem that
  * proves it for the program (LeanLaunch/Proofs/Slots.lean) and its state as of lean-launch ec587d0: the per-instruction
@@ -22,7 +24,7 @@ export const SLOTS = [
   ["F1", "Announced with notice; terms fixed", "The step that makes a launch records when it was announced, opens the window at least the notice later, and no later step changes a term.", "LeanLaunch.Proofs.f1"],
   ["F2", "Frozen, this build", "The launch program has no upgrade authority and its bytes are the build named. A fact of the chain, read by the directory.", null],
   ["F3", "One price", "Every claim pays ⌊amount · tokens for contributors / raised⌋ tokens and ⌊amount · (raised − used) / raised⌋ back, exactly.", "LeanLaunch.Proofs.f3"],
-  ["F4", "The fee, exactly 5%", "Finalize records used = min(raised, hard cap) and pays ⌊used / 20⌋: half (rounded down) to the treasury, the rest to the buyback pot.", "LeanLaunch.Proofs.f4"],
+  ["F4", "5% of the accepted raise", "Finalize records used = min(raised, hard cap) and pays ⌊used / 20⌋: half (rounded down) to the treasury, the rest to the buyback pot.", "LeanLaunch.Proofs.f4"],
   ["F5", "The whole supply, the table disclosed", "Announce puts the whole supply in a vault only the program can sign for, records the allocation table summing to it, the team at most a tenth, the mint's powers and the protocol's derived destination.", "LeanLaunch.Proofs.f5"],
   ["F6", "The raise to the pool", "Finalize puts the pool's share of the raise and the pool's tokens into the new pool, to within one part in 100,000.", "LeanLaunch.Proofs.f6"],
   ["F7", "The LP as recorded", "The recorded LP is locked with its fee rights at the destination recorded at Announce (Raydium CPMM: Raydium's locking program and its fee key; Meteora DAMM v2: a permanently locked position and its NFT), or sent unlocked to it, or burned (Lean AMM), exactly as recorded.", "LeanLaunch.Proofs.f7amm, f7cpmm, f7damm"],
@@ -104,9 +106,12 @@ export function launchPage(x) {
   const sym = (r) => (r.name?.symbol ? esc(r.name.symbol) : "tokens");
   const clusterChip = (c) => (isTest(c) ? `<span class="chip testnet" title="Devnet: test tokens only">devnet · test tokens</span>` : `<span class="chip mainnet" title="Mainnet: real funds">mainnet · real funds</span>`);
   const phasePill = (p) => `<span class="lphase ${PHASE[p][1]}">${PHASE[p][0]}</span>`;
-  /** A round badge with the token's first letters, coloured from its mint (no image is fetched). */
-  const avatar = (name, mint, big = false) => { let h = 0; for (const ch of String(mint)) h = (h * 31 + ch.charCodeAt(0)) % 360;
-    const s = String(name?.symbol || name?.name || "").replace(/[^\p{L}\p{N}]/gu, "").slice(0, 2).toUpperCase() || "?"; return `<span class="lav${big ? " big" : ""}" style="--h:${h}" aria-hidden="true">${esc(s)}</span>`; };
+  // The on-chain name and mint remain visible when the creator's image is missing.
+  const avatar = (name, mint, big = false, projectRef = null, localArt = '') => { let h = 0; for (const ch of String(mint)) h = (h * 31 + ch.charCodeAt(0)) % 360;
+    const s = String(name?.symbol || name?.name || "").replace(/[^\p{L}\p{N}]/gu, "").slice(0, 2).toUpperCase() || "?";
+    const src = localArt ? ` data-local-art="${esc(localArt)}"` : name?.uri ? ` data-token-uri="${esc(name.uri)}"` : "";
+    const project = projectRef ? ` data-project="${esc(projectRef)}"` : "";
+    return `<span class="lav${big ? " big" : ""}" style="--h:${h}" aria-hidden="true"${src}${project}>${esc(s)}</span>`; };
   const plainName = (r) => (r.name?.name ? esc(r.name.name) : `<span class="mono">${esc(short(r.l.mint))}</span>`);
   /** The launch program's state in words a visitor needs: frozen and the published build, or what is wrong. */
   const codeWord = (f) => (!f || f.problem ? ["·", "none", "Program not read yet"] : !f.frozen ? ["!", "bad", "The launch program can still be changed"] : f.match === false ? ["!", "bad", "The launch program is not the published build"]
@@ -136,7 +141,7 @@ export function launchPage(x) {
   const howHtml = (c) => `<ol class="lhow">
     <li><b>Announce</b><span>The creator deposits the token supply and sets the terms. You have at least ${days(pinOf(c).notice)} to review them before the sale.</span></li>
     <li><b>Contribute</b><span>Pay in ${isTest(c) ? "SOL or USDC" : "SOL"}. Check whether the sale stops at its cap or scales everyone’s share down and returns the excess.</span></li>
-    <li><b>Launch</b><span>Anyone can finalize a successful sale. A 5% fee comes out of the amount used. Check the pool share and who can withdraw liquidity.</span></li>
+    <li><b>Launch</b><span>Anyone can finalize a successful sale. The fee is 5% of the SOL used at finalization. Lean takes no sale tokens. Check the pool share and who can withdraw liquidity.</span></li>
     <li><b>Claim, or get refunded</b><span>Claim your tokens and any excess. If the minimum is missed or the pool doesn’t open in time, request a full refund.</span></li></ol>`;
   function notDeployed() {
     const unread = (live || []).some((k) => k.unread);
@@ -194,7 +199,7 @@ export function launchPage(x) {
         const named = (await Promise.all(k.programs.map((p) => scanOn(k.cluster, p.program, L.launchFilters())))).flat();
         const got = await LV.readLaunches({ read: read(k.cluster), pin: k, addresses: [...new Set(named)] });
         g.items = got.filter((r) => !r.error); g.unread = got.filter((r) => r.error);
-        for (const r of g.items) r.name = LV.selfName(r.mintData);
+        for (const r of g.items) r.name = LV.selfName(r.mintData, r.l.mint);
         await LM.addMetaplexNames(read(k.cluster), g.items);
         if (g.items[0]) skew[k.cluster] = g.items[0].now - Math.floor(Date.now() / 1000);
       } catch (e) { g.error = e.message; }
@@ -209,13 +214,14 @@ export function launchPage(x) {
     const when = p === "notice" ? `Opens ${until(l.start, c)}` : p === "open" ? `Closes ${until(l.end, c)}` : p === "finalize" ? `Refunds open ${until(l.deadline, c)} if nobody launches it` : p === "claim" ? `Launched ${date(l.opened)}` : p === "refund" ? (l.raised < l.soft ? "Minimum not reached: refunds open" : "Not launched in time: refunds open") : "Cancelled by its creator";
     const raised = fmt(l.raised, qd), max = fmt(l.hard, qd), min = fmt(l.soft, qd), reached = l.raised >= l.soft;
     return `<a class="lcard card" href="${B}/${esc(r.address)}${clusters().length > 1 ? `/${esc(c)}` : ""}">
-      <div class="lc-top">${avatar(r.name, l.mint)}<div class="lc-name">${plainName(r)}<small>${r.name?.symbol ? esc(r.name.symbol) : "Mint"} · <code>${esc(short(String(l.mint)))}</code></small></div>${phasePill(p)}</div>
+      <div class="lc-top">${avatar(r.name, l.mint, false, l.projectRef)}<div class="lc-name">${plainName(r)}<small>${r.name?.symbol ? esc(r.name.symbol) : "Mint"} · <code>${esc(short(String(l.mint)))}</code></small></div>${phasePill(p)}</div>
       <div class="lc-progress">
         <div class="lc-raise"><b class="num">${raised} ${q}</b><small>raised of ${max} ${q}</small><span>${pct(l.raised, l.hard)}</span></div>
         ${miniBar(l)}
         <div class="lc-sub"><span class="${reached ? "good" : ""}">${reached ? `✓ Minimum reached · ${min} ${q}` : `Minimum ${min} ${q}`}</span></div>
       </div>
       <div class="lc-when">${icon("clock")}<span>${when}</span></div>
+      ${l.walletCap ? `<div class="lc-sub"><span>${fmt(l.walletCap, qd, qd)} ${q} per wallet</span></div>` : ""}
       ${l.terms.fill ? `<div class="lc-sub"><span>${LV.full(l) ? "Full" : "Stops at its maximum: first come, first served"}</span></div>` : ""}
       ${l.protocol ? `<div class="lc-proto"><b>Protocol allocation</b> · ${esc(protoWords(l, qd, q).join("; "))}.</div>` : ""}${lpBanner(l, true)}
       <div class="lc-foot"><span>${esc(VENUE_PICK[l.venue]?.[0] || LV.VENUES[l.venue])}</span><span class="${l.terms.lpLock === 1 ? "bad" : ""}">${lpWord(l)}</span><span class="${cw[1]}">${cw[0]} ${cw[0] === "✓" ? "frozen code" : esc(cw[2].toLowerCase())}</span>${icon("arrow")}</div></a>`;
@@ -310,6 +316,7 @@ export function launchPage(x) {
       : shown.length ? phases.map(section).join("")
       : q || stage ? empty("No matching presales", exact ? "Press Enter to check this address directly." : "Try a different name, symbol or phase.", clear)
       : empty(`No presales on ${esc(clusterName(net))} yet`, "New presales appear here when their creators announce them on Solana.", `<button type="button" class="linkbtn" id="lLearn">See how a launch works</button>`));
+    hydrateBadges(out);
     if ($("lLearn")) $("lLearn").onclick = () => { if (!guideOpen) $("lGuideToggle").click(); $("lGuideToggle").focus(); $("lGuide").scrollIntoView({ block: "nearest" }); };
     if ($("lReset")) $("lReset").onclick = () => { stage = search = $("lFind").q.value = ""; $("lFind").q.focus(); renderResults(); };
     if ($("lRetry")) $("lRetry").onclick = (e) => runButton(e.currentTarget, async () => { await loadList(); if ($("lResults") === out) renderResults(); });
@@ -421,7 +428,7 @@ export function launchPage(x) {
       const p = LV.phase(r.l, nowOn(c));
       const next = buyer || p === "finalize" ? NEXT[p] : "View launch and pool details.";
       return `<a class="lmyrow card" href="${B}/${esc(r.address)}${clusters().length > 1 ? `/${esc(c)}` : ""}">
-        ${avatar(r.name, r.l.mint)}
+        ${avatar(r.name, r.l.mint, false, r.l.projectRef)}
         <div class="lc-name">${plainName(r)}<small>${esc(extra)} · ${esc(clusterName(c))}</small></div>
         ${phasePill(p)}<span class="lmyrow-next ${buyer && ["claim", "refund", "reclaimed"].includes(p) ? "act" : ""}">${esc(next)}</span></a>`;
     };
@@ -434,6 +441,7 @@ export function launchPage(x) {
       ${incomplete ? '<div class="msg warn" role="alert">Some accounts could not be read. Your list may be incomplete. <button type="button" class="linkbtn" id="mRetry">Try again</button></div>' : ""}
       ${section("Your contributions", bought, `No open contributions. Claimed and refunded receipts disappear from this list. <a href="${HOME}#lbrowse">Browse presales →</a>`)}
       ${section("Your launches", made, `You haven’t launched a token with this wallet. <a href="${B}/new">Launch a token →</a>`)}`;
+    hydrateBadges($("launch"));
     if ($("mRetry")) $("mRetry").onclick = () => { list = null; renderMine(); };
   }
 
@@ -453,7 +461,7 @@ export function launchPage(x) {
     }
     if (!r) { cur = { address, missing: true, why: last?.message }; return; }
     skew[r.cluster] = r.now - Math.floor(Date.now() / 1000);
-    r.name = LV.selfName(r.mintData);
+    r.name = LV.selfName(r.mintData, r.l.mint);
     await LM.addMetaplexNames(read(r.cluster), [r]);
     cur = r;
     if (r.l.protocol) { r.proto = await LV.checkProtocol({ read: read(r.cluster), program: r.l.protocol.program }).catch((e) => ({ problem: e.message })); }
@@ -509,9 +517,9 @@ export function launchPage(x) {
     const l = r.l, qd = l.quoteDecimals, q = qsym(l), p = LV.phase(l, r.now), s2 = LV.split(l), used = l.state === L.FINALIZED ? l.used : s2.used, pr = price(used, l.tPresale, l.decimals, qd);
     const share = l.protocol ? pct(l.poolBps, 10000n) : "95%", supply = l.tPresale + l.tPool + l.tTeam + l.tProtocol;
     const steps = [
-      ["Contribute", `${p === "notice" ? `From ${date(l.start)} to ${date(l.end)}` : `Until ${date(l.end)}`}, send at least ${l.quote ? "1 USDC" : "0.01 SOL"}. You can add more while it is open, but nothing can be taken out until it ends.${l.terms.fill ? ` It stops at ${fmt(l.hard, qd)} ${q}: once full it closes early, and a contribution that would pass the maximum is taken only up to it.` : ""}`],
+      ["Contribute", `${p === "notice" ? `From ${date(l.start)} to ${date(l.end)}` : `Until ${date(l.end)}`}, send at least ${l.quote ? "1 USDC" : "0.01 SOL"}. You can add more until the sale closes.${l.walletCap ? ` The limit is ${fmt(l.walletCap, qd, qd)} ${q} per wallet across all deposits. The last top-up can be smaller if it fills the allowance.` : ""} You can withdraw only after the sale.${l.terms.fill ? ` It stops at ${fmt(l.hard, qd)} ${q}: once full it closes early, and a contribution that would pass the maximum is taken only up to it.` : ""}`],
       ["Everyone pays the same price", `${fmt(l.tPresale, l.decimals, 2)} ${sym(r)} are shared in proportion to what each person put in. ${l.state === L.FINALIZED ? `Everyone paid ${sig(pr)} ${q} per token.` : `At today's total that is ${sig(pr)} ${q} per token.`} The price rises with each contribution up to the ${fmt(l.hard, qd)} ${q} maximum${l.terms.fill ? "." : "; above it, everyone's share is scaled down and the extra is sent back."}`],
-      ["Launch", `If at least ${fmt(l.soft, qd)} ${q} comes in, anyone can press Finalize once it closes${l.terms.fill ? " (or as soon as it is full)" : ""}: ${share} of the money and ${fmt(l.tPool, l.decimals)} ${sym(r)} open a ${esc(VENUE_PICK[l.venue]?.[0] || LV.VENUES[l.venue])} pool at that same price (${esc(feeWords(l, r.tier))}), and ${esc(lpFate(l).line)}. 5% is the fee.${l.tTeam ? ` The team's ${pct(l.tTeam, supply)} of the supply vests over ${span(Number(l.vest))} from then.` : " There is no team share."}${l.protocol ? " A protocol program gets the rest (see the red notice)." : ""}`],
+      ["Launch", `If at least ${fmt(l.soft, qd)} ${q} comes in, anyone can press Finalize once it closes${l.terms.fill ? " (or as soon as it is full)" : ""}: ${share} of the money and ${fmt(l.tPool, l.decimals)} ${sym(r)} open a ${esc(VENUE_PICK[l.venue]?.[0] || LV.VENUES[l.venue])} pool at that same price (${esc(feeWords(l, r.tier))}), and ${esc(lpFate(l).line)}. The fee is 5% of the ${q} used. Lean takes no sale tokens.${l.tTeam ? ` The team's ${pct(l.tTeam, supply)} of the supply vests over ${span(Number(l.vest))} from then.` : " There is no team share."}${l.protocol ? " A protocol program gets the rest (see the red notice)." : ""}`],
       p === "claim" ? ["Claim your tokens", "Use the wallet you contributed with to claim your tokens and any excess."] : ["Or a full refund", `If less than ${fmt(l.soft, qd)} ${q} comes in, or nobody presses Finalize by ${date(l.deadline)}, everyone gets back 100% of what they put in.`]];
     const now = { notice: 0, open: 0, finalize: 2, claim: 3, refund: 3, reclaimed: 3 }[p], skip = (i) => (p === "refund" || p === "reclaimed" ? i === 2 : false);
     return `<ol class="lhow mine">${steps.map(([t, d], i) => `<li class="${skip(i) ? "skip" : i < now || (p === "claim" && i === 2) ? "done" : i === now ? "now" : ""}"><b>${t}</b><span>${d}</span></li>`).join("")}</ol>`;
@@ -531,10 +539,14 @@ export function launchPage(x) {
   }
   function feeCard(r) {
     const l = r.l, s = LV.split(l), qd = l.quoteDecimals, q = qsym(l), fin = l.state === L.FINALIZED;
+    if (!fin && (l.raised < l.soft || LV.refundable(l, r.now) || l.state === L.RECLAIMED)) {
+      const closed = LV.refundable(l, r.now) || l.state === L.RECLAIMED;
+      return `<p class="note">${closed ? "The sale did not finalize. No fee applies." : "No fee applies below the soft cap."} The 5% fee applies only to ${q} used to finalize a successful sale. Sale tokens and refunds carry no presale fee.</p>`;
+    }
     const parts = [["Treasury", s.treasury, "var(--ink-2)"], ["$LEAN buyback", s.buyback, "var(--ink-3)"], ["Pool", s.pool, "var(--ok)"], ["Protocol", s.protocol, "var(--model)"]];
     return `${stack(parts, s.used)}
       <div class="lsplit">${parts.filter(([, n], i) => i < 3 || n > 0n).map(([label, n, color]) => `<div><i style="background:${color}"></i><span>${label}</span><b class="num">${fmt(n, qd)} ${q}</b><small>${pct(n, s.used)}</small></div>`).join("")}</div>
-      <p class="note">${fin ? "As Finalize paid it" : `A preview at today's raise (${fmt(s.used, qd)} ${q} would be used)`}: exactly ⌊used / 20⌋ as the fee, ⌊fee / 2⌋ to the Lean Proofs treasury and the rest to a $LEAN buyback pot; ${l.protocol ? `${pct(l.poolBps, 10000n)} of what is used to the pool and the rest to the protocol` : "everything else to the pool"}. A raise above the maximum is not used: it goes back to the contributors. The creator receives none of the raise.</p>`;
+      <p class="note">${fin ? "At finalization" : "If this sale succeeds"}, Lean takes 5% of the accepted ${q}, rounded down to the smallest unit. Half goes to the treasury, rounded down, and the rest to buybacks. No token fee applies. ${l.protocol ? "The remaining funds are split between the pool and the protocol." : "The remaining funds open the pool."} Excess deposits are excluded from the fee. A failed sale pays no fee.</p>`;
   }
   function venueCard(r) {
     const l = r.l, c = r.cluster, t = l.terms, f = lpFate(l);
@@ -588,7 +600,7 @@ export function launchPage(x) {
   function youCard(r) {
     const l = r.l, c = r.cluster, w = me(), p = LV.phase(l, r.now), q = qsym(l), qd = l.quoteDecimals;
     const head = { notice: "Opens soon", open: "Join this presale", finalize: "Ready to launch", claim: "Your tokens", refund: "Your refund", reclaimed: "Cancelled" }[p];
-    const promise = `<ul class="lpromise"><li>Locked until the presale ends, ${date(l.end)}${l.terms.fill ? ", or until it is full" : ""}.</li><li>Request a full refund if less than ${fmt(l.soft, qd)} ${q} comes in.</li><li>${l.terms.fill ? `It stops at ${fmt(l.hard, qd)} ${q}: only what fits under the maximum is taken.` : `Above the ${fmt(l.hard, qd)} ${q} maximum, the extra comes back to you.`}</li><li>${isTest(c) ? "Devnet: test funds." : "<b>Real funds.</b>"}</li></ul>`;
+    const promise = `<ul class="lpromise">${l.walletCap ? `<li>Up to <b>${fmt(l.walletCap, qd, qd)} ${q} per wallet</b> across all deposits, before refunds.</li>` : ""}<li>Locked until the presale ends, ${date(l.end)}${l.terms.fill ? ", or until it is full" : ""}.</li><li>Request a full refund if less than ${fmt(l.soft, qd)} ${q} comes in.</li><li>${l.terms.fill ? `It stops at ${fmt(l.hard, qd)} ${q}: only what fits under the maximum is taken.` : `Above the ${fmt(l.hard, qd)} ${q} maximum, the extra comes back to you.`}</li><li>${isTest(c) ? "Devnet: test funds." : "<b>Real funds.</b>"}</li></ul>`;
     if (!w) return `<div class="card panel you"><h3>${head}</h3><p class="note">${p === "open" ? "Connect a wallet to contribute." : p === "notice" ? `Contributions open ${until(l.start, c)}. Connect a wallet to be ready.` : "Connect a wallet to see your contribution, and claim or refund it."}</p><button class="go" id="lConnect" type="button">Connect a wallet</button>${p === "open" || p === "notice" ? promise : ""}${actions(r)}</div>`;
     const sh = position(l, r.receipts), mine = sh.amount;
     const missed = p === "open" && l.raised < l.soft;
@@ -599,9 +611,11 @@ export function launchPage(x) {
         : `<div><span>${l.state === L.FINALIZED ? "Your tokens" : p === "finalize" ? "Your tokens at launch" : "Your tokens if it closed now"}</span><b class="num">${fmt(sh.tokens, l.decimals)} ${sym(r)}</b></div>
           ${l.terms.fill ? "" : `<div><span>Back to you (above the max)</span><b class="num">${fmt(sh.back, qd)} ${q}</b></div>`}`}
     </div>` : p === "open" ? "" : `<p class="note">${p === "notice" ? `Contributions open ${until(l.start, c)}.` : "This wallet did not contribute to this launch."}</p>`;
+    const room = l.walletCap ? (l.walletCap > mine ? l.walletCap - mine : 0n) : null;
+    const roomText = room == null ? "" : `<div class="wallet-room"><span>Remaining for this wallet</span><b class="num">${fmt(room, qd, qd)} ${q}</b></div>`;
     const quick = l.quote ? ["10", "50", "100", "500"] : ["0.1", "0.5", "1", "5"];
-    const form = p === "open" ? `<div class="field"><label for="lAmount">${mine ? "Add more" : "Amount"}</label><div class="lamt"><input id="lAmount" inputmode="decimal" maxlength="40" aria-describedby="lEst" placeholder="0.00" autocomplete="off"><span>${q}</span></div></div>
-      <div class="lquick">${quick.map((v) => `<button type="button" data-amt="${v}">${v}</button>`).join("")}<button id="lMax" type="button">Max</button></div>
+    const form = p === "open" && room === 0n ? `<div class="msg ok">Wallet limit reached. Your contribution is recorded.</div>${promise}` : p === "open" ? `${roomText}<div class="field"><label for="lAmount">${mine ? "Add more" : "Amount"}</label><div class="lamt"><input id="lAmount" inputmode="decimal" maxlength="40" aria-describedby="lEst" placeholder="0.00" autocomplete="off"><span>${q}</span></div></div>
+      <div class="lquick">${quick.filter((v) => room == null || parse(v, qd) <= room).map((v) => `<button type="button" data-amt="${v}">${v}</button>`).join("")}<button id="lMax" type="button">Max</button></div>
       <div id="lEst" class="lest" role="status" aria-live="polite"></div>
       <button class="go" id="lContribute" type="button">Review contribution</button>${promise}` : "";
     return `<div class="card panel you"><h3>${head}</h3>${est}${form}${actions(r)}<div id="lMsg" role="alert"></div></div>`;
@@ -614,7 +628,7 @@ export function launchPage(x) {
     }
     if (p === "finalize") {
       const altOk = r.alt && !r.alt.error, amm = l.venue === LV.AMM, step = (n, title, done, body) => `<li class="${done ? "done" : ""}"><b>${n}. ${title}</b>${body}</li>`;
-      out.push(`<p class="note">The minimum was reached. Finalize takes a 5% fee${l.protocol ? ", distributes the protocol share" : ""} and puts the rest into a new ${esc(VENUE_PICK[l.venue]?.[0] || LV.VENUES[l.venue])} pool and opens trading. <b>Anyone can press it</b>, you included${amm ? "" : ": the sender lends the pool's rent for a moment and gets back what is not spent"}. If nobody does by ${date(l.deadline)}, refunds open instead.</p>
+      out.push(`<p class="note">The minimum was reached. Finalize charges 5% of the ${qsym(l)} used, takes no sale tokens${l.protocol ? ", distributes the protocol share" : ""} and puts the rest into a new ${esc(VENUE_PICK[l.venue]?.[0] || LV.VENUES[l.venue])} pool and opens trading. <b>Anyone can press it</b>, you included${amm ? "" : ": the sender lends the pool's rent for a moment and gets back what is not spent"}. If nobody does by ${date(l.deadline)}, refunds open instead.</p>
         ${altOk ? "" : `<div class="msg warn">${esc(r.alt?.error || "The cluster's lookup table could not be read.")} Finalize is sent with it (a list of the builds' fixed addresses, frozen, so that the transaction fits). Anyone can make it: three transactions, about 0.003 SOL of rent that cannot be taken back.</div><button class="go ghost" id="lAlt" type="button">Make the lookup table</button>`}
         ${r.short === null ? '<div class="msg warn">The network rent check was unavailable. Small payments to empty accounts can fail.</div>' : ""}
         ${(r.short || []).map((x2) => `<div class="msg bad">Finalize would fail: ${esc(x2.what)} (${fmt(x2.amount, 9, 9)} SOL) goes to ${esc(short(x2.to))}, which holds nothing, and is below the ${fmt(x2.minimum, 9, 9)} SOL an empty account needs. Check the destination before finalizing.</div>`).join("")}
@@ -637,9 +651,10 @@ export function launchPage(x) {
     const r = cur, l = r.l, c = r.cluster, p = LV.phase(l, r.now), qd = l.quoteDecimals, q = qsym(l), supply = l.tPresale + l.tPool + l.tTeam + l.tProtocol, nv = Object.keys(r.verified || {}).length;
     const economics=presaleView(l,{key:l.mint+"-"+r.address,now:r.now});
     $("launch").innerHTML = `${back}
-      <div class="bhead lhead">${avatar(r.name, l.mint, true)}<div><h1>${plainName(r)}${r.name?.symbol ? ` <small>${esc(r.name.symbol)}</small>` : ""}</h1>
+      <div class="bhead lhead">${avatar(r.name, l.mint, true, l.projectRef)}<div><h1>${plainName(r)}${r.name?.symbol ? ` <small>${esc(r.name.symbol)}</small>` : ""}</h1>
         <div class="row">${phasePill(p)}${clusterChip(c)}<span class="chip">${esc(VENUE_PICK[l.venue]?.[0] || LV.VENUES[l.venue])}</span><span class="chip">${q}</span>${l.protocol ? '<span class="chip">protocol handover</span>' : ""}</div></div>
         <div class="copy-mint"><span>Mint</span><code id="mintId">${esc(l.mint)}</code><button type="button" class="iconbtn" title="Copy mint address" aria-label="Copy mint address" data-copy="mintId">${icon("copy")}</button></div></div>
+      <section class="project-details" id="projectDetails" aria-label="About this project" hidden></section>
       ${l.protocol ? protoBanner(l, qd, q) : ""}${lpBanner(l)}
       <div class="bgrid sale-layout">
         ${heroCard(r)}
@@ -651,19 +666,20 @@ export function launchPage(x) {
         <div class="ldxs">
         ${dx("How this presale works", "Contributions, price and refund rules", howCard(r))}
         ${dx("Who gets the tokens", l.table.map((e) => `${KIND[e.kind][0]} ${pct(e.amount, supply)}`).join(" · "), allocCard(r))}
-        ${dx("Where the money goes", l.protocol ? `5% fee · ${pct(l.poolBps, 10000n)} to the pool · the rest to the protocol` : "5% fee · 95% into the pool · none to the creator", feeCard(r))}
+        ${dx("Where the money goes", l.protocol ? `5% ${q} fee · ${pct(l.poolBps, 10000n)} to the pool · the rest to the protocol` : `5% ${q} fee · no token fee · 95% to liquidity`, feeCard(r))}
         ${dx("The trading pool", `${esc(LV.VENUES[l.venue])} · ${esc(feeWords(l, r.tier))} · ${esc(lpWord(l))}`, venueCard(r))}
         ${l.protocol ? dx("The protocol program it pins", "Read this before contributing", protoCard(r), true) : ""}
         ${dx("What is proven", `${codeWord(r.facts)[2]} · ${nv} of ${SLOTS.length} rules with a checked proof record`, provenCard(r))}
         ${dx("Risks: what this does not cover", "Price, the venues' own code, bots, metadata and more", covered())}
         ${dx("On-chain accounts", "Every address, read straight from the chain", chainCard(r))}</div></div></div>`;
     for (const d of document.querySelectorAll("#launch details.ldx")) d.ontoggle = () => { openDx[d.querySelector("summary b").textContent] = d.open; };
+    hydrateBadges($("launch"));
     for (const d of document.querySelectorAll("#launch details.ldx")) if (openDx[d.querySelector("summary b").textContent]) d.open = true;
     economics?.bind($("pricePreview"));
     wire(r);
   }
   // ---- sending: every transaction built by launchverify.js from a fresh direct read, shown in words first ----
-  const shownOf = (l) => ({ mint: l.mint, quote: l.quote, venue: l.venue, start: l.start, end: l.end, soft: l.soft, hard: l.hard, tPresale: l.tPresale, tPool: l.tPool, team: l.team, protocol: l.protocol });
+  const shownOf = (l) => ({ mint: l.mint, quote: l.quote, venue: l.venue, start: l.start, end: l.end, soft: l.soft, hard: l.hard, walletCap: l.walletCap, projectRef: l.projectRef, tPresale: l.tPresale, tPool: l.tPool, team: l.team, protocol: l.protocol });
   function wire(r) {
     const l = r.l, c = r.cluster, w = me(), pin = pinOf(c), shown = shownOf(l), q = qsym(l), qd = l.quoteDecimals;
     const say = (cls, t) => { if ($("lMsg")) $("lMsg").innerHTML = t ? `<div class="msg ${cls}">${esc(t)}</div>` : ""; };
@@ -678,12 +694,14 @@ export function launchPage(x) {
     const est = () => {
       const input = $("lAmount"), a = quoteInput(input?.value, qd);
       if (!$("lEst")) return null;
+      const choice = a == null ? null : LV.previewDeposit(l, a, r.receipts[0]?.r.amount ?? 0n);
       const error = !input.value.trim() ? "" : a == null ? "Use a decimal point and no commas, for example 1.5. Check the number of decimal places."
-        : a < LV.MIN[l.quote] ? `At least ${l.quote ? "1 USDC" : "0.01 SOL"}.`
-        : a > 0xffffffffffffffffn ? "This amount is too large." : "";
+        : choice.error === 23 ? `Your wallet can add up to ${fmt(choice.remaining, qd, qd)} ${q}.`
+        : choice.error === 8 ? `At least ${l.quote ? "1 USDC" : "0.01 SOL"}.${choice.remaining != null && choice.remaining < LV.MIN[l.quote] ? ` You can also enter exactly ${fmt(choice.remaining, qd, qd)} ${q} to fill your limit.` : ""}`
+        : choice.error ? "Enter a positive amount within the sale limits." : "";
       input.setAttribute("aria-invalid", String(!!error));
       if (!a || error) { $("lEst").innerHTML = error ? `<div class="msg warn">${error}</div>` : ""; return null; }
-      const got = LV.takes(l, a), sh = position(l, r.receipts, got);
+      const got = choice.accepted, sh = position(l, r.receipts, got);
       $("lEst").innerHTML = `${got < a ? `<div class="msg warn">Only ${fmt(got, qd, qd)} ${q} fits under the maximum. The rest stays in your wallet.</div>` : ""}
         <div class="lget"><span>Total contribution · ${fmt(sh.amount, qd, qd)} ${q}</span>
         ${l.raised + got < l.soft ? `<b>Minimum not reached</b><small>Another ${fmt(l.soft - l.raised - got, qd, qd)} ${q} would be needed. If it closes below the minimum, request a full refund.</small>`
@@ -692,30 +710,40 @@ export function launchPage(x) {
       return { a, got };
     };
     for (const b of document.querySelectorAll("[data-amt]")) b.onclick = () => { $("lAmount").value = b.dataset.amt; est(); };
-    if ($("lAmount")) { $("lAmount").oninput = () => { say("", ""); est(); }; $("lMax").onclick = () => { const have = l.quote ? r.wallet?.usdc ?? 0n : (r.wallet?.lamports ?? 0n) - 20_000_000n; $("lAmount").value = fmt(have > 0n ? have : 0n, qd, qd).replace(/,/g, ""); est(); }; }
+    if ($("lAmount")) {
+      $("lAmount").oninput = () => { say("", ""); est(); };
+      $("lMax").onclick = () => {
+        const have = l.quote ? r.wallet?.usdc ?? 0n : (r.wallet?.lamports ?? 0n) - LV.SOL_MARGIN;
+        const room = l.walletCap ? l.walletCap - (r.receipts[0]?.r.amount ?? 0n) : null;
+        const max = room != null && room < have ? room : have;
+        $("lAmount").value = fmt(max > 0n ? max : 0n, qd, qd).replace(/,/g, "");
+        say("", ""); est();
+      };
+    }
     if ($("lContribute")) $("lContribute").onclick = (e) => runButton(e.target, async () => {
       if (!w) return askWallet();
       const v = est(); if (!v) { $("lAmount").focus(); return say("bad", $("lAmount").value ? "" : `Enter an amount of ${q}.`); }
       say("", "");
-      const existing = r.receipts[0]?.address || null, kp = existing ? null : Keypair.generate(), rc = existing || kp.publicKey.toBase58();
+      const existing = r.receipts[0]?.address || null, kp = existing || l.walletCap ? null : Keypair.generate(), rc = existing || kp?.publicKey.toBase58() || null;
       const t = await build(LV.contributeTx({ read: read(c), pin, address: r.address, wallet: w, amount: v.a, receipt: existing ? null : rc, existing, shown }));
       // Show the latest fill from the same read used to build the transaction. The instruction
       // requests v.a, and the remaining room can still shrink before the wallet signs.
       if (!here() || w !== me() || quoteInput($("lAmount")?.value, qd) !== v.a) return;
-      const latest = t.read.l, got = LV.takes(latest, v.a);
-      const pos = position(latest, existing ? [...t.read.receipts, ...r.receipts.slice(1)] : [], got);
+      const latest = t.read.l, got = t.amount;
+      const pos = position(latest, latest.walletCap ? t.read.receipts : existing ? [...t.read.receipts, ...r.receipts.slice(1)] : [], got);
       const paid = fmt(got, qd, qd), requested = fmt(v.a, qd, qd);
       if (!(await x.confirmTx(`Contribute ${paid} ${q}`, [
         ["You send", got < v.a ? `${paid} ${q} fits now (requested ${requested} ${q})` : `${paid} ${q}`],
         ["Your total", `${fmt(pos.amount, qd, qd)} ${q}`],
+        ...(latest.walletCap ? [["Wallet limit", `${fmt(latest.walletCap, qd, qd)} ${q} total · ${fmt(t.remaining, qd, qd)} ${q} remaining after this deposit`]] : []),
         ["If it closed now", latest.raised + got < latest.soft ? "Below minimum · you could claim a full refund" : `≈ ${fmt(pos.tokens, l.decimals)} ${r.name?.symbol || "tokens"} for you, ${fmt(pos.back, qd, qd)} ${q} back`],
-        ["Receipt", existing ? `your receipt ${short(existing)} (topped up)` : `new account · ${fmt(M.rent(L.RECEIPT_SIZE), 9, 9)} SOL deposit returned on claim or refund`],
+        ["Receipt", latest.walletCap ? `one receipt for this wallet · ${short(t.receipt)} · ${t.receiptDeposit ? fmt(t.receiptDeposit, 9, 9) + " SOL deposit returned on claim or refund" : "no additional rent"}` : existing ? `your receipt ${short(existing)} (topped up)` : `new account · ${fmt(M.rent(L.RECEIPT_SIZE), 9, 9)} SOL deposit returned on claim or refund`],
         ...facts, ["Token mint", String(l.mint)],
         ...(l.protocol ? [["A protocol program", short(l.protocol.program)], ...protoWords(latest, qd, q).map((w2) => ["It gets", w2])] : []),
         ...(l.terms.lpLock === 1 && !l.lpToProtocol ? [["Unlocked liquidity", `${whoOf(l)} can withdraw the pool's liquidity.`]] : [])],
         `${l.terms.fill ? "Only the amount that still fits at execution is taken. " : ""}Your contribution cannot be withdrawn during the sale. Afterward, claim tokens and any excess, or request a full refund if the minimum is missed or nobody finalizes by ${date(l.deadline)}.`))) return;
       if (!here() || w !== me()) return;
-      if (kp) store.add(rKey(c, w), rc);
+      if (kp || latest.walletCap) store.add(rKey(c, w), t.receipt);
       await send(`Contribute ${paid} ${q}`, t.ixs, kp ? [kp] : [], c, true);
       await after();
     });
@@ -797,9 +825,10 @@ export function launchPage(x) {
   }
   // plan() checks eight things (token, allocation, currency, caps, venue, timing, protocol, review): the step each is shown on
   const GROUP = [0, 2, 1, 1, 2, 1, 2, 3];
-  const W = { step: 0, mint: "", tok: null, teamPct: "0", team: "", handover: false, protoPct: "0", bps: "9000", quote: 0, soft: "", hard: "", venue: null, start: "", end: "", len: 3 * 86400, openPick: "earliest", lenPick: "3", pAdv: false, tmAdv: false, pp: "", pcheck: null, phash: "", seed: "", mintMode: 0, ack: false, cluster: null,
+  const W = { step: 0, mint: "", tok: null, teamPct: "0", team: "", handover: false, protoPct: "0", bps: "9000", quote: 0, soft: "", hard: "", walletCap: "", venue: null, start: "", end: "", len: 3 * 86400, openPick: "earliest", lenPick: "3", pAdv: false, tmAdv: false, pp: "", pcheck: null, phash: "", seed: "", mintMode: 0, ack: false, cluster: null,
     // the pool and LP terms: stop at the maximum; the LP locked (0), unlocked (1) or burned (2) and to whom; the fee
     fill: 0, lp: null, lpTo: "me", lpOther: "", tier: null, tiers: null, dfee: "1", anti: false, aStart: "25", aMin: "10", dyn: false, qOnly: true,
+    newProject: emptyProject(), saleProject: emptyProject(), linkOpen: false,
     tm: { mode: "new", program: "2022", name: "", symbol: "", uri: "", decimals: "6", supply: "1000000000", lock: true, made: null } };
   const freshWizard = structuredClone(W);
   let draftNotice = "";
@@ -810,6 +839,11 @@ export function launchPage(x) {
     if (W.quote === 1 && !LV.usdcOn(W.cluster)) W.quote = 0;
     const pin = pinOf(W.cluster), m = W.tok?.mint, supply = m?.supply ?? 0n, qd = W.quote ? 6 : 9, P = Array.from({ length: 8 }, () => []);
     if (!m) P[0].push(W.tm.mode === "new" ? "Create a token or enter a mint address." : "Enter the token’s mint address."); else P[0].push(...W.tok.problems); if (m && W.tok.unread && me()) P[0].push("Reading the token for this wallet…");
+    if (W.tm.mode === "old") {
+      const issue = projectProblem(W.saleProject);
+      if (issue) P[0].push(issue);
+      if (W.handover && hasProject(W.saleProject)) P[6].push("Protocol handovers use the token’s own metadata. Remove the presale details in step 1 or disable the handover.");
+    }
     const tb = pctBps(W.teamPct), pb = W.handover ? pctBps(W.protoPct) : 0n, bps = W.handover ? Number(pctBps(W.bps) ?? 0n) : 9500;
     if (tb == null || tb > 1000n) P[1].push("The team gets 0 to 10% of the supply.");
     if (W.handover && (pb == null || pb >= 9000n)) P[1].push("Give the protocol a share of the supply below 90%.");
@@ -821,9 +855,20 @@ export function launchPage(x) {
     if (solved && solved.presale < L.MIN_PRESALE) P[1].push(`Contributors must get at least ${L.MIN_PRESALE.toLocaleString("en-US")} base units of the token (the program's floor).`);
     if (solved && solved.pool < L.MIN_POOL) P[1].push(`The pool must get at least ${L.MIN_POOL.toLocaleString("en-US")} base units of the token (the program's floor).`);
     const soft = quoteInput(W.soft, qd), hard = quoteInput(W.hard, qd);
+    const limited = Boolean(W.walletCap.trim());
+    const walletCap = limited ? quoteInput(W.walletCap, qd) : 0n;
+    const capReady = W.venue ? !!LV.capProgram(pin, W.venue) : pin.programs.some((p) => LV.capProgram(pin, p.venue));
+    if (limited) {
+      if (W.quote !== LV.SOL) P[3].push("Wallet limits are available for SOL presales only.");
+      else if (!walletCap || walletCap < L.MIN_SOL || W.walletCap.includes(",") || walletCap > 0xffffffffffffffffn)
+        P[3].push("Enter a wallet limit of at least 0.01 SOL, with up to 9 decimals.");
+      else if (hard && walletCap > hard) P[3].push("The per-wallet limit cannot exceed the hard cap.");
+      if (!capReady) P[3].push("Capped presales are in preview. You can model this sale, but it cannot be announced until a capped program is live.");
+    }
     if (W.soft.includes(",") || W.hard.includes(",")) P[3].push("Use a decimal point and no commas, for example 1500.25.");
     else if (!soft || !hard) P[3].push("Enter a positive minimum and maximum.");
     else if (soft > hard) P[3].push("The minimum must not be more than the maximum.");
+    if (soft > 0xffffffffffffffffn || hard > 0xffffffffffffffffn) P[3].push("The caps exceed the maximum supported amount.");
     if (!W.venue) P[4].push("Choose where it trades.");
     const start = W.start ? Math.floor(new Date(W.start).getTime() / 1000) : null, end = W.end ? Math.floor(new Date(W.end).getTime() / 1000) : null, now = nowOn(W.cluster);
     if (!start || !end) P[5].push("Choose when the presale opens and closes.");
@@ -877,7 +922,7 @@ export function launchPage(x) {
     }
     if (venue && !P[4].length && L.checkPoolTerms(venue, terms)) P[4].push("These pool settings are out of the program's bounds: a trading fee from 0.01% to 10%, an anti-sniper fee starting at most at 50% and lasting at most a day.");
     const S = STEPS.map((_, i) => P.flatMap((ps, j) => (GROUP[j] === i ? ps : [])));
-    return { P, S, warn, supply, qd, solved, table, bps, soft, hard, start, end, protocol, terms, m, team: solved?.team ? W.team : LV.NO_TEAM, burn: solved?.burn || 0n, ok: P.every((p) => !p.length) };
+    return { P, S, warn, supply, qd, solved, table, bps, soft, hard, walletCap, limited, capReady, start, end, protocol, terms, m, team: solved?.team ? W.team : LV.NO_TEAM, burn: solved?.burn || 0n, ok: P.every((p) => !p.length) };
   }
   const toUnix = (v) => (v ? Math.floor(new Date(v).getTime() / 1000) : null);
   /** The presale's opening from a preset: as soon as the notice allows, or in n days, on the hour; the close keeps the length. */
@@ -900,6 +945,41 @@ export function launchPage(x) {
   }
   const isWizard = () => x.route()[0] === "launch" && parseRoute(x.route()[1]).view === "new";
   const creating = () => W.tm.mode === "new" && !W.tm.made;
+  const currentProject = () => W.tm.mode === "old" ? W.saleProject : W.newProject;
+  const customSale = () => W.tm.mode === "old" && hasProject(W.saleProject);
+  const profileTitle = () => {
+    const s = W.tok?.name;
+    const shorten = (v, max) => {
+      let out = "";
+      for (const ch of v) { if (new TextEncoder().encode(out + ch).length > max) break; out += ch; }
+      return out;
+    };
+    return [shorten(s?.name || "Presale " + W.mint.slice(0, 6), 32), shorten((s?.symbol || "").replace(/[s"\/]/g, ""), 10) || "SALE"];
+  };
+  const projectFacts = p => {
+    const data = projectFields(p);
+    return [["Description", data.description], ["Website", data.website], ["X", data.twitter], ["Telegram", data.telegram]].filter(([,v]) => v);
+  };
+  let publishing = false;
+  // No upload until the creator explicitly approves the contents and public storage.
+  async function publishForReview(p, name, symbol, unchanged) {
+    if (!hasProject(p)) return null;
+    if (publishing) throw Error("Your project is already being published.");
+    publishing = true;
+    try {
+      const issue = projectProblem(p);
+      if (issue) throw Error(issue);
+      const show = [["Project", `${name} (${symbol})`], ["Artwork", p.image ? "Selected image" : p === W.saleProject ? "Keep the original token image" : "Use symbol monogram"], ...projectFacts(p)];
+      if (!await x.confirmTx("Publish project details", show, "These details will be public and may stay online even if you cancel the wallet transaction. This step publishes the files. It does not spend SOL.")) return null;
+      if (!unchanged()) return null;
+      const el = $("prPending") || $("wProblems");
+      if (el) el.textContent = "Publishing and checking the image and project links…";
+      const result = await publishProject(p, name, symbol);
+      if (!unchanged()) return null;
+      if (el?.isConnected) el.textContent = "Project files checked. Review the transaction in your wallet.";
+      return result;
+    } finally { publishing = false; }
+  }
   function resetWizard(cluster) {
     clearScenario("draft");
     const seq = (W.seq || 0) + 1;
@@ -924,7 +1004,7 @@ export function launchPage(x) {
   // The planner also works before a mint exists. Never copy a suggested cap
   // or a tentative supply into the transaction plan.
   function draftProjection(pl) {
-    if (!W.step || W.soft.includes(",") || W.hard.includes(",")) return null;
+    if (!W.step || (pl.limited && (!pl.walletCap || W.quote || pl.walletCap < L.MIN_SOL)) || W.soft.includes(",") || W.hard.includes(",")) return null;
     const prospective=creating() && !pl.m;
     let solved=pl.solved, decimals=pl.m?.decimals;
     if (prospective) {
@@ -1001,6 +1081,9 @@ export function launchPage(x) {
         <aside class="card panel wsum" id="wSum" aria-label="Presale preview">${summaryHtml(pl)}</aside>
       </div>`;
     wireNew();
+    hydrateBadges($("launch"));
+    previewProfile($("prReview"), currentProject());
+    fillPreview();
     economics?.bind($("pricePreview"));
     restoreFocus();
     if (showPrice) $("wSoft")?.focus({preventScroll:true});
@@ -1025,11 +1108,21 @@ export function launchPage(x) {
           ${check(m.supply > 0n, `Supply ${f(m.supply)}`)}${check(!m.freezeAuthority ? true : m.freezeAuthority === me() ? null : false, m.freezeAuthority ? (m.freezeAuthority === me() ? "Freeze authority: yours. The Announce transaction revokes it first." : `Freeze authority ${esc(short(m.freezeAuthority))}: the program refuses a mint that can freeze accounts.`) : "No freeze authority")}
           ${check(!m.mintAuthority ? true : m.mintAuthority === me() ? null : false, m.mintAuthority ? (m.mintAuthority === me() ? `Mint authority: yours. The Announce transaction ${W.mintMode ? "moves it to the launch's authority, for the protocol" : "revokes it first: no one can ever make more"}.` : `Mint authority ${esc(short(m.mintAuthority))}: it must be revoked (or yours) first.`) : "No mint authority: the supply is fixed")}
           ${check(m.program !== "2022" || !m.extensions.some((e) => e !== "metadata pointer" && e !== "token metadata"), m.program === "2022" ? `Extensions: ${m.extensions.length ? esc(m.extensions.join(", ")) : "none"} (metadata pointer and token metadata only)` : "No extensions (SPL Token)")}
-          ${check(me() ? t.held === m.supply : null, me() ? `This wallet holds ${f(t.held ?? 0n)} of it` : "Connect the wallet that holds the supply")}</div>`}`}`,
+          ${check(me() ? t.held === m.supply : null, me() ? `This wallet holds ${f(t.held ?? 0n)} of it` : "Connect the wallet that holds the supply")}</div>`}`}
+        ${W.tm.mode === "old" && m ? projectEditor(W.saleProject, esc, true) : ""}`,
       () => `<h3>The presale</h3>
         <div class="field"><label>Contributors pay in</label><div class="opts two">${[[0, "SOL", "Contributions and refunds use SOL."], [1, "USDC", LV.usdcOn(c) ? "Circle can freeze USDC accounts and block refunds or claims." : "Not on mainnet for now. The treasury has no spendable USDC account."]].map(([v, n, d2]) => `<button type="button" class="opt" data-quote="${v}" aria-pressed="${W.quote === v}"${v === 1 && !LV.usdcOn(c) ? " disabled" : ""}><b>${n}</b><span>${d2}</span></button>`).join("")}</div></div>
         <div class="frow"><div class="field"><label for="wSoft">Soft cap · minimum (${qn})</label><input id="wSoft" inputmode="decimal" value="${esc(W.soft)}" placeholder="${W.quote ? "10000" : "50"}"><small class="hint">Below this amount, contributors can claim a refund.</small></div>
           <div class="field"><label for="wHard">Hard cap · maximum (${qn})</label><input id="wHard" inputmode="decimal" value="${esc(W.hard)}" placeholder="${W.quote ? "50000" : "250"}"><small class="hint">${W.fill ? "Contributions stop at this amount." : "Any excess is returned proportionally when contributors claim."}</small></div></div>
+        <div class="wallet-cap-field">
+          <div class="field"><label for="wWalletCap">Wallet limit · ${qn} <small>Optional</small></label>
+            <input id="wWalletCap" inputmode="decimal" maxlength="32" value="${esc(W.walletCap)}" placeholder="No limit" aria-describedby="wWalletNote">
+          </div>
+          <div id="wWalletNote"><b>${pl.capReady ? "One limit per wallet" : "Wallet limit preview"}</b>
+            <span>All deposits from a wallet count toward its limit before refunds. Leave blank for an uncapped sale.</span>
+            ${pl.limited ? '<button type="button" class="linkbtn" id="wNoLimit">Remove limit</button>' : ""}
+          </div>
+        </div>
         <div class="field"><label>When the maximum is reached</label><div class="opts two">${[[0, "Split proportionally", "Everyone can join until the close. The same share of each contribution goes into the launch."], [1, "First come, first served", "Close when full and allow an early launch. Bots can fill it in the first seconds."]].map(([v, n, d2]) => `<button type="button" class="opt" data-fill="${v}" aria-pressed="${W.fill === v}"><b>${n}</b><span>${d2}</span></button>`).join("")}</div></div>
         ${economics?.body||'<div class="ec-guide">Choose your token supply and enter both caps to preview the allocation, opening price and pool.</div>'}
         <h3 class="sub">When</h3>
@@ -1040,7 +1133,7 @@ export function launchPage(x) {
       () => `<h3>Where it trades</h3><div class="opts">${[LV.CPMM, LV.DAMM, LV.AMM].map((v) => { const on = pin.programs.some((p) => p.venue === v); return `<button type="button" class="opt" data-venue="${v}" aria-pressed="${W.venue === v}"${on ? "" : " disabled"}><b>${VENUE_PICK[v][0]}${v === LV.CPMM ? ' <span class="rec">Recommended</span>' : ""}</b><span>${VENUE_PICK[v][1]}${on ? "" : " Not deployed on this network."}</span></button>`; }).join("")}</div>
         ${W.venue ? poolHtml(pl) : ""}
         <h3 class="sub">Team share <small>optional</small></h3>
-        <p class="note">Set aside up to 10% of the token supply. Team tokens vest over 182.5 days after launch. <b>You receive none of the money raised directly.</b> The pool gets ${W.handover ? (pl.bps / 100).toFixed(2) : "95"}% of the funds used. The fee is 5%.${W.handover ? " The remaining share goes to your protocol." : ""}</p>
+        <p class="note">Set aside up to 10% of the token supply. Team tokens vest over 182.5 days after launch. <b>You receive none of the money raised directly.</b> The pool gets ${W.handover ? (pl.bps / 100).toFixed(2) : "95"}% of the funds used. Lean takes 5% of the accepted ${qn}. No sale tokens go to Lean.${W.handover ? " The remaining share goes to your protocol." : ""}</p>
         <div class="frow"><div class="field"><label for="wTeam">Team, % of supply (0 to 10)</label><input id="wTeam" inputmode="decimal" value="${esc(W.teamPct)}"></div>${pctBps(W.teamPct) ? `<div class="field"><label for="wTeamTo">Paid to (a wallet)</label><input id="wTeamTo" spellcheck="false" value="${esc(W.team)}" placeholder="a wallet address"></div>` : `<p class="note" style="align-self:end">No team share: no one receives team tokens.</p>`}</div>
         ${pl.solved ? `<h3 class="sub">Who gets the supply</h3>${stack(pl.table.map(([k, n]) => [KIND[k][0], n, KIND[k][1]]), pl.supply)}<table class="t"><thead><tr><th>to</th><th>tokens</th><th>share</th></tr></thead><tbody>${pl.table.map(([k, n]) => `<tr><td><span class="sw" style="background:${KIND[k][1]}"></span>${KIND[k][0]}</td><td class="num">${f(n)}</td><td class="num">${pct(n, pl.supply)}</td></tr>`).join("")}
           <tr class="sum"><td>Total</td><td class="num">${f(pl.solved.supply)}</td><td class="num ${pl.table.reduce((a, [, n]) => a + n, 0n) === pl.solved.supply ? "good" : "bad"}">${pct(pl.table.reduce((a, [, n]) => a + n, 0n), pl.solved.supply)} ${pl.table.reduce((a, [, n]) => a + n, 0n) === pl.solved.supply ? "✓" : "✗"}</td></tr></tbody></table>
@@ -1050,6 +1143,8 @@ export function launchPage(x) {
           <label class="check"><input type="checkbox" id="wHand"${W.handover ? " checked" : ""}> <span>Hand part of the supply and of the raise to a protocol program (pinned by its id and the hash of its bytes)</span></label>
           ${W.handover ? `<div class="frow"><div class="field"><label for="wProto">Protocol, % of supply</label><input id="wProto" inputmode="decimal" value="${esc(W.protoPct)}"></div><div class="field"><label for="wBps">Pool's share of the raise, % (at most 95)</label><input id="wBps" inputmode="decimal" value="${esc(W.bps)}"></div></div><p class="note">Of what is used: 5% fee, ${esc(W.bps)}% to the pool, the rest (${(95 - Number(W.bps || 0)).toFixed(2)}%) to the protocol.</p>${protoHtml(pl)}` : ""}</details>`,
       () => `<h3>Review your launch</h3>${plainHtml(pl)}
+        <section id="prReview" class="project-details" hidden></section>
+        ${customSale() ? '<small class="hint">You will review and publish these details before signing. The presale stores a reference to the project file. The original mint stays unchanged.</small>' : ""}
         ${economics?.body||""}
         ${dx("Everything that goes on chain", "Read the final terms and destinations", reviewHtml(pl), false)}
         <label class="check"><input type="checkbox" id="wAck"${W.ack ? " checked" : ""}> <span>I understand that Announce moves the whole supply into the launch's vault and that none of these terms can be changed afterwards. I can take the supply back only before the presale opens, or once refunds open.${isTest(c) ? "" : " This is mainnet."}</span></label>`,
@@ -1094,16 +1189,27 @@ export function launchPage(x) {
     const d = pl.m.decimals, qn = W.quote ? "USDC" : "SOL", nm = W.tok?.name, sy = nm?.symbol ? esc(nm.symbol) : "tokens", pp = (k) => pl.table.find(([x2]) => x2 === k)?.[1] || 0n;
     return `<div class="lplain"><p>You launch <b>${fmt(pl.supply, d)} ${sy}</b>${nm?.name ? ` (“${esc(nm.name)}”)` : ""}: <b>${pct(pp(LV.PRESALE), pl.supply)}</b> to contributors, <b>${pct(pp(LV.POOL), pl.supply)}</b> into the pool${pp(LV.TEAM) ? `, <b>${pct(pp(LV.TEAM), pl.supply)}</b> to your team over about 6 months` : ""}${pp(LV.PROTOCOL) ? `, <b>${pct(pp(LV.PROTOCOL), pl.supply)}</b> to the protocol program` : ""}.</p>
       <p>The presale runs from <b>${date(pl.start)}</b> to <b>${date(pl.end)}</b>, in ${qn}. It launches if at least <b>${fmt(pl.soft, pl.qd)} ${qn}</b> comes in; ${W.fill ? `it stops at <b>${fmt(pl.hard, pl.qd)} ${qn}</b> (first come, first served) and can launch as soon as it is full` : `above <b>${fmt(pl.hard, pl.qd)} ${qn}</b>, contributions are scaled down`}. The token's price will be between <b>${sig(price(pl.soft, pl.solved.presale, d, pl.qd))}</b> and <b>${sig(price(pl.hard, pl.solved.presale, d, pl.qd))} ${qn}</b>.</p>
-      <p>At launch, ${W.handover ? `${(pl.bps / 100).toFixed(2)}%` : "95%"} of the money opens a <b>${VENUE_PICK[W.venue][0]}</b> pool (${esc(feeWords(planned(pl).l, planned(pl).tier))}), and ${pl.terms.lpLock !== 2 && !pl.terms.lpDest ? "the LP goes to the destination you name" : esc(lpFate(planned(pl).l).line)}. 5% is the fee.${W.handover ? ` The protocol receives the remaining ${(95 - pl.bps / 100).toFixed(2)}% of funds used.` : ""} <b>You receive none of the money raised</b> directly${pl.terms.lpLock === 0 && pl.terms.lpDest === me() ? ", but you earn the locked liquidity's trading fees" : ""}.</p>
+      ${pl.walletCap ? `<p>Each wallet can deposit up to <b>${fmt(pl.walletCap, pl.qd, pl.qd)} ${qn}</b> across all contributions. The limit applies before refunds.</p>` : ""}
+      <p>At launch, ${W.handover ? `${(pl.bps / 100).toFixed(2)}%` : "95%"} of the money opens a <b>${VENUE_PICK[W.venue][0]}</b> pool (${esc(feeWords(planned(pl).l, planned(pl).tier))}), and ${pl.terms.lpLock !== 2 && !pl.terms.lpDest ? "the LP goes to the destination you name" : esc(lpFate(planned(pl).l).line)}. Lean takes 5% of the accepted ${qn} and zero sale tokens.${W.handover ? ` The protocol receives the remaining ${(95 - pl.bps / 100).toFixed(2)}% of funds used.` : ""} <b>You receive none of the money raised</b> directly${pl.terms.lpLock === 0 && pl.terms.lpDest === me() ? ", but you earn the locked liquidity's trading fees" : ""}.</p>
       <p>You can cancel and take the whole supply back before the presale opens, or once refunds open.</p></div>`;
   }
   /** The new token's form (step 1, "Create a new token"): name, symbol, supply and picture link; the rest under "Advanced". */
   function newTokenHtml() {
     const tm = W.tm, d = Number(tm.decimals), sup = Number.isInteger(d) && d >= 0 && d <= 9 ? parse(tm.supply, d) : null;
     const P = LM.problems({ program: tm.program, name: tm.name, symbol: tm.symbol, uri: tm.uri, decimals: d, supply: sup ?? 0n });
+    const issue = projectProblem(W.newProject, tm.uri.trim());
+    if (issue) P.push(issue);
+    if (W.walletCap && !plan().capReady) P.push("This capped sale is in preview. You can model the raise before creating a token.");
     return `<div class="frow"><div class="field"><label for="tName">Name</label><input id="tName" value="${esc(tm.name)}" placeholder="My Protocol" maxlength="32"></div><div class="field"><label for="tSym">Symbol</label><input id="tSym" value="${esc(tm.symbol)}" placeholder="MYP" maxlength="10"></div></div>
       <div class="field"><label for="tSup">Total supply</label><input id="tSup" inputmode="decimal" value="${esc(tm.supply)}">${pick("data-tsup", tm.supply, [["1000000", "1 million"], ["100000000", "100 million"], ["1000000000", "1 billion"]])}<small class="hint">You’ll divide the supply in step 3.</small></div>
-      <div class="field"><label for="tUri">Metadata link <small>optional</small></label><input id="tUri" spellcheck="false" value="${esc(tm.uri)}" placeholder="https://… or ipfs://…"><small class="hint">Link to the JSON file with your image and description. ${tm.lock ? 'This link will be locked, even if you leave it blank.' : 'You can update this link later.'}</small></div>
+      ${projectEditor(W.newProject, esc, false, tm.uri.trim())}
+      <details class="wadv" id="prLink"${W.linkOpen || tm.uri ? " open" : ""}>
+        <summary>Use an existing metadata file</summary>
+        <div class="field"><label for="tUri">Metadata JSON link</label><input id="tUri" spellcheck="false" value="${esc(tm.uri)}" placeholder="https://… or ipfs://…">
+        <small class="hint">Use this instead of uploading your own details. Include an image URL in the JSON. ${tm.lock ? "The link locks when you create the token." : "The link can be updated later."}</small></div>
+        <button type="button" class="linkbtn" id="prTest"${!tm.uri.trim() ? " disabled" : ""}>Check metadata &amp; image</button>
+        <div id="prTestResult" role="status" class="hint"></div>
+      </details>
       <details class="wadv" id="tAdv"${W.tmAdv ? " open" : ""}><summary>Token settings · ${tm.program === '2022' ? 'Token-2022' : 'SPL Token'}, ${esc(tm.decimals)} decimals, metadata ${tm.lock ? 'locked' : 'editable'}</summary>
         <div class="opts two">${[["2022", "Token-2022", "Name and symbol stored in the token itself."], ["spl", "SPL Token", "The classic program; name and symbol in a Metaplex account (Metaplex takes a small fee)."]].map(([v, n, d2]) => `<button type="button" class="opt" data-tprog="${v}" aria-pressed="${tm.program === v}"><b>${n}</b><span>${d2}</span></button>`).join("")}</div>
         <div class="field"><label for="tDec">Decimals</label><input id="tDec" inputmode="numeric" value="${esc(tm.decimals)}"></div>
@@ -1111,19 +1217,37 @@ export function launchPage(x) {
       <div class="token-review">
         <p>${sup ? `<b>${fmt(sup, d, d)} tokens, minted to this wallet.</b> ` : ""}No freeze authority. You keep mint authority until you announce. Then it’s revoked or transferred to your chosen protocol.</p>
         ${P.length ? `<p class="token-tip" role="status">${esc(P[0])}</p>` : ""}
-        <button class="go" id="tGo" type="button"${P.length ? " disabled" : ""}>${me() ? "Review token creation" : "Connect wallet to create token"}</button>
+        <button class="go" id="tGo" type="button"${P.length ? " disabled" : ""}>${me() ? hasProject(W.newProject) ? "Review project & token" : "Review token creation" : "Connect wallet to create token"}</button>
       </div>`;
   }
   async function createTok() {
     const w = me(); if (!w) return askWallet();
     const tm = W.tm, d = Number(tm.decimals), c = W.cluster, kp = Keypair.generate(), mint = kp.publicKey.toBase58();
-    let t;
-    try { t = LM.createToken({ launcher: w, mint, program: tm.program, name: tm.name, symbol: tm.symbol, uri: tm.uri.trim(), decimals: d, supply: parse(tm.supply, d), lock: tm.lock }); }
-    catch (e) { toast("The token", e.message, "bad"); return; }
+    clearTimeout(W.t);
+    const project = W.newProject, before = JSON.stringify([tm, projectFields(project)]);
+    const unchanged = () => isWizard() && W.cluster === c && me() === w && W.step === 0 && W.tm === tm &&
+      W.newProject === project && before === JSON.stringify([tm, projectFields(project)]);
+    let t, uri = tm.uri.trim();
+    if (publishing || (W.walletCap && !plan().capReady)) return;
+    try {
+      const issue = projectProblem(project, uri);
+      if (issue) throw Error(issue);
+      if (hasProject(project)) {
+        const saved = await publishForReview(project, tm.name, tm.symbol, unchanged);
+        if (!saved) return;
+        uri = saved.uri;
+      } else if (uri) await verifyMetadata(uri, { requireImage: true });
+      if (!unchanged()) return;
+      t = LM.createToken({ launcher: w, mint, program: tm.program, name: tm.name, symbol: tm.symbol, uri, decimals: d, supply: parse(tm.supply, d), lock: tm.lock }); }
+    catch (e) {
+      if ($("prPending")) $("prPending").textContent = e.message;
+      toast("The token", e.message, "bad"); return;
+    }
     if (!(await x.confirmTx("Create the token", [["Cluster", clusterName(c)], ["Program", tm.program === "2022" ? "Token-2022" : "SPL Token"], ["Mint", short(mint)], ["Name", `${tm.name.trim()} (${tm.symbol.trim()})`],
       ["Supply", `${fmt(parse(tm.supply, d), d)} tokens, ${d} decimals, to your account ${short(t.ata)}`], ["Freeze authority", "none"], ["Mint authority", "you, until revoked or transferred at Announce"], ["Name and symbol", tm.lock ? "locked for ever" : "changeable by you"],
+      ["Metadata", uri || "No image or project details"], ...projectFacts(project),
       ["Rent", `about ${fmt(t.lamports, 9)} SOL${tm.program === "spl" ? ", plus Metaplex's fee" : ""}`]], "This transaction creates the token. Announce the presale separately in step 4."))) return;
-    if (!isWizard() || W.cluster !== c || w !== me() || W.tm !== tm) return;
+    if (!unchanged()) return;
     await send("Create the token", t.ixs, [kp], c, true);
     if (W.cluster !== c || W.tm !== tm || w !== me()) return;
     W.mint = mint; tm.made = mint; W.tok = null;
@@ -1141,7 +1265,7 @@ export function launchPage(x) {
   function reviewHtml(pl) {
     const pin = pinOf(W.cluster), d = pl.m?.decimals ?? 0, qn = W.quote ? "USDC" : "SOL", p = pl.protocol, rows = [
       ["Currency", qn], ["Venue", W.venue ? LV.VENUES[W.venue] : "–"], ["Window opens", pl.start ? date(pl.start) : "–"], ["Window closes", pl.end ? date(pl.end) : "–"], ["Finalize deadline", pl.end ? date(pl.end + pin.window) : "–"],
-      ["Soft cap", pl.soft ? `${fmt(pl.soft, pl.qd)} ${qn}` : "–"], ["Hard cap", pl.hard ? `${fmt(pl.hard, pl.qd)} ${qn}` : "–"], ["Pool's share of what is used", `${(pl.bps / 100).toFixed(2)}%`],
+      ["Soft cap", pl.soft ? `${fmt(pl.soft, pl.qd)} ${qn}` : "–"], ["Hard cap", pl.hard ? `${fmt(pl.hard, pl.qd)} ${qn}` : "–"], ["Per-wallet limit", pl.walletCap ? `${fmt(pl.walletCap, pl.qd, pl.qd)} ${qn}` : "None"], ["Presale fee", `5% of accepted ${qn} · 0 tokens`], ["Pool's share of what is used", `${(pl.bps / 100).toFixed(2)}%`],
       ...pl.table.map(([k, n]) => [`Table: ${KIND[k][0].toLowerCase()}`, `${fmt(n, d, d)} (${n} base units)`]), ["Team recipient", pl.team === LV.NO_TEAM ? "none (no team share)" : pl.team], ...(pl.burn ? [["Burned first", `${pl.burn} base unit, so that the table is the whole supply`]] : []), ["Team vesting", "182.5 days, linear, from the pool's opening"],
       ["Mint", W.mint ? short(W.mint) : "–"], ["Mint authority at Announce", W.mintMode ? "the launch's authority (for the protocol)" : "none"], ["Launcher", me() ? short(me()) : "–"],
       ["Protocol program", p ? short(p.program) : "none"], ...(p ? [["Its SHA-256", `${p.hash.slice(0, 16)}…`], ["Destination (derived on chain)", short(p.destination)], ] : []),
@@ -1151,17 +1275,26 @@ export function launchPage(x) {
     return `<p class="note">Announce writes these into the launch account, once; anyone can read them there and no instruction changes them.</p><div class="facts disclose">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>
       <p class="note">The transaction: ${W.tok?.fixes?.length ? `${W.tok.fixes.map((f2) => f2.what).join(", ")}; ` : ""}create the launch account (${L.LAUNCH_SIZE} bytes, about ${fmt(M.rent(L.LAUNCH_SIZE), 9)} SOL of rent) and the vault${W.quote ? " and the USDC vault" : ""}; then Announce, which moves the whole supply into the vault.</p>`;
   }
+  function fillPreview() {
+    const p = currentProject(), item = $("prSummary");
+    if (item && creating() && p.checked?.uri === W.tm.uri.trim() && !hasProject(p))
+      drawProject(item, p.checked.info, "From the token metadata");
+    else previewProfile(item, p);
+  }
   function summaryHtml(pl) {
     const d = pl.m?.decimals ?? Number(W.tm.decimals), qn = W.quote ? "USDC" : "SOL";
-    const nm = creating() ? W.tm : W.tok?.name;
+    // A pasted or agent-provided URL is fetched only after a deliberate check.
+    const nm = creating() ? { ...W.tm, uri: W.newProject.checked?.uri === W.tm.uri.trim() ? W.tm.uri.trim() : "" } : W.tok?.name;
     const supply = creating() && Number.isInteger(d) && d >= 0 && d <= 9 ? parse(W.tm.supply, d) : pl.m?.supply;
     const done = pl.S.filter((issues, i) => !issues.length && i <= W.far && (i !== 3 || W.ack)).length;
     return `<div class="w-progress"><b>Presale preview</b><small>${done} of ${STEPS.length} steps complete</small></div>
-      <div class="wtok">${avatar(nm, W.mint || nm?.symbol || "preview")}<div><b>${nm?.name ? esc(nm.name) : W.mint ? `<code>${esc(short(W.mint))}</code>` : "Your token"}</b><small>${nm?.symbol ? esc(nm.symbol) : "Symbol"}</small></div></div>
+      <div class="wtok">${avatar(nm, W.mint || nm?.symbol || "preview", false, null, currentProject().image)}<div><b>${nm?.name ? esc(nm.name) : W.mint ? `<code>${esc(short(W.mint))}</code>` : "Your token"}</b><small>${nm?.symbol ? esc(nm.symbol) : "Symbol"}</small></div></div>
+      <section id="prSummary" class="project-details" hidden></section>
       ${pl.solved ? stack(pl.table.map(([k, n]) => [KIND[k][0], n, KIND[k][1]]), pl.supply) : ""}
       <div class="facts"><div><span>Supply</span><b class="num">${supply ? fmt(supply, d, d) : "–"}</b></div>
       ${pl.table.map(([k, n]) => `<div><span>${KIND[k][0]}</span><b class="num">${pct(n, pl.supply)}</b></div>`).join("")}
       <div><span>Minimum – maximum</span><b class="num">${pl.soft && pl.hard ? `${fmt(pl.soft, pl.qd)} – ${fmt(pl.hard, pl.qd)} ${qn}` : "–"}</b></div>
+      ${pl.walletCap ? `<div><span>Per wallet</span><b class="num">${fmt(pl.walletCap, pl.qd, pl.qd)} ${qn}${pl.capReady ? "" : " · preview"}</b></div>` : ""}
       <div><span>Opens</span><b>${pl.start ? date(pl.start) : "–"}</b></div><div><span>Closes</span><b>${pl.end ? date(pl.end) : "–"}</b></div>
       <div><span>Trades on</span><b>${W.venue ? VENUE_PICK[W.venue][0] : "–"}</b></div>${W.handover ? `<div><span>Protocol</span><b>${pl.protocol ? `<code>${esc(short(pl.protocol.program))}</code>` : "to choose"}</b></div>` : ""}<div><span>Fee</span><b>5% of funds used</b></div></div>
       ${!W.step?'<button id="wPriceJump" type="button" class="ec-jump">Preview supply &amp; price →</button>':""}
@@ -1205,12 +1338,15 @@ export function launchPage(x) {
     if ($("wBack")) $("wBack").onclick = () => jump(W.step - 1);
     if ($("wNext")) $("wNext").onclick = () => jump(W.step + 1);
     soft("wTeam", "teamPct", 250); soft("wTeamTo", "team", 400); soft("wProto", "protoPct", 250); soft("wBps", "bps", 250); soft("wSoft", "soft", 250); soft("wHard", "hard", 250); soft("wHash", "phash", 300); soft("wSeed", "seed", 300);
+    soft("wWalletCap", "walletCap", 250);
+    if ($("wNoLimit")) $("wNoLimit").onclick = () => { W.walletCap = ""; rerender(); $("wWalletCap")?.focus(); };
     if ($("wStart")) $("wStart").onchange = () => { W.start = $("wStart").value; W.openPick = null; if (toUnix(W.start)) W.end = localInput(toUnix(W.start) + W.len); rerender(); };
     if ($("wEnd")) $("wEnd").onchange = () => { W.end = $("wEnd").value; W.lenPick = null; if (toUnix(W.end) && toUnix(W.start)) W.len = toUnix(W.end) - toUnix(W.start); rerender(); };
     for (const b of document.querySelectorAll("[data-open]")) b.onclick = () => { setOpen(b.dataset.open); rerender(); };
     for (const b of document.querySelectorAll("[data-len]")) b.onclick = () => { setLen(b.dataset.len); rerender(); };
     for (const [id, k] of [["tAdv", "tmAdv"], ["pAdv", "pAdv"]]) if ($(id)) $(id).ontoggle = () => { W[k] = $(id).open; };
     if ($("wMint")) $("wMint").oninput = () => {
+      if (W.mint !== $("wMint").value.trim()) W.saleProject = emptyProject();
       W.mint = $("wMint").value.trim();
       W.tok = null;
       W.seq++;
@@ -1237,6 +1373,8 @@ export function launchPage(x) {
       const pl = plan();
       $("wGo").disabled = !W.ack || !pl.ok;
       $("wSum").innerHTML = summaryHtml(pl);
+      hydrateBadges($("wSum"));
+      fillPreview();
     };
     for (const b of document.querySelectorAll("[data-quote]")) b.onclick = () => { W.quote = Number(b.dataset.quote); rerender(); };
     for (const b of document.querySelectorAll("[data-venue]")) b.onclick = () => { W.venue = Number(b.dataset.venue); W.lp = null; rerender(); };
@@ -1254,6 +1392,7 @@ export function launchPage(x) {
     };
     if ($("anotherToken")) $("anotherToken").onclick = () => {
       W.tm.made = null;
+      W.newProject = emptyProject(); W.tm.uri = ""; W.linkOpen = false;
       W.mint = "";
       W.tok = null;
       W.seq++;
@@ -1263,6 +1402,30 @@ export function launchPage(x) {
     for (const b of document.querySelectorAll("[data-tsup]")) b.onclick = () => { W.tm.supply = b.dataset.tsup; rerender(); };
     const tsoft = (id, k) => soft(id, k, 300, W.tm);
     tsoft("tName", "name"); tsoft("tSym", "symbol"); tsoft("tUri", "uri"); tsoft("tDec", "decimals"); tsoft("tSup", "supply");
+    if ($("prLink")) $("prLink").ontoggle = e => { if (e.currentTarget.isConnected) W.linkOpen = e.currentTarget.open; };
+    bindProject(currentProject(), {
+      current: currentProject, render: rerender,
+      uri: () => creating() ? W.tm.uri.trim() : "",
+      changed: () => {
+        W.ack = false;
+        clearTimeout(W.t);
+        W.t = setTimeout(rerender, 430);
+      },
+    });
+    if ($("prTest")) $("prTest").onclick = e => runButton(e.currentTarget, async () => {
+      clearTimeout(W.t);
+      const target = $("prTestResult"), uri = W.tm.uri.trim();
+      target.textContent = "Checking public access…";
+      try {
+        const info = await verifyMetadata(uri, {requireImage:true});
+        if (!target.isConnected || W.tm.uri.trim() !== uri) return;
+        target.textContent = "Metadata and image loaded.";
+        W.newProject.checked = { uri, info };
+        $("wSum").innerHTML = summaryHtml(plan());
+        fillPreview();
+        hydrateBadges($("wSum"));
+      } catch (e) { target.textContent = e.message; }
+    });
     if ($("tLock")) $("tLock").onchange = () => { W.tm.lock = $("tLock").checked; rerender(); };
     if ($("tGo")) $("tGo").onclick = (e) => runButton(e.target, createTok);
   }
@@ -1301,20 +1464,32 @@ export function launchPage(x) {
     const pl = plan();
     if (!pl.ok || !W.ack || W.step !== 3) return;
     const kp = Keypair.generate(), c = W.cluster;
+    const sale = W.saleProject, prior = JSON.stringify([W.mint, projectFields(sale)]);
+    const unchanged = () => isWizard() && W.cluster === c && w === me() && W.ack && W.step === 3 &&
+      sale === W.saleProject && prior === JSON.stringify([W.mint, projectFields(sale)]);
+    let projectRef = null;
     let t;
     try {
+      if (customSale()) {
+        const profile = await publishForReview(sale, ...profileTitle(), unchanged);
+        if (!profile || !unchanged()) return;
+        projectRef = profile.ref;
+      }
       t = await LV.announceTx({ read: read(c), pin: pinOf(c), venue: W.venue, launcher: w, launch: kp.publicKey.toBase58(), mint: W.mint, now: nowOn(c),
-        t: { quote: W.quote, start: pl.start, end: pl.end, soft: pl.soft, hard: pl.hard, bps: pl.bps, table: pl.table, team: pl.team, protocol: pl.protocol, burn: pl.burn, terms: pl.terms } });
+        t: { quote: W.quote, start: pl.start, end: pl.end, soft: pl.soft, hard: pl.hard, walletCap: pl.walletCap, projectRef, bps: pl.bps, table: pl.table, team: pl.team, protocol: pl.protocol, burn: pl.burn, terms: pl.terms } });
     } catch (e) { if (isWizard() && $("wProblems")) $("wProblems").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; return; }
-    if (!isWizard() || W.cluster !== c || w !== me() || !W.ack) return;
+    if (!unchanged()) return;
     const d = pl.m.decimals;
     if (!(await x.confirmTx("Announce the launch", [["Cluster", clusterName(c)], ["Program", short(t.program)], ["Launch account", short(kp.publicKey.toBase58())], ["Moves", `${fmt(pl.supply, d)} tokens, the whole supply, into the vault ${short(t.vault)}`],
       ...t.fixes.map((f) => ["Also", f.what]), ["Window", `${date(pl.start)} to ${date(pl.end)}`], ["Caps", `${fmt(pl.soft, pl.qd)} – ${fmt(pl.hard, pl.qd)} ${W.quote ? "USDC" : "SOL"}${W.fill ? ", stopping at the maximum" : ""}`],
+      ["Per wallet", pl.walletCap ? `${fmt(pl.walletCap, pl.qd, pl.qd)} SOL across all deposits` : "No limit"],
+      ["Fee", `5% of the accepted ${W.quote ? "USDC" : "SOL"} · no token fee`],
+      ...(projectRef ? [["Project file", projectRef], ...projectFacts(sale)] : []),
       ["Trading fee", feeWords(planned(pl).l, planned(pl).tier)], ["The LP", lpFate(planned(pl).l).line],
       ...(pl.team !== LV.NO_TEAM ? [["Team recipient", pl.team]] : []),
       ...(pl.terms.lpDest ? [["LP destination", pl.terms.lpDest]] : [])],
       "None of this can be changed after it is sent."))) return;
-    if (!isWizard() || W.cluster !== c || w !== me() || !W.ack) return;
+    if (!unchanged()) return;
     await send("Announce", t.ixs, [kp], c, true);
     resetWizard(c);
     list = null;

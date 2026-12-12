@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import handler from "../api/mcp.js";
 import { launchTools } from "../src/mcp.js";
 import { readDraft } from "../src/draft.js";
+import * as L from "../src/launch.js";
+import * as LV from "../src/launchverify.js";
+import { newWorld, addr, setAccount, setProgram } from "../../server/test/world.mjs";
+import { addLaunch } from "../../server/test/launchworld.mjs";
 
 async function post(method, params, extra = {}) {
   const res = { setHeader() {}, status(n) { this.code=n; return this; }, json(v) { this.body=v; }, end() {} };
@@ -41,7 +46,12 @@ assert.throws(()=>readDraft(link.hash,"devnet"));
 assert.throws(()=>parse("#draft=%"));
 const raw=JSON.parse(Buffer.from(link.hash.slice(7),"base64url"));
 const changed=patch=>parse("#draft="+Buffer.from(JSON.stringify({...raw,...patch})).toString("base64url"));
-assert.equal(changed({ack:true}).ack,undefined);
+assert.equal(raw.v,1);
+assert(!Object.hasOwn(raw,"walletCap"));
+assert(!Object.hasOwn(parse(link.hash),"walletCap"));
+for (const patch of [{ack:true}, {walletCap:"0.5"}, {wallet_cap_sol:"0.5"}, {walletCap:""}, {walletCap:null},
+  {tm:{...raw.tm,made:true}}, {tm:{...raw.tm,walletCap:"0.5"}}, {v:2}, {v:3,walletCap:"1"}])
+  assert.throws(()=>changed(patch));
 assert.throws(()=>changed({team:"<script>"}));
 assert.throws(()=>changed({venue:99}));
 assert.throws(()=>changed({team:"z".repeat(44)}));
@@ -62,4 +72,232 @@ const half=await tools.call("plan_presale",sample);
 assert.equal(parse(new URL(JSON.parse(half.content[0].text).review_and_sign_link).hash).soft,"0.5");
 for (const patch of [{min_sol:"1.2.3"},{team_pct:1.234},{token:{...sample.token,decimals:99999}}])
   assert((await tools.call("plan_presale",{...sample,...patch})).isError);
+const readResult = async (server, name, args) => {
+  const answer = await server.call(name, args);
+  assert.equal(answer.isError, undefined);
+  return JSON.parse(answer.content[0].text);
+};
+const reject = async (server, name, args, reason = /./) => {
+  const answer = await server.call(name, args);
+  assert.equal(answer.isError, true);
+  assert.match(answer.content[0].text, reason);
+  assert.doesNotMatch(answer.content[0].text, /transaction_base64|do-not-echo|:\/\//);
+};
+const normal = await readResult(withRent,"plan_presale",{...sample, max_sol:"2.000000039"});
+assert.equal(normal.ok,true);
+assert.equal(normal.preview_only,false);
+assert.equal(normal.wallet_cap_sol,null);
+assert.equal(normal.split.token_fee,"0");
+assert.deepEqual(normal.split.at_maximum,{
+  accepted_sol:"2.000000039",fee_sol:"0.100000001",treasury_sol:"0.05",
+  buyback_sol:"0.050000001",pool_offer_sol:"1.900000038",
+});
+assert.equal(normal.split.rounding_burn_base_units,"0");
+const odd=await readResult(withRent,"plan_presale",{...sample,token:{...sample.token,supply:"1000000000.000001"}});
+assert.equal(odd.split.rounding_burn_base_units,"1");
+assert.equal(odd.split.rounding_burn_tokens,"0.000001");
+assert(odd.summary.some(s=>s.includes("burns one base unit")));
+assert.equal(odd.split.token_fee,"0");
+assert.equal(odd.split.at_minimum.fee_sol,"0.025");
+assert.equal(odd.split.at_maximum.pool_offer_sol,"1.9");
+const base = s => BigInt(s.split(".")[0])*1000000n+BigInt((s.split(".")[1] || "").padEnd(6,"0"));
+assert.equal(base(odd.split.tokens_to_buyers)+base(odd.split.tokens_to_pool)+base(odd.split.rounding_burn_tokens),1000000000000001n);
+
+// No live cap release. Both the wizard and the client can review the terms.
+// Any attempt to construct the transaction must stop before the first read.
+for (const [wallet_cap_sol, expected] of [["0.010000000","0.01"],[".5","0.5"],["0.010000001","0.010000001"],["2","2"]]) {
+  const cap = await readResult(withRent,"plan_presale",{...sample,wallet_cap_sol});
+  assert.equal(cap.ok,false);
+  assert.equal(cap.preview_only,true);
+  assert.equal(cap.wallet_cap_available,false);
+  assert.equal(cap.wallet_cap_sol,expected);
+  assert.match(cap.wallet_cap_reason,/V5 cannot enforce/);
+  assert(cap.problems.includes(cap.wallet_cap_reason));
+  assert.match(cap.summary.join(" "),/before any refunds/);
+  assert(!Object.hasOwn(cap,"transaction_base64"));
+  const h = new URL(cap.review_and_sign_link).hash;
+  assert.equal(JSON.parse(Buffer.from(h.slice(7),"base64url")).v,2);
+  assert.equal(parse(h).walletCap,expected);
+}
+const largest="18446744073.709551615";
+const large=await readResult(withRent,"plan_presale",{...sample,wallet_cap_sol:largest,max_sol:largest});
+assert.equal(parse(new URL(large.review_and_sign_link).hash).walletCap,largest);
+assert.equal(changed({v:2,walletCap:"0.01",tm:undefined,mint:"11111111111111111111111111111111"}).walletCap,"0.01");
+assert.throws(()=>changed({v:2,walletCap:"1",hard:"18446744073.709551616"}));
+assert.throws(()=>changed({v:2,walletCap:"1",handover:true}));
+assert.throws(()=>changed({v:2,walletCap:"1",tm:{...raw.tm,issued:true}}));
+let reads=0;
+const blocked=launchTools({pins:win.LPM.launches,verify:{"mainnet-beta":["https://fixture.invalid"]},fetchFn:async()=>{reads++;throw Error("do-not-echo");}});
+for (const value of [null,0.5,false,{},"","0","-1",".009999999","0.0100000001","2.000000001","1e0","1,2"," 1","1 ","18446744073.709551616"]) {
+  await reject(blocked,"plan_presale",{...sample,wallet_cap_sol:value});
+  assert.throws(()=>changed({v:2,walletCap:value}));
+}
+for (const tool of list) {
+  assert.equal(tool.inputSchema.additionalProperties,false);
+  await reject(blocked,tool.name,{unknown:"do-not-echo"},/Unknown argument/);
+}
+for (const name of ["plan_presale","build_announce"]) {
+  const props = list.find(t => t.name === name).inputSchema.properties;
+  assert.equal(props.wallet_cap_sol.type,"string");
+  assert.equal(props.token.additionalProperties,false);
+  await reject(blocked,name,{...sample,walletCap:"1"},/Unknown argument/);
+}
+await reject(blocked,"plan_presale",{...sample,token:{...sample.token,wallet_cap_sol:"1"}},/Unknown argument/);
+await reject(blocked,"plan_presale",{...sample,anti_sniper:{start_pct:5,minutes:5,wallet_cap_sol:"1"}},/Unknown argument/);
+const announce={wallet:"11111111111111111111111111111111",mint:"11111111111111111111111111111111",min_sol:1,max_sol:2,venue:"lean_amm",wallet_cap_sol:"1"};
+await reject(blocked,"build_announce",announce,/V5 cannot enforce/);
+const originalFetch=globalThis.fetch;
+try {
+  globalThis.fetch=async()=>{reads++;throw Error("unexpected network request");};
+  assert((await call("build_announce",announce)).isError);
+  assert((await call("plan_presale",{...sample,walletCap:"1"})).isError);
+} finally { globalThis.fetch=originalFetch; }
+assert.equal(reads,0);
+
+// Fixed offline account snapshots. Every signer is a public address only.
+// No transaction is sent.
+const world = newWorld(), wallet = addr("mcp buyer"), program = addr("mcp v5");
+const coin = 1_000_000_000n, now = 1800000000, clock = Buffer.alloc(40);
+clock.writeBigInt64LE(BigInt(now),32);
+setAccount(world,LV.CLOCK,{owner:"Sysvar1111111111111111111111111111111111111",data:clock,lamports:1});
+setAccount(world,wallet,{owner:"11111111111111111111111111111111",lamports:50n*coin});
+function sale(name, extra, amounts = [], owner = program) {
+  return addLaunch(world,{program:owner, name, token:{name,symbol:"PRE",decimals:6},
+    l:{venue:LV.AMM,poolBps:9500n,announced:now-200,start:now-100,end:now+100,deadline:now+700,
+      soft:coin,hard:10n*coin,raised:3n*coin,table:[{kind:1,amount:2000000n},{kind:2,amount:1900000n}],...extra},
+    receipts:amounts.map(amount=>({contributor:wallet,amount}))});
+}
+const open = sale("MCP open",{terms:{fill:1}},[coin,2n*coin]);
+const done = sale("MCP done",{state:L.FINALIZED,end:now-10,opened:now-9,raised:12n*coin,used:10n*coin});
+const missed = sale("MCP missed",{end:now-10,raised:coin/2n});
+let searched = open.receipts;
+const fixtureMethods = [];
+function localServer(pins) {
+  return launchTools({pins:{devnet:pins},verify:{devnet:["https://fixture.invalid"]},fetchFn:async (_url,opts)=>{
+    const {method,params} = JSON.parse(opts.body);
+    fixtureMethods.push(method);
+    let result;
+    if (method === "getProgramAccounts") result = searched.filter(k=>world.accounts.get(k)?.owner===params[0]).map(pubkey=>({pubkey}));
+    else if (method === "getMultipleAccounts") result = {value:params[0].map(k=>{
+      const x=world.accounts.get(k);
+      return x ? {owner:x.owner,lamports:Number(x.lamports),executable:x.executable,data:[x.data.toString("base64"),"base64"]} : null;
+    })};
+    else if (method === "getLatestBlockhash") result = {value:{blockhash:addr("offline block"),lastValidBlockHeight:100}};
+    else if (method === "getBalance") result = {value:Number(50n*coin)};
+    else if (method === "simulateTransaction") result = {value:{err:null,accounts:[{lamports:Number(49n*coin)}]}};
+    else throw Error("unexpected fixture method");
+    return new Response(JSON.stringify({jsonrpc:"2.0",id:1,result}));
+  }});
+}
+const fake=localServer({amm:{program}});
+const readSale = (server, record) => readResult(server,"check_presale",{cluster:"devnet",presale:record.launch});
+const current = await readSale(fake,open);
+assert.equal(current.raise.wallet_cap_sol,null);
+assert.equal(current.raise.wallet_cap_enforced,false);
+assert.equal(current.split.fee_charged,"0");
+assert.equal(current.split.fee_if_finalized_now,"0.15");
+assert.equal(current.split.token_fee,"0");
+assert.equal(current.split.tokens_to_pool,"1.9");
+const launched = await readSale(fake,done);
+assert.equal(launched.split.accepted_at_finalize,"10");
+assert.equal(launched.split.fee_charged,"0.5");
+assert.equal(launched.split.fee_if_finalized_now,null);
+const refund = await readSale(fake,missed);
+assert.equal(refund.split.fee_charged,"0");
+assert.equal(refund.split.fee_if_finalized_now,null);
+const mine = await readResult(fake,"my_presales",{cluster:"devnet",wallet});
+assert.equal(mine.bought_into.length,1);
+assert.equal(mine.bought_into[0].deposited,"3");
+assert.equal(mine.bought_into[0].wallet_remaining_sol,null);
+const buy = await readResult(fake,"build_buy",{cluster:"devnet",wallet,presale:open.launch,amount_sol:"9.000000001"});
+assert.equal(buy.requested_sol,"9.000000001");
+assert.equal(buy.estimated_deposit_sol,"7");
+assert.equal(buy.receipt,open.receipts[0]);
+assert.deepEqual(buy.already_signed_by_fresh_keys,[]);
+assert.equal(fixtureMethods.filter(x=>x==="simulateTransaction").length,1);
+
+// An offline cap-enabled build shares the same venue with the legacy build.
+// Only the former can interpret the extra table bytes as a wallet limit.
+const capProgram = addr("mcp cap program");
+function pinFixture(program, tag) {
+  const so = Buffer.from(tag);
+  setProgram(world,program,{so});
+  return { program, build:createHash("sha256").update(so).digest("hex"), size:so.length };
+}
+const legacy=pinFixture(program,"sample v5"), capPin=pinFixture(capProgram,"sample capped");
+const mixed=localServer({amm:legacy,capped:{amm:capPin}});
+const replay=await readResult(mixed,"replay_proofs",{cluster:"devnet"});
+assert.deepEqual(replay.steps[1].published.map(p=>p.program),[program]);
+assert(!JSON.stringify(replay).includes(capProgram));
+const previewArgs={...sample,cluster:"devnet",wallet_cap_sol:"0.5"};
+const ready=await readResult(mixed,"plan_presale",previewArgs);
+assert.equal(ready.wallet_cap_available,true);
+assert.equal(ready.wallet_cap_reason,null);
+assert.equal(ready.preview_only,false);
+assert.equal(ready.ok,true);
+assert.equal(readDraft(new URL(ready.review_and_sign_link).hash,"devnet").walletCap,"0.5");
+const missingHash=localServer({amm:legacy,capped:{amm:{program:capProgram}}});
+assert.equal((await readResult(missingHash,"plan_presale",previewArgs)).preview_only,true);
+await reject(missingHash,"build_announce",{...announce,cluster:"devnet"},/V5 cannot enforce/);
+
+function cappedSale(name,limit,deposit,extra={}) {
+  const f=sale(name,{raised:deposit,...extra},deposit?[deposit]:[],capProgram);
+  const d=world.accounts.get(f.launch).data;
+  d.writeUInt32LE(Number(limit&0xffffffffn),356);
+  d.writeUInt32LE(Number(limit>>32n),372);
+  const receipt=LV.walletReceipt(f.launch,wallet,capProgram);
+  if (deposit) {
+    world.accounts.set(receipt,world.accounts.get(f.receipts[0]));
+    world.accounts.delete(f.receipts[0]);
+  }
+  return {...f,receipt};
+}
+const capSale=cappedSale("capped",5n*coin+1n,5n*coin);
+const capRead=await readSale(mixed,capSale);
+assert.equal(capRead.raise.wallet_cap_sol,"5.000000001");
+assert.equal(capRead.raise.wallet_cap_enforced,true);
+assert.match(capRead.proofs,/does not cover/);
+assert(capRead.checks[1].ok);
+searched=[open.launch,capSale.launch];
+const index=await readResult(mixed,"list_presales",{cluster:"devnet"});
+assert.equal(index.count,2);
+assert.equal(index.presales.find(p=>p.presale===capSale.launch).wallet_cap_sol,"5.000000001");
+assert.equal(index.presales.find(p=>p.presale===open.launch).wallet_cap_enforced,false);
+searched=[capSale.receipt];
+const [position]=(await readResult(mixed,"my_presales",{cluster:"devnet",wallet})).bought_into;
+assert.equal(position.wallet_remaining_sol,"0.000000001");
+assert.equal(position.deposited,"5");
+const buyArgs=(f,amount_sol)=>({cluster:"devnet",wallet,presale:f.launch,amount_sol});
+// The scan is unavailable. The derived receipt still binds this contribution.
+searched=[];
+const last=await readResult(mixed,"build_buy",buyArgs(capSale,"0.000000001"));
+assert.equal(last.receipt,capSale.receipt);
+assert.equal(last.estimated_deposit_sol,"0.000000001");
+assert.equal(last.wallet_remaining_sol,"0.000000001");
+assert.equal(last.estimated_wallet_remaining_after_sol,"0");
+assert.deepEqual(last.already_signed_by_fresh_keys,[]);
+assert.equal(last.instructions,1);
+await reject(mixed,"build_buy",buyArgs(capSale,"0.000000002"),/allowance/);
+await reject(mixed,"build_buy",buyArgs(capSale,"0.01"),/limit|cap/i);
+const exhausted=cappedSale("exhausted",coin,coin);
+searched=[exhausted.receipt];
+assert.equal((await readResult(mixed,"my_presales",{cluster:"devnet",wallet})).bought_into[0].next,null);
+await reject(mixed,"build_buy",buyArgs(exhausted,"0.01"),/limit|cap/i);
+const clipped=cappedSale("clipped",coin,coin/2n,{raised:10n*coin-coin/2n,terms:{fill:1}});
+const clippedBuy=await readResult(mixed,"build_buy",buyArgs(clipped,"1"));
+assert.equal(clippedBuy.estimated_deposit_sol,"0.5");
+assert.equal(clippedBuy.estimated_wallet_remaining_after_sol,"0");
+const first=cappedSale("first",coin,0n);
+const fresh=await readResult(mixed,"build_buy",buyArgs(first,"0.5"));
+assert.equal(fresh.receipt,first.receipt);
+assert.equal(fresh.instructions,3);
+assert.deepEqual(fresh.already_signed_by_fresh_keys,[]);
+world.accounts.get(first.launch).owner=program;
+await reject(mixed,"check_presale",{cluster:"devnet",presale:first.launch},/limit|cap/i);
+const expired=cappedSale("expired",coin,coin/2n,{end:now-1});
+searched=[];
+const refundTx=await readResult(mixed,"build_refund",{cluster:"devnet",wallet,presale:expired.launch});
+assert.equal(refundTx.transactions.length,1);
+assert(refundTx.transactions[0].what.includes(expired.receipt));
+assert(!fixtureMethods.includes("sendTransaction"));
 console.log("MCP HTTP, replay and draft checks passed");

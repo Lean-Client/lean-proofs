@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as L from '../src/launch.js';
 import * as LV from '../src/launchverify.js';
+import { presaleView } from '../src/presaleView.js';
 import { presaleEconomics, poolCurve, formatRatio } from '../src/presaleEconomics.js';
 
 const SOL = 1_000_000_000n, USDC = 1_000_000n, MAX = (1n << 64n) - 1n;
@@ -263,4 +264,92 @@ test('independent integer settlement checks across 250 allocations and u64-sized
     assert.equal(s.receipt.used + s.receipt.back, amount);
     if (used) assert.equal(s.price[0] * sale * SOL, used * 1_000_000n * s.price[1]);
   }
+});
+
+test('a cap is cumulative per wallet and denominated in SOL, with exact bounds', () => {
+  assert.equal(preview().walletCap, 0n);
+  assert.equal(preview({ walletCap: 0n }).hard.minWallets, 1n);
+  assert.equal(preview({ walletCap: 0n }).hard.maxWalletTokens, presale);
+  assert.equal(preview({ walletCap: L.MIN_SOL }).walletCap, 10_000_000n);
+  assert.equal(preview({ walletCap: launch.hard }).hard.minWallets, 1n);
+  assert.equal(preview({ raw: { walletCap: 2n * SOL } }).soft.minWallets, 5n);
+  for (const walletCap of [-1n, 1n, L.MIN_SOL - 1n, launch.hard + 1n, MAX + 1n, '1.2', NaN]) {
+    assert.equal(preview({ walletCap }), null);
+  }
+  assert.equal(preview({ quote: LV.USDC, quoteDecimals: 6, walletCap: SOL }), null);
+});
+
+test('one more lamport beyond a wallet multiple requires another wallet', () => {
+  const walletCap = 3n * SOL, inputs = { walletCap };
+  const m = preview(inputs);
+  assert.deepEqual([m.soft.minWallets, m.hard.minWallets], [4n, 34n]);
+  assert.equal(m.current.minWallets, 4n);
+  assert.equal(preview(inputs, { raise: launch.raised + 1n }).selected.minWallets, 5n);
+  const low = preview(inputs, { raise: SOL }).selected;
+  assert.deepEqual([low.minWallets, low.maxWalletAmount, low.maxWalletTokens], [1n, SOL, 0n]);
+  const empty = preview(inputs, { raise: 0n }).selected;
+  assert.deepEqual([empty.minWallets, empty.maxWalletAmount, empty.maxWalletTokens], [0n, 0n, 0n]);
+  assert.equal(m.soft.maxWalletTokens, presale * 3n / 10n);
+  assert.equal(m.hard.maxWalletTokens, presale * 3n / 100n);
+  for (const p of m.points) {
+    assert((p.minWallets - 1n) * walletCap < p.raised);
+    assert(p.minWallets * walletCap >= p.raised);
+    assert.equal(p.maxWalletTokens, p.sold * walletCap / p.raised);
+  }
+});
+
+test('wallet limits use accepted deposits before refunds, and global clipping comes first', () => {
+  const walletCap = 3n * SOL, raise = 120n * SOL;
+  const open = preview({ walletCap }, { raise, contribution: walletCap }).selected;
+  const strict = preview({ walletCap, terms: { fill: 1 } }, { raise, contribution: walletCap }).selected;
+  assert.equal(open.minWallets, 40n);
+  assert.equal(strict.minWallets, 34n);
+  assert.deepEqual(open.price, strict.price);
+  assert.equal(open.fee, 5n * SOL);
+  assert.equal(strict.fee, 5n * SOL);
+  assert.equal(open.refund, 20n * SOL);
+  assert.equal(strict.notTaken, 20n * SOL);
+  assert.equal(open.receipt.back, SOL / 2n);
+  assert.equal(open.maxWalletTokens, presale / 40n);
+  assert.equal(strict.maxWalletTokens, presale * 3n / 100n);
+  assert.equal(open.receipt.tokens, open.maxWalletTokens);
+  assert.equal(strict.receipt.tokens, strict.maxWalletTokens);
+  // contribution is an already accepted receipt. Never silently clip an
+  // over-limit receipt, and allow a valid last remainder under the minimum.
+  assert.equal(preview({ walletCap }, { contribution: walletCap + 1n }).current.receipt, null);
+  const last = preview({ walletCap, terms: { fill: 1 } }, { raise, contribution: 1n }).selected;
+  assert.equal(last.receipt.amount, 1n);
+});
+
+test('wallet-count arithmetic stays exact near the u64 ceiling', () => {
+  const walletCap = 10_000_003n;
+  const m = preview({ walletCap, hard: MAX, raised: MAX });
+  assert.equal(m.hard.minWallets, MAX / walletCap + (MAX % walletCap ? 1n : 0n));
+  assert.equal(m.hard.maxWalletTokens, presale * walletCap / MAX);
+  assert.equal(m.hard.fee, MAX / 20n);
+});
+
+test('capped draft explains fees, liquidity and wallet counts without promising live terms', () => {
+  const input = { ...launch, state: undefined, walletCap: 3n * SOL, raised: 0n };
+  const { body } = presaleView(input, { key: 'draft-cap-test' });
+  assert.match(body, /Presale preview/);
+  assert.match(body, /5% of SOL used/);
+  assert.match(body, /Wallet cap<\/span><strong>3 SOL/);
+  assert.match(body, /No launch tokens go to fees/);
+  assert.match(body, /Pool tokens provide liquidity/);
+  assert.match(body, /Deposits from the same wallet count together before refunds/);
+  assert.match(body, /At least 4 wallets/);
+  assert.match(body, /At least 34 wallets/);
+  assert.match(body, /planned supply/);
+  assert.doesNotMatch(body, /Raised so far|Final raise|per person/i);
+  const example = presaleView({ ...input, walletCap: launch.hard }, { key: 'draft-example', example: true });
+  assert.match(example.body, /Example caps/);
+  assert.match(example.body, /At least 1 wallet</);
+});
+
+test('uncapped historical sales preserve their own quote and show no wallet forecast', () => {
+  const { body } = presaleView({ ...launch, quote: LV.USDC, quoteDecimals: 6 }, { key: 'historic', now: 150 });
+  assert.match(body, /5% of USDC used/);
+  assert.match(body, /No limit/);
+  assert.doesNotMatch(body, /ec-count|5% of SOL used/);
 });

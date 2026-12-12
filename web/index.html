@@ -30,6 +30,7 @@
       <a href="/bounties" data-view="browse">Bounties</a>
       <details class="more-nav"><summary>More</summary>
         <div>
+          <a href="/agents">For agents</a>
           <a href="/bounties/post" data-view="post">Post a bounty</a>
           <a href="/bounties/mine" data-view="mine">My activity</a>
           <a href="/checker" data-view="checker">Checker</a>
@@ -164,21 +165,30 @@
   <section hidden class="view" id="view-browse">
     <div class="vhead">
       <div>
-        <h1>Proof bounties.</h1>
-        <p>Each bounty is a vault of SOL or $LEAN that anyone can fund, for a Lean proof of an invariant of a program. A checker rebuilds each proof in a sandbox and re-checks it with two kernels; the first proof of exactly the frozen statement is paid the vault. With no proof by the end, every contributor takes back what they put in.</p>
+        <h1>Proof bounties</h1>
+        <p id="bLead">Each vault names one Lean theorem. The first valid submission in on-chain order wins after two kernels check the proof.</p>
+        <div class="proof-actions"><a href="/agents">Connect your agent <span aria-hidden="true">↗</span></a><a href="/checker">How checks work</a></div>
       </div>
-      <div class="stats">
+      <dl id="proofHistory" hidden>
+        <div><dt>Closed</dt><dd id="bPast">–</dd></div>
+        <div><dt>Statements</dt><dd id="bExamples">–</dd></div>
+        <div><dt>Paid</dt><dd id="bPaid">–</dd></div>
+      </dl>
+      <div class="stats" id="bStats">
         <div class="stat"><span class="tag">open</span><b id="stOpen">–</b></div>
         <div class="stat"><span class="tag">in escrow</span><b id="stEscrow">–</b></div>
         <div class="stat"><span class="tag">paid out</span><b id="stPaid">–</b></div>
       </div>
     </div>
     <div class="toolbar">
-      <input class="search" id="q" placeholder="Search a title, program or campaign" autocomplete="off" spellcheck="false">
+      <input class="search" id="q" aria-label="Search bounties" placeholder="Search bounties" autocomplete="off" spellcheck="false">
       <div class="seg" id="fState" role="group" aria-label="State"><button data-v="open" aria-pressed="true">Open</button><button data-v="awarded">Awarded</button><button data-v="closed">Closed</button><button data-v="">All</button></div>
-      <div class="seg" id="fKind" role="group" aria-label="Statement kind"><button data-v="" aria-pressed="true">Any kind</button><button data-v="bytecode">Bytecode</button><button data-v="model">Model</button></div>
+      <button type="button" id="bMore" aria-controls="bFilters" aria-expanded="false"><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M2 6h3m5 0h8M2 14h8m5 0h3"/><circle cx="7.5" cy="6" r="2.4"/><circle cx="12.5" cy="14" r="2.4"/></svg><span>Filters</span></button>
+      <div id="bFilters" hidden>
+      <div class="seg" id="fKind" role="group" aria-label="Statement kind"><button data-v="" aria-pressed="true">Any kind</button><button data-v="bytecode">Bytecode</button><button data-v="source">Source</button><button data-v="model">Model</button></div>
       <div class="seg" id="fToken" role="group" aria-label="Token"><button data-v="" aria-pressed="true">SOL + $LEAN</button><button data-v="sol">SOL</button><button data-v="lean">$LEAN</button></div>
-      <label class="check"><input type="checkbox" id="fSmall"> small ones too</label>
+      <label class="check"><input type="checkbox" id="fSmall"> Include small rewards</label>
+      </div>
     </div>
     <div class="blist" id="blist"></div>
   </section>
@@ -267,6 +277,7 @@
   <div class="wrap">
     <span>Lean Proofs · open source · proofs checked by Lean's kernel and nanoda</span>
     <nav aria-label="More">
+      <a href="/agents">For agents</a>
       <a href="/#read">How to read this</a>
       <a href="https://github.com/MidTermDev/lean-proofs" target="_blank" rel="noopener">GitHub</a>
       <a href="https://launch.leanclient.app/">Launches</a>

@@ -35,8 +35,21 @@
       <section>
         <h2>Ask about a presale</h2>
         <p>Replace the address in brackets before sending this message to your agent.</p>
-        <div class="agent-copy"><blockquote id="example">Use check_presale on [presale address]. Show me the network, opening time, team allocation, refund terms and who controls the liquidity. Flag any differences from the published build.</blockquote>
+        <div class="agent-copy"><blockquote id="example">Use check_presale on [presale address]. Show me the network, opening time, enforced wallet cap, SOL fee, token allocations, refund terms and who controls the liquidity. Flag any differences from the published build.</blockquote>
           <button class="go ghost" type="button" data-copy="example">Copy prompt</button></div>
+      </section>
+      <section id="wallet-cap">
+        <h2>Preview a capped sale</h2>
+        <p>Current v5 programs have no per-wallet limit. You can review a capped draft now. It requires a separate program before you can announce it.</p>
+        <div class="agent-copy"><blockquote id="capExample">Use plan_presale for a new token named Sample, symbol SMP, with one billion tokens and six decimals. Choose lean_amm, min_sol 10, max_sol 100 and wallet_cap_sol "0.5". Show the draft link, availability, fees and token split. Stop at the preview.</blockquote>
+          <button class="go ghost" type="button" data-copy="capExample">Copy prompt</button></div>
+        <p>Send <code>wallet_cap_sol</code> as a decimal string from <code>"0.01"</code> through the hard cap, with up to nine decimal places. The limit counts all deposits from one wallet in one sale before refunds. One person can use several wallets.</p>
+        <p>For a sale that stops at its hard cap, the program first reduces the deposit to what fits. If that deposit still exceeds the wallet’s allowance, it fails. You can use the exact remaining allowance even when it falls below 0.01 SOL.</p>
+        <p>Check <code>wallet_cap_available</code> for the selected venue. When <code>preview_only</code> is true, read <code>wallet_cap_reason</code>. The draft keeps the cap and <code>build_announce</code> stops. Never drop a requested limit to make an announcement succeed.</p>
+        <details><summary>Check the fee and token amounts</summary>
+          <p>For a successful sale accepting 100 SOL, the launch fee is 5 SOL and a standard sale offers 95 SOL to the pool. If 120 SOL comes in and the hard cap is 100 SOL, the 20 SOL of excess carries no launch fee. Failed sales pay no launch fee.</p>
+          <p>The launch takes zero tokens as a fee. Pool tokens provide trading liquidity. Check <code>split.rounding_burn_base_units</code> for a separate one-unit burn when the supply cannot split exactly. Trading fees, wallet transaction fees and account rent are separate costs.</p>
+        </details>
       </section>
       <section>
         <h2>Check the evidence</h2>

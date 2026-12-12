@@ -21,7 +21,10 @@
     { "source": "/farms/(.*)", "destination": "/bounties/mine", "permanent": false }
   ],
   "rewrites": [
+    { "source": "/mcp", "has": [{ "type": "host", "value": "proofs.leanclient.app" }], "destination": "/api/bounty-mcp" },
     { "source": "/mcp", "destination": "/api/mcp" },
+    { "source": "/project", "destination": "/api/project" },
+    { "source": "/agents", "has": [{ "type": "host", "value": "proofs.leanclient.app" }], "destination": "/proof-agents.html" },
     { "source": "/agents", "destination": "/agents.html" },
     { "source": "/amm-v2", "destination": "/index.html" },
     { "source": "/amm-v2/", "destination": "/index.html" },

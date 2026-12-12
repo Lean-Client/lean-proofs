@@ -1,4 +1,4 @@
-// Lean Launch v5. All balances are unscaled integer units. Keep settlement in
+// Lean Launch economics, including the capped SOL sale preview. All balances are unscaled integer units. Keep settlement in
 // launch.js so the preview and transaction builders use the same rounding.
 import * as L from './launch.js';
 
@@ -25,6 +25,11 @@ function terms(l) {
   const soft = uint(l.soft), hard = uint(l.hard), raised = uint(l.raised ?? 0n);
   if (!soft || !hard || soft > hard || raised === null || (fill && raised > hard)) return null;
 
+  // Legacy v5 launches allow several receipts and have no wallet cap. A
+  // capped draft is SOL-only. Its cap is on accepted deposits, before refunds.
+  const walletCap = uint(l.walletCap ?? l.raw?.walletCap ?? 0n);
+  if (walletCap === null || (walletCap && (quote || walletCap < L.MIN_SOL || walletCap > hard))) return null;
+
   const tPresale = uint(a?.presale ?? l.tPresale), tPool = uint(a?.pool ?? l.tPool);
   const tTeam = uint(a?.team ?? l.tTeam ?? 0n), tProtocol = uint(a?.protocol ?? l.tProtocol ?? 0n);
   const poolBps = uint(l.poolBps ?? l.bps ?? (protocol ? null : 9500n));
@@ -40,7 +45,7 @@ function terms(l) {
       (!protocol && (poolBps !== 9500n || tProtocol))) return null;
   if (l.state != null && ![L.ANNOUNCED, L.FINALIZED, L.RECLAIMED].includes(l.state)) return null;
   if (l.state === L.FINALIZED && (raised < soft || uint(l.used) !== min(raised, hard))) return null;
-  return { soft, hard, raised, fill, protocol, quote, poolBps, supply, burn, tPresale, tPool, tTeam, tProtocol,
+  return { soft, hard, raised, fill, protocol, quote, walletCap, poolBps, supply, burn, tPresale, tPool, tTeam, tProtocol,
     tokenUnit: 10n ** d, quoteUnit: 10n ** qd, decimals: Number(d), quoteDecimals: Number(qd) };
 }
 
@@ -75,7 +80,13 @@ function scenario(t, demand, contribution, phase = 'draft') {
   const excess = raised > t.hard ? raised - t.hard : 0n;
   const sold = settles ? t.tPresale : 0n;
   const poolQuote = L.poolQuote(t, used);
-  const receipt = contribution && contribution <= raised ? {
+  // At least this many distinct wallets must have contributed to reach the
+  // gross total. It is a lower bound, independent of receipt count or owners.
+  // A pro-rata sale can accept more than hard. A strict sale clips first.
+  const minWallets = t.walletCap ? (raised + t.walletCap - 1n) / t.walletCap : raised ? 1n : 0n;
+  const maxWalletAmount = t.walletCap ? min(raised, t.walletCap) : raised;
+  const maxWalletTokens = raised ? sold * maxWalletAmount / raised : 0n;
+  const receipt = contribution && contribution <= maxWalletAmount ? {
     amount: contribution,
     ...(settles ? L.shares({ ...t, raised }, contribution, used) :
       { tokens: 0n, back: contribution, used: 0n }),
@@ -83,6 +94,7 @@ function scenario(t, demand, contribution, phase = 'draft') {
 
   return {
     status, demand, raised, used, excess, notTaken: demand - raised, refund: raised - used,
+    minWallets, maxWalletAmount, maxWalletTokens,
     fee: L.fee(used), treasury: L.treasuryCut(used), buyback: L.buybackCut(used),
     protocolQuote: L.protocolQuote(t, used), poolQuote, poolTokens: settles ? t.tPool : 0n,
     poolFunded: poolQuote > 0n,
@@ -107,6 +119,8 @@ function sample(low, high, steps, project) {
  * Accept a decoded launch (or launchverify.view) or a wizard plan with
  * { quote, venue, protocol: handover }. now is the chain time in seconds.
  * Invalid amounts, allocations and incomplete cap pairs return null.
+ * walletCap is a per-sale total in lamports. Zero or omitted means uncapped.
+ * minWallets and maxWalletTokens describe the selected aggregate raise.
  * Mint eligibility, venue configuration and rent are separate launch checks.
  * A very small raise can round a declared protocol's pool offer to zero.
  * In that case poolFunded is false and the curve is unavailable.

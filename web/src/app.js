@@ -25,6 +25,10 @@ const cfg = window.LPM || {};
 const LAUNCH_HOST = /^launch\./.test(location.hostname);
 const PROOFS_SITE = (cfg.site || "https://proofs.leanclient.app").replace(/\/$/, "");
 const API = (cfg.api || "").replace(/\/$/, "");
+// Public checker builds are paused until a dedicated worker and signer are pinned.
+// Keep the loopback demo independent of the hosted market.
+const ARCHIVE = !((location.hostname === "localhost" || location.hostname === "127.0.0.1") &&
+  (!API || /^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/.test(API)));
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const store = { get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
@@ -52,6 +56,7 @@ async function rawRpc(method, params, cluster = null) {
   return j.result;
 }
 async function postGzip(path, bytes, headers = {}) {
+  if (ARCHIVE) throw Error("Uploads are paused while the proof checker moves off-site.");
   const r = await fetch(API + path, { method: "POST", headers: { "Content-Type": "application/gzip", ...headers }, body: bytes, signal: AbortSignal.timeout(180000) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `the backend answered ${r.status}`);
@@ -237,6 +242,7 @@ const marketOn = (cluster) => C.markets?.[cluster] ?? (cluster === C.cluster && 
 const realFunds = () => C.cluster === "mainnet-beta";
 /** A line for the top of every page that moves funds: which cluster this is, and what holds on it. */
 function marketNote() {
+  if (ARCHIVE) return `<div class="msg"><b>Devnet archive · test funds</b> Review past proofs or <a href="/agents#prompts">practice with an agent</a>. New submissions and funding are paused.</div>`;
   if (!marketOn(C.cluster)) return `<div class="msg warn">The bounty market is not deployed on ${esc(clusterName(C.cluster))} yet: there is nothing to fund or post here.</div>`;
   if (realFunds()) return `<div class="msg warn"><b>Mainnet: real funds.</b> A vault pays whoever the checker's signed verdict names, after the veto window; what you put in cannot be withdrawn before the bounty ends. Read a bounty's terms before funding it.</div>`;
   return `<div class="msg"><b>Devnet: test funds only.</b> ${marketOn("mainnet-beta") ? "The market is also on mainnet; this page shows devnet's bounties." : "The market's programs are not on mainnet yet: nothing here can be sent to mainnet."}</div>`;
@@ -275,7 +281,7 @@ function dropZone(label, input, onFile) {
 // ------------------------------------------------------------------ browse
 
 let bounties = [], loadedAt = 0;
-const filters = { state: "open", kind: "", token: "", small: false, q: "" };
+const filters = { state: ARCHIVE ? "closed" : "open", kind: "", token: "", small: false, q: "" };
 async function loadBounties(force = false) {
   if (!force && Date.now() - loadedAt < 8000) return bounties;
   bounties = (await getJson("/api/bounties")).bounties;
@@ -318,7 +324,7 @@ async function chainCheck(b, st) {
 const titleOf = (b) => b.statement?.title || `Bounty ${short(b.address)}`;
 const subjectOf = (b) => b.statement?.subject || (b.build_hash ? "bytecode" : "model");
 function rowHtml(b) {
-  const st = b.state === "closed" ? b.closed?.how || "closed" : b.state;
+  const st = b.state === "closed" ? b.closed?.how || "closed" : b.superseded ? "superseded" : b.state;
   const when = b.state === "open" ? (b.expiry > now() ? clock(b.expiry) : "submissions closed") : b.state === "awarded" ? `veto ends ${clock(b.award_time + (b.delay || 0))}` : rel(b.closed?.time);
   return `<a class="brow" href="/bounties/${esc(b.address)}">
     <div class="title"><b>${esc(titleOf(b))}</b><div class="meta">${kindChip(subjectOf(b))}${b.statement?.campaign ? `<span class="chip">${esc(b.statement.campaign)}</span>` : ""}
@@ -332,18 +338,29 @@ function rowHtml(b) {
 const headRow = `<div class="brow headrow" aria-hidden="true"><span>statement</span><span>vault</span><span>when</span><span>submissions</span><span>state</span></div>`;
 function renderBrowse() {
   const sum = (list, kind) => list.filter((b) => b.kind === kind).reduce((n, b) => n + BigInt(b.reward || 0), 0n);
-  const live = bounties.filter((b) => b.state !== "closed"), paid = bounties.filter((b) => b.closed?.how === "released");
-  $("stOpen").textContent = bounties.filter((b) => b.state === "open").length;
+  const current = b => !ARCHIVE && !b.superseded && b.market === PIN.market && (b.state !== "open" || (b.expiry > now() && b.chain_state === "open"));
+  const live = bounties.filter((b) => b.state !== "closed" && current(b)), paid = bounties.filter((b) => b.closed?.how === "released");
+  if (ARCHIVE) {
+    const past = bounties.filter(b=>b.state==="closed");
+    $("bPast").textContent = past.length;
+    $("bPaid").textContent = paid.length;
+    $("bExamples").textContent = new Set(past.map(b=>b.statement_hash).filter(Boolean)).size;
+  }
+  $("stOpen").textContent = live.filter((b) => b.state === "open").length;
   $("stEscrow").textContent = `${fmt(sum(live, "sol"), "sol", 2)} SOL` + (sum(live, "lean") ? ` · ${fmt(sum(live, "lean"), "lean", 0)} $LEAN` : "");
   $("stPaid").textContent = `${fmt(sum(paid, "sol"), "sol", 2)} SOL`;
   const q = filters.q.toLowerCase();
-  const list = bounties.filter((b) => (!filters.state || b.state === filters.state) && (!filters.kind || subjectOf(b) === filters.kind) && (!filters.token || b.kind === filters.token)
+  const list = bounties.filter((b) => (!filters.state || (b.state === filters.state && (filters.state !== "open" || current(b)))) && (!filters.kind || subjectOf(b) === filters.kind) && (!filters.token || b.kind === filters.token)
     && (filters.small || b.listed || b.state !== "open") && (!q || [titleOf(b), b.program_id, b.statement?.campaign, b.address].some((x) => String(x || "").toLowerCase().includes(q))));
-  $("blist").innerHTML = marketNote() + (list.length ? headRow + list.map(rowHtml).join("") : `<div class="empty-state">${loadedAt ? "No bounty matches these filters." : "Loading bounties…"}</div>`);
+  $("blist").innerHTML = (ARCHIVE ? "" : marketNote()) + (list.length ? headRow + list.map(rowHtml).join("") : `<div class="empty-state">${loadedAt ? ARCHIVE && filters.state === "open" ? "No open bounties. Choose Closed for past examples." : "No bounty matches these filters." : "Loading bounties…"}</div>`);
 }
 for (const [id, k] of [["fState", "state"], ["fKind", "kind"], ["fToken", "token"]]) {
   $(id).onclick = (e) => { const b = e.target.closest("button"); if (!b) return; filters[k] = b.dataset.v; for (const x of $(id).children) x.setAttribute("aria-pressed", String(x === b)); renderBrowse(); };
 }
+$("bMore").onclick = () => {
+  $("bFilters").hidden = !$("bFilters").hidden;
+  $("bMore").setAttribute("aria-expanded",String(!$("bFilters").hidden));
+};
 $("q").oninput = () => { filters.q = $("q").value; renderBrowse(); };
 $("fSmall").onchange = () => { filters.small = $("fSmall").checked; renderBrowse(); };
 
@@ -400,9 +417,9 @@ function renderBounty() {
   const myReceipts = me ? receipts.filter((r) => r.contributor === me) : [], myTotal = myReceipts.reduce((n, r) => n + BigInt(r.amount), 0n);
   const refundable = live === "refunding" || live === "paid" || (live === "open" && ended);
   const chain = cur.chain, oc = chain?.onchain, filesBad = chain?.files && !chain.files.ok;
-  const fundable = live === "open" && b.expiry > now() && !b.superseded && !!marketOn(C.cluster) && !!chain?.ok && !filesBad;
+  const fundable = !ARCHIVE && live === "open" && b.expiry > now() && !b.superseded && !!marketOn(C.cluster) && !!chain?.ok && !filesBad;
   const acts = [];
-  if (b.state === "open" && b.expiry > now() && !b.superseded) acts.push(`<button class="go" id="actSubmit">Submit a proof</button>`);
+  if (!ARCHIVE && b.state === "open" && b.expiry > now() && !b.superseded) acts.push(`<button class="go" id="actSubmit">Submit a proof</button>`);
   if (b.superseded && live) acts.push(`<p class="note">A bounty of an earlier market program: this site builds no transaction for it; the market's crank releases and refunds it.</p>`);
   else if (b.state === "awarded" && aw && now() >= aw) acts.push(`<button class="go" id="actRelease">Release the payout</button>`);
   if (!b.superseded && live === "open" && ended) acts.push(`<button class="go ghost" id="actRefund">${nReceipts ? "Refund the sponsor's part" : "Refund to the sponsor"}</button>`);
@@ -422,7 +439,7 @@ function renderBounty() {
   const subs = b.submission_list || [];
   const myPending = JSON.parse(store.get("lpm.pending", "[]")).filter((p) => p.bounty === b.address);
   const subRows = subs.map((s) => {
-    const mine = me && (s.prover === me || s.payee === me), canReveal = s.status === "committed" && s.reveal_by > now();
+    const mine = me && (s.prover === me || s.payee === me), canReveal = !ARCHIVE && s.status === "committed" && s.reveal_by > now();
     return `<tr><td class="num">#${s.index}</td><td>${acctLink(s.payee)}${mine ? ' <span class="chip">you</span>' : ""}</td><td class="hide-s">${rel(s.time)}</td>
       <td>${pill(s.status)}${s.status === "committed" ? `<br><small class="note">reveal ${clock(s.reveal_by)}</small>` : ""}${s.waiting ? `<br><small class="note">${esc(s.waiting)}</small>` : ""}${s.verdict?.reason ? `<br><small class="note">${esc(s.verdict.reason)}</small>` : ""}</td>
       <td>${s.verdict ? `<button class="linkbtn" data-record="${s.verdict.hash}">record</button>${s.verdict.log_sha256 ? ` · <a href="${API}/api/logs/${s.verdict.log_sha256}" target="_blank" rel="noopener">log</a>` : ""}` : ""}
@@ -573,6 +590,7 @@ async function refundReceipt(b, address) {
 const sub = { b: null, index: null, file: null, step: 0 };
 function subStep(n) { sub.step = n; [...$("subSteps").children].forEach((li, i) => { li.className = i < n ? "done" : i === n ? "now" : ""; }); }
 function openSubmit(b, index = null) {
+  if (ARCHIVE) return;
   Object.assign(sub, { b, index, file: null });
   $("subTitle").textContent = index == null ? "Submit a proof" : `Upload the archive of #${index}`;
   $("arcInfo").innerHTML = ""; $("subInfo").innerHTML = ""; $("arcFile").value = "";
@@ -602,6 +620,7 @@ dropZone($("arcDrop"), $("arcFile"), async (file) => {
   renderSubmit();
 });
 $("subGo").onclick = () => runButton($("subGo"), async () => {
+  if (ARCHIVE) return;
   if (!user) return askWallet();
   const b = sub.b, f = sub.file;
   let index = sub.index;
@@ -667,6 +686,7 @@ async function lookCanonical() {
 }
 function postStep(n) { [...$("postSteps").children].forEach((li, i) => { li.className = i < n ? "done" : i === n ? "now" : ""; }); }
 dropZone($("pkgDrop"), $("pkgFile"), async (file) => {
+  if (ARCHIVE) return;
   Object.assign(post, { file: null, pkg: null, statement: null, pf: null, waiting: null, signed: false });
   $("pfInfo").innerHTML = ""; $("terms").hidden = true;
   try {
@@ -751,6 +771,7 @@ $("tToken").onclick = (e) => { const b = e.target.closest("button"); if (!b) ret
 $("tAmount").oninput = renderPost; $("tExpiry").oninput = renderPost;
 $("tVault").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; post.canonical = b.dataset.v === "canonical"; renderPost(); };
 $("postGo").onclick = () => runButton($("postGo"), async () => {
+  if (ARCHIVE) return;
   if (!user) return askWallet();
   const amt = parseUnits($("tAmount").value, post.token), expiry = Math.floor(new Date($("tExpiry").value).getTime() / 1000);
   const env = C.environments.find((e) => e.name === post.pkg.meta.env);
@@ -1085,6 +1106,7 @@ function renderProgram() {
   const fundsNote = C.cluster === "mainnet-beta" ? "real funds" : `on ${clusterName(C.cluster)}: test funds`;
   const slotVault = (n, level = null) => {
     const vs = (p.slot_vaults?.[n] || []).filter((x) => !level || x.level === level), v = vs[0];
+    if (ARCHIVE) return v ? `<a href="/bounties/${esc(v.address)}">View vault</a>` : '<small class="note">No active vault</small>';
     if (!v) return marketOn(C.cluster) ? `<a class="smallbtn" style="text-decoration:none" href="/bounties/post" title="Post the bounty for this slot's statement as its canonical vault">Open this vault</a><small class="note">no vault yet</small>` : `<small class="note">no vault: the market is not on ${esc(clusterName(C.cluster))}</small>`;
     return `<a class="smallbtn" style="text-decoration:none" href="/bounties/${esc(v.address)}?fund">Fund this</a><small class="note"><a href="/bounties/${esc(v.address)}">${amount(v.reward, v.kind)} in the vault</a>${v.receipts ? ` · ${v.receipts} contributor${v.receipts === 1 ? "" : "s"}` : ""}${v.canonical ? " · canonical" : ""} · ${fundsNote}${vs.length > 1 ? ` · ${vs.length - 1} more bount${vs.length === 2 ? "y" : "ies"}` : ""}</small>`;
   };
@@ -1141,9 +1163,9 @@ function renderProgram() {
     <div class="sec"><h2>Bounties for this program</h2>
       <div class="blist">${p.bounties.length ? p.bounties.map((b) => `<a class="brow" style="grid-template-columns:minmax(0,1fr) 150px 96px" href="/bounties/${esc(b.address)}"><div class="title"><b>${esc(b.title || `Bounty ${short(b.address)}`)}</b><div class="meta">${kindChip(b.subject || "model")}</div></div>
         <div class="rw"><b class="num">${amount(b.reward, b.kind)}</b></div><div>${pill(b.state)}</div></a>`).join("") : `<div class="empty-state">No bounty names this program${p.records_here ? "" : ` on ${esc(clusterName(C.cluster))}, where the bounties run for now`}.</div>`}</div>
-      <div class="card panel" style="margin-top:14px"><h3><span class="tag">fund</span>Pay for a proof</h3>
+        ${ARCHIVE ? '<div class="card panel"><h3>Explore Lean proofs</h3><p>Read a past statement or try proving it locally. Practice examples have no reward.</p><a href="/agents">Practice with an agent ↗</a></div>' : `      <div class="card panel" style="margin-top:14px"><h3><span class="tag">fund</span>Pay for a proof</h3>
         <p class="note">${open.length ? `${open.length} bount${open.length === 1 ? "y is" : "ies are"} open: add to one from its page, or post another statement.` : "Post a bounty: freeze a property of this program as a Lean statement and escrow a reward for its proof."}${slotsOpen.length && standard?.pinned ? ` Slots of the standard still open: ${esc(slotsOpen.join(", "))}.` : ""} A bounty buys a proof if one exists; it buys no rank.</p>
-        <a class="go" style="display:grid;place-items:center;text-decoration:none" href="/bounties/post">Fund a proof</a></div>
+        <a class="go" style="display:grid;place-items:center;text-decoration:none" href="/bounties/post">Fund a proof</a></div>`}
     </div>`;  $("mintGo").onclick = (e) => runButton(e.target, () => nameMint(p));
 }
 
@@ -1229,7 +1251,10 @@ document.addEventListener("click", (e) => {
 // ------------------------------------------------------------------ routing, chrome, start
 
 // Pages are paths (routes.js); a link of this site is followed here, without loading the page again.
-const viewOf = () => viewOfPath(location.pathname, location.hash.slice(1), LAUNCH_HOST);
+const viewOf = () => {
+  const view = viewOfPath(location.pathname, location.hash.slice(1), LAUNCH_HOST);
+  return ARCHIVE && view[0] === "post" ? ["browse",null] : view;
+};
 /** A link posted before the pages had paths (`/#farm/…`, `/#b/…`) becomes the path it now is. */
 function oldLink() { const p = !LAUNCH_HOST && location.pathname === "/" ? pathOfHash(location.hash.slice(1)) : null; if (p) history.replaceState(null, "", p); }
 function arrived() { oldLink(); $("main").focus({ preventScroll: true }); if (viewOf()[0] !== "dir" || !viewOf()[1]) scrollTo(0, 0); route(); }
@@ -1282,7 +1307,7 @@ function updateNetwork() {
   $("cluster").title = mainnet ? "Mainnet · real funds" : "Devnet · test tokens";
   const note = $("betaNote");
   note.hidden = !(isMarket && test);
-  note.textContent = note.hidden ? "" : `Devnet beta · Proof bounties use test tokens.${C.checking === "allow-list" ? " Proof checking is by invitation." : ""}`;
+  note.textContent = note.hidden ? "" : ARCHIVE ? "Devnet archive · Test tokens only · Submissions paused" : `Devnet beta · Proof bounties use test tokens.${C.checking === "allow-list" ? " Proof checking is by invitation." : ""}`;
 }
 function route() {
   $("boot").hidden = true;
@@ -1353,6 +1378,14 @@ function launchChrome() {
 
 (async () => {
   if (LAUNCH_HOST) { launchChrome(); $("cluster").remove(); route(); setTimeout(reconnect, 400); return; }
+  if (ARCHIVE) {
+    document.querySelector('.tabs [data-view="post"]')?.remove();
+    $("bStats").hidden = true;
+    $("proofHistory").hidden = false;
+    $("bLead").textContent = "Explore completed bounties, inspect the checker’s verdicts or practice a Lean proof locally. Practice has no payout.";
+    for (const button of $("fState").children) button.setAttribute("aria-pressed", String(button.dataset.v === "closed"));
+    if (location.pathname === "/bounties/post") history.replaceState(null, "", "/bounties");
+  }
   oldLink(); // before anything is asked of the backend: the address bar shows the path at once
   try { C = { ...C, ...(await getJson("/api/config")) }; } catch (e) { toast("The backend did not answer", e.message, "bad"); }
   // the cluster is this site's (config.js), not the backend's: a backend of another cluster is said, and not believed

@@ -365,9 +365,19 @@ for (const vp of ["desktop", "mobile"]) {
     dfee:"1",anti:false,aStart:"25",aMin:"10",dyn:false,qOnly:true };
   await tab.goto(`${page0}/launch/new/mainnet-beta#draft=${Buffer.from(JSON.stringify(draft)).toString("base64url")}`);
   await tab.waitForSelector("#tName",{timeout:15000});
+  check("An agent link that supplies a step or acknowledgement is rejected in full", !tab.url().includes("#") && await tab.inputValue("#tName")==="" && !await tab.locator("#wGo").count());
+  delete draft.ack;
+  delete draft.step;
+  await tab.goto(`${page0}/launch/new/mainnet-beta#draft=${Buffer.from(JSON.stringify(draft)).toString("base64url")}`);
+  await tab.waitForFunction(() => !location.hash && document.querySelector("#tName")?.value === "Example");
   check("Agent draft opens on token step and removes the fragment", !tab.url().includes("#") && await tab.inputValue("#tName")==="Example" && !await tab.locator("#wGo").count());
   await tab.click('#wSteps [data-step="1"] button');
-  check("Agent draft preserves the caps",await tab.inputValue("#wSoft")==="6" && await tab.inputValue("#wHard")==="12");
+  check("Agent draft preserves the caps",await tab.inputValue("#wSoft")==="6" && await tab.inputValue("#wHard")==="12" && await tab.inputValue("#wWalletCap")==="");
+  await tab.goto(`${page0}/launch/new/mainnet-beta#draft=${Buffer.from(JSON.stringify({...draft,v:2,walletCap:"0.25"})).toString("base64url")}`);
+  await tab.waitForFunction(() => !location.hash && document.querySelector("#tName")?.value === "Example");
+  check("A capped draft cannot mint against the live uncapped build", await tab.isDisabled("#tGo"));
+  await tab.click('#wSteps [data-step="1"] button');
+  check("A capped draft shows its limit as preview only",await tab.inputValue("#wWalletCap")==="0.25" && /preview/i.test(await tab.innerText("#wWalletNote")));
   await ctx.close();
 }
 
