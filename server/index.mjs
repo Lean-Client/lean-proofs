@@ -319,7 +319,7 @@ async function lookNow(addr) {
 let failures = 0, notBefore = 0;
 function keepIndexing() {
   if (indexing || Date.now() < notBefore) return indexing;
-  indexing = indexOnce().then(() => { failures = 0; }, (e) => { notBefore = Date.now() + Math.min(120000, POLL_MS * 2 ** ++failures); console.log("indexing:", e.message); }).finally(() => { indexing = null; });
+  indexing = indexOnce().then(() => { failures = 0; }, (e) => { notBefore = Date.now() + Math.min(120000, POLL_MS * 2 ** ++failures); console.log("indexing:", approved ? "vault index unavailable" : e.message); }).finally(() => { indexing = null; });
   return indexing;
 }
 
@@ -949,7 +949,10 @@ const HEX = /^[0-9a-f]{64}$/;
 
 async function route(req, res, url, ip) {
   const p = url.pathname, q = url.searchParams, get = req.method === "GET";
-  if (p === "/health") return send(res, 200, { ok: true, indexed_through: S.indexedAt, bounties: S.bounties.size, records: S.records.length, programs: DIR.size(), upstream: RPC.host });
+  if (p === "/health") return send(res, 200, { ok: true, indexed_through: S.indexedAt, bounties: S.bounties.size, records: S.records.length, programs: DIR.size(), ...(!approved && { upstream: RPC.host }) });
+  // The dedicated service indexes the approved vault only. Its RPC is private.
+  if (approved && /^\/api\/(?:programs|treasury|farms|faucet|rpc)(?:\/|$)/.test(p))
+    return send(res,404,{error:"not found"});
   if (p.startsWith("/api/") && get && p !== "/api/rpc" && tooMany(ip, "api", 600)) return send(res, 429, { error: "too many requests: wait a minute" });
   if (p === "/api/config" && get) return send(res, 200, configView(), "application/json", approved ? "no-store" : "public, max-age=10");
   if (p === "/api/bounties" && get) {
@@ -1161,6 +1164,7 @@ async function route(req, res, url, ip) {
     }
     return send(res, 404, { error: "not found" });
   }
+  if (approved && p === "/") return send(res,200,"Lean Proofs vault service. See /api/config and /api/bounties.");
   if (p === "/") return send(res, 200, "Lean Proofs backend (the directory, the farms and the proof bounties): /api/config, /api/programs, /api/bounties, /api/verdicts, POST /api/rpc\n", "text/plain");
   send(res, 404, { error: "not found" });
 }
@@ -1183,10 +1187,10 @@ const server = http.createServer({ requestTimeout: 0, headersTimeout: 20000, con
 });
 server.timeout = 120000;
 server.on("clientError", (_e, socket) => { if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\n\r\n", () => socket.destroy()); else socket.destroy(); });
-process.on("unhandledRejection", (e) => console.log("unhandled:", e?.message || e));
+process.on("unhandledRejection", (e) => console.log("unhandled:", approved ? "vault operation failed" : e?.message || e));
 
 replay();
-server.listen(PORT, () => console.log(`lean-proof-market backend on :${PORT}, ${CLUSTER}, upstream ${RPC.host}, receipt key ${receiptKey.publicKey}, checking ${S.allow === null ? "open" : `by allow-list (${S.allow.size} wallets${ALLOW_FIXED ? ", fixed" : ""})`}`));
+server.listen(PORT, () => console.log(approved ? "Dedicated vault service started" : `lean-proof-market backend on :${PORT}, ${CLUSTER}, upstream ${RPC.host}, receipt key ${receiptKey.publicKey}, checking ${S.allow === null ? "open" : `by allow-list (${S.allow.size} wallets${ALLOW_FIXED ? ", fixed" : ""})`}`));
 if (MARKET && CONFIG) { keepIndexing(); setInterval(keepIndexing, POLL_MS); }
 if (!access.scoped) startCranks({ S, RPC, M, MARKET, CONFIG, TREASURY, TCONFIG, CLUSTER, env });
-DIR.start(Number(env.PROGRAMS_TICK || 3000));
+if (!access.scoped) DIR.start(Number(env.PROGRAMS_TICK || 3000));

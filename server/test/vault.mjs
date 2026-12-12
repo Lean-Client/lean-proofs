@@ -86,6 +86,13 @@ let h=await boot({env,port:18835,world:{w,market,config}});
 try {
   const inspect=async()=> (await api(h,"/api/config")).json;
   const first=await inspect();
+  const healthView=await api(h,"/health");
+  assert.equal(healthView.status,200);
+  assert(!("upstream" in healthView.json));
+  for (const route of ["programs", "programs/"+market+"/mints", "treasury", "farms", "farms/positions", "faucet", "rpc"]) {
+    for (const method of ["GET","POST"])
+      assert.equal((await fetch(h.base+"/api/"+route,{method})).status,404);
+  }
   assert.equal(first.instant.bounty,p.address);
   assert.equal(first.instant.submission_enabled,false);
   const pkg=readFileSync(new URL("../../market-challenges/RequireSolvent.tar.gz",import.meta.url));
