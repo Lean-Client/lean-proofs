@@ -256,7 +256,11 @@ indexRace=false;
 const prepared = await pass(operation,prep);
 const release=resolveVault(remote,"https://dev.example.invalid");
 assert.equal(release.bounty,bounty);
-assert.equal(resolveVault(ACTIVE_VAULT,api),null);
+assert.equal(resolveVault(null,api),null);
+const published=resolveVault(ACTIVE_VAULT,api);
+assert.equal(published.cluster,"mainnet-beta");
+assert.equal(published.bounty,"ANdDJVC2HJ7iwpPXP11DEznqSfcnv8f6PRqy6DCMtJRR");
+assert.throws(()=>resolveVault(ACTIVE_VAULT,published.api));
 for(const patch of [{post:""},{cluster:"devnet"},{foo:1},{receipt:checker.publicKey},{envHash:"f"},
   {api:"http://example.invalid"},{api:"https://example.invalid/path"},{api:"https://127.0.0.1"}])
   assert.throws(()=>resolveVault({...remote,...patch},"https://dev.example.invalid"));

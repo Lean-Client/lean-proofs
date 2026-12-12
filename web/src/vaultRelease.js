@@ -3,7 +3,16 @@
 import { FIRST, firstVault } from "./firstVault.js";
 import * as M from "./market.js";
 
-export const ACTIVE_VAULT = null;
+export const ACTIVE_VAULT = Object.freeze({
+  api: "https://vault-api-production-0901df16.up.railway.app",
+  cluster: "mainnet-beta",
+  market: "AE7m5Xh5aSFEBLsxV2Jukm87yswsC7QnNAt8iSvLkJEj",
+  config: "FoLVhzvueKk3xpR9VbmbfhmkVwzEYwh1Y17s11ADEPVW",
+  checker: "9k2DGopvP37JuN5BEhZgzR6j19QH2xPW8ENJi1LPLiRC",
+  receipt: "7AQD1iiPw8JeoWAkqhmDWcbfoSUHcHKuqByfYVVjw1pu",
+  envHash: "2b3627611d0984189b16cce3d4f8d73b5dab4292b07a54ca729686cb32330c85",
+  post: "4DXg4Eyh76ySj24AmVqGRmonbS1hvkgson6PdGSDBvbQviyqCwFswr6uDL6agcG8zdCUztnxvkCmdJHdPSExsAKN"
+});
 
 export function resolveVault(value,archiveApi) {
   if (value===null) return null;

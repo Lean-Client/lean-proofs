@@ -310,8 +310,10 @@ try {
     await p.click('#fKind [data-v=""]');
     await p.click("#bMore");
     await visible("#proofHistory");
-    await p.click('#fState [data-v="open"]');
-    await visible("#view-browse .empty-state");
+    await visible("#practiceTitle");
+    await visible("#paidVault .vp-panel");
+    for (const state of ["open","awarded"])
+      assert.equal(await p.locator('#fState [data-v="'+state+'"]').isVisible(),false);
     await p.click('#fState [data-v=""]');
     await visible("#blist a.brow");
     await p.locator("#blist a.brow").first().click();
