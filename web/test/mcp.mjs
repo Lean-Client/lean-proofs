@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import handler from "../api/mcp.js";
+import previewHandler from "../api/presales.js";
+import { tools as hostedTools } from "../src/hostedLaunch.js";
 import { launchTools } from "../src/mcp.js";
 import { readDraft } from "../src/draft.js";
 import * as L from "../src/launch.js";
@@ -172,8 +174,8 @@ const done = sale("MCP done",{state:L.FINALIZED,end:now-10,opened:now-9,raised:1
 const missed = sale("MCP missed",{end:now-10,raised:coin/2n});
 let searched = open.receipts;
 const fixtureMethods = [];
-function localServer(pins) {
-  return launchTools({pins:{devnet:pins},verify:{devnet:["https://fixture.invalid"]},fetchFn:async (_url,opts)=>{
+function localServer(pins, network = "devnet") {
+  return launchTools({pins:{[network]:pins},verify:{[network]:["https://fixture.invalid"]},fetchFn:async (_url,opts)=>{
     const {method,params} = JSON.parse(opts.body);
     fixtureMethods.push(method);
     let result;
@@ -261,6 +263,37 @@ assert(capRead.checks[1].ok);
 searched=[open.launch,capSale.launch];
 const index=await readResult(mixed,"list_presales",{cluster:"devnet"});
 assert.equal(index.count,2);
+assert.equal(index.presales.find(p => p.presale === open.launch).launcher, current.launcher);
+// The home feed only exposes open and upcoming sales using the pinned program and network.
+const home = localServer({amm:legacy,capped:{amm:capPin}}, "mainnet-beta");
+searched=[open.launch, done.launch, capSale.launch];
+const preview=await home.previewPresales();
+assert.equal(preview.cluster,"mainnet-beta");
+assert.equal(preview.unreadable,0);
+assert.equal(preview.presales.find(p => p.presale === open.launch).launcher,current.launcher);
+assert(!preview.presales.some(p => p.presale === done.launch));
+assert(preview.presales.every(p => p.currency === "SOL" && p.phase === "open"));
+searched=[];
+assert.deepEqual((await home.previewPresales()).presales,[]);
+const savedPreview=hostedTools.previewPresales;
+async function getPreview(method) {
+  const res={headers:{},setHeader(k,v){this.headers[k]=v;},status(n){this.code=n;return this;},json(o){this.body=o;},end(){}};
+  await previewHandler({method,query:{cluster:"devnet"}},res);
+  return res;
+}
+try {
+  hostedTools.previewPresales=async (...args)=>{assert.deepEqual(args,[]);return preview;};
+  assert.equal((await getPreview("POST")).code,405);
+  const response=await getPreview("GET");
+  assert.equal(response.code,200);
+  assert.equal(response.headers["Access-Control-Allow-Origin"],"https://leanclient.app");
+  assert.deepEqual(response.body,preview);
+  hostedTools.previewPresales=async ()=>{throw Error("private provider error");};
+  const unavailable=await getPreview("GET");
+  assert.equal(unavailable.code,503);
+  assert.equal(unavailable.headers["Cache-Control"],"no-store");
+  assert.deepEqual(unavailable.body,{error:"Presale data unavailable"});
+} finally { hostedTools.previewPresales=savedPreview; }
 assert.equal(index.presales.find(p=>p.presale===capSale.launch).wallet_cap_sol,"5.000000001");
 assert.equal(index.presales.find(p=>p.presale===open.launch).wallet_cap_enforced,false);
 searched=[capSale.receipt];

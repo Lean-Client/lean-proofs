@@ -209,12 +209,25 @@ export function launchPage(x) {
     list = { groups };
   }
   const miniBar = (l) => { const top = l.raised > l.hard ? l.raised : l.hard; return `<div class="rbar mini"><i style="width:${Number((l.raised * 1000n) / (top || 1n)) / 10}%"></i><b style="left:${Number((l.soft * 1000n) / (top || 1n)) / 10}%" title="minimum"></b></div>`; };
+  // The signer recorded by Announce. Never infer this from the mint, a team
+  // destination, the connected wallet or the project's off-chain metadata.
+  function creatorLabel(l) {
+    const key = String(l.launcher);
+    return `<small class="lc-creator">Creator <code title="${esc(key)}">${esc(short(key))}</code>${key === me() ? " · you" : ""}</small>`;
+  }
+  function saleAddress(label, id, address, c) {
+    const key = String(address);
+    const description = label === "Mint" ? "mint address" : "creator wallet";
+    return `<div class="copy-mint"><span>${label}</span>
+      <a href="${explorer("account", key, c)}" target="_blank" rel="noopener noreferrer" title="View ${description} on Solscan"><code id="${id}">${esc(key)}</code></a>
+      <button type="button" class="iconbtn" title="Copy ${description}" aria-label="Copy ${description}" data-copy="${id}">${icon("copy")}</button></div>`;
+  }
   function card(r, c) {
     const l = r.l, p = LV.phase(l, nowOn(c)), q = qsym(l), qd = l.quoteDecimals, cw = codeWord(r.facts);
     const when = p === "notice" ? `Opens ${until(l.start, c)}` : p === "open" ? `Closes ${until(l.end, c)}` : p === "finalize" ? `Refunds open ${until(l.deadline, c)} if nobody launches it` : p === "claim" ? `Launched ${date(l.opened)}` : p === "refund" ? (l.raised < l.soft ? "Minimum not reached: refunds open" : "Not launched in time: refunds open") : "Cancelled by its creator";
     const raised = fmt(l.raised, qd), max = fmt(l.hard, qd), min = fmt(l.soft, qd), reached = l.raised >= l.soft;
     return `<a class="lcard card" href="${B}/${esc(r.address)}${clusters().length > 1 ? `/${esc(c)}` : ""}">
-      <div class="lc-top">${avatar(r.name, l.mint, false, l.projectRef)}<div class="lc-name">${plainName(r)}<small>${r.name?.symbol ? esc(r.name.symbol) : "Mint"} · <code>${esc(short(String(l.mint)))}</code></small></div>${phasePill(p)}</div>
+      <div class="lc-top">${avatar(r.name, l.mint, false, l.projectRef)}<div class="lc-name">${plainName(r)}<small>${r.name?.symbol ? esc(r.name.symbol) : "Mint"} · <code>${esc(short(String(l.mint)))}</code></small>${creatorLabel(l)}</div>${phasePill(p)}</div>
       <div class="lc-progress">
         <div class="lc-raise"><b class="num">${raised} ${q}</b><small>raised of ${max} ${q}</small><span>${pct(l.raised, l.hard)}</span></div>
         ${miniBar(l)}
@@ -290,8 +303,8 @@ export function launchPage(x) {
     const group = list?.groups.find((g) => g.cluster === net);
     const all = (group?.items || []).map((r) => ({ r, p: LV.phase(r.l, nowOn(net)) }));
     const q = search.trim(), exact = M.isKey(q);
-    const matches = all.filter(({ r }) => !q || (exact ? r.address === q || String(r.l.mint) === q
-      : [r.name?.name, r.name?.symbol, r.address, r.l.mint].some((v) => String(v || "").toLowerCase().includes(q.toLowerCase()))));
+    const matches = all.filter(({ r }) => !q || (exact ? r.address === q || String(r.l.mint) === q || String(r.l.launcher) === q
+      : [r.name?.name, r.name?.symbol, r.address, r.l.mint, r.l.launcher].some((v) => String(v || "").toLowerCase().includes(q.toLowerCase()))));
     const shown = matches.filter(({ p }) => inStage(p, stage));
     const filters = $("lPhases");
     if (!filters.children.length) filters.innerHTML = Object.entries(stages).map(([key, title]) => `<button type="button" data-stage="${key}">${title} <span></span></button>`).join("");
@@ -324,7 +337,7 @@ export function launchPage(x) {
 
   // A mint may have more than one launch. Never pick one of those by name or silently switch networks.
   const findBox = (id, label) => {
-    const browse = id === "lFind", hint = browse ? "Name, symbol or address" : "Presale or token mint address";
+    const browse = id === "lFind", hint = browse ? "Name, mint or creator wallet" : "Presale or token mint address";
     return `<form class="lfind" role="search" id="${id}">
       <label class="searchbox">${icon("search")}<input class="search" name="q" type="search" spellcheck="false" autocomplete="off" autocapitalize="off" maxlength="96" placeholder="${hint}" aria-label="${hint}" value="${browse ? esc(search) : ""}"></label>
       <button class="go" type="submit" aria-label="${browse ? "Search or open address" : esc(label)}">${browse ? icon("arrow") : esc(label)}</button>
@@ -355,6 +368,13 @@ export function launchPage(x) {
           const path = `${B}/${r.address}${clusters().length > 1 ? `/${g.cluster}` : ""}`;
           choices.push({ path, address: r.address, cluster: g.cluster });
         }
+      }
+      // Multiple sales can share a creator. Keep the filtered list visible on Enter.
+      if (browse && !choices.length && list.groups.some(g => g.cluster === net && g.items.some(r => String(r.l.launcher) === a))) {
+        search = a;
+        renderResults();
+        $("lResults").scrollIntoView({ block: "nearest" });
+        return;
       }
       if (choices.length > 1) {
         msg.innerHTML = `Choose the presale you mean: ${choices.map(({ path, address, cluster }) => `<a href="${esc(path)}">${esc(short(address))} · ${esc(clusterName(cluster))}</a>`).join(" · ")}`;
@@ -429,7 +449,7 @@ export function launchPage(x) {
       const next = buyer || p === "finalize" ? NEXT[p] : "View launch and pool details.";
       return `<a class="lmyrow card" href="${B}/${esc(r.address)}${clusters().length > 1 ? `/${esc(c)}` : ""}">
         ${avatar(r.name, r.l.mint, false, r.l.projectRef)}
-        <div class="lc-name">${plainName(r)}<small>${esc(extra)} · ${esc(clusterName(c))}</small></div>
+        <div class="lc-name">${plainName(r)}<small>${esc(extra)} · ${esc(clusterName(c))}</small>${creatorLabel(r.l)}</div>
         ${phasePill(p)}<span class="lmyrow-next ${buyer && ["claim", "refund", "reclaimed"].includes(p) ? "act" : ""}">${esc(next)}</span></a>`;
     };
     const bought = all.filter(e => mine.has(idOf(e.c, e.r.address))).map(e => line(e, `Contributed ${fmt(mine.get(idOf(e.c, e.r.address)).amount, e.r.l.quoteDecimals)} ${qsym(e.r.l)}`, true));
@@ -577,7 +597,7 @@ export function launchPage(x) {
   function chainCard(r) {
     const l = r.l, c = r.cluster, m = r.mint;
     return `<div class="facts">
-      <div><span>Launch</span><b>${acct(r.address, c)}</b></div><div><span>Launch program</span><b>${acct(r.program, c)}</b></div><div><span>Launcher</span><b>${acct(l.launcher, c)}${l.launcher === me() ? ' <span class="chip">you</span>' : ""}</b></div>
+      <div><span>Launch</span><b>${acct(r.address, c)}</b></div><div><span>Launch program</span><b>${acct(r.program, c)}</b></div><div><span>Creator wallet</span><b>${acct(l.launcher, c)}${l.launcher === me() ? ' <span class="chip">you</span>' : ""}</b></div>
       <div><span>Mint</span><b>${acct(l.mint, c)} <small class="note">${m.program === "2022" ? "Token-2022" : "SPL Token"}, ${l.decimals} decimals</small></b></div>
       <div><span>Mint authority</span><b class="${m.mintAuthority ? "warn" : "good"}">${m.mintAuthority ? `${m.mintAuthority === l.protocol?.destination ? "the protocol" : m.mintAuthority === r.auth ? "the launch (for the protocol)" : acct(m.mintAuthority, c)}` : "none: fixed supply"}</b></div>
       <div><span>Freeze authority</span><b class="${m.freezeAuthority ? "bad" : "good"}">${m.freezeAuthority ? acct(m.freezeAuthority, c) : "none"}</b></div>
@@ -653,7 +673,10 @@ export function launchPage(x) {
     $("launch").innerHTML = `${back}
       <div class="bhead lhead">${avatar(r.name, l.mint, true, l.projectRef)}<div><h1>${plainName(r)}${r.name?.symbol ? ` <small>${esc(r.name.symbol)}</small>` : ""}</h1>
         <div class="row">${phasePill(p)}${clusterChip(c)}<span class="chip">${esc(VENUE_PICK[l.venue]?.[0] || LV.VENUES[l.venue])}</span><span class="chip">${q}</span>${l.protocol ? '<span class="chip">protocol handover</span>' : ""}</div></div>
-        <div class="copy-mint"><span>Mint</span><code id="mintId">${esc(l.mint)}</code><button type="button" class="iconbtn" title="Copy mint address" aria-label="Copy mint address" data-copy="mintId">${icon("copy")}</button></div></div>
+        <div class="sale-addresses">
+          ${saleAddress("Creator wallet", "creatorId", l.launcher, c)}
+          ${saleAddress("Mint", "mintId", l.mint, c)}
+        </div></div>
       <section class="project-details" id="projectDetails" aria-label="About this project" hidden></section>
       ${l.protocol ? protoBanner(l, qd, q) : ""}${lpBanner(l)}
       <div class="bgrid sale-layout">

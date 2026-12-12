@@ -21,6 +21,7 @@
     { "source": "/farms/(.*)", "destination": "/bounties/mine", "permanent": false }
   ],
   "rewrites": [
+    { "source": "/presales.json", "has": [{ "type": "host", "value": "launch.leanclient.app" }], "destination": "/api/presales" },
     { "source": "/mcp", "has": [{ "type": "host", "value": "proofs.leanclient.app" }], "destination": "/api/bounty-mcp" },
     { "source": "/mcp", "destination": "/api/mcp" },
     { "source": "/project", "destination": "/api/project" },

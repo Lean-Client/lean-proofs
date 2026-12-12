@@ -275,16 +275,35 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       server_rules: "This server holds no wallet key, signs only with fresh one-use account keys it made for that transaction, and sends nothing. You sign as the wallet after your own checks.",
       check_before_signing: CHECKLIST, not_covered: NOT_COVERED };
   });
-  tool("list_presales", "Every presale of the pinned launch programs, read from the chain: phase, raise against its minimum and maximum, venue, LP, flags.", { cluster: P.cluster, phase: { type: "string", enum: PHASES }, rpc: P.rpc }, [], async (a) => {
+  async function presaleIndex(a) {
     const c = cl(a), pin = pinOf(c), read = readerOf(c, a.rpc);
     const addrs = [...new Set((await Promise.all(pin.programs.map((p) => LV.scan(nodes(c, a.rpc), fetchFn, p.program, L.launchFilters())))).flat())];
     const got = addrs.length ? await LV.readLaunches({ read, pin, addresses: addrs }) : [];
     const ok = got.filter((r) => !r.error); for (const r of ok) r.name = LV.selfName(r.mintData); await LM.addMetaplexNames(read, ok).catch(() => {});
-    const out = ok.map((r) => facts(r, c)).filter((f) => !a.phase || f.phase === a.phase)
-      .map((f) => ({ presale: f.presale, token: f.token.name ? `${f.token.name} (${f.token.symbol})` : f.token.mint, phase: f.phase, raised: `${f.raise.raised} / min ${f.raise.minimum} / max ${f.raise.maximum} ${f.raise.currency}`,
+    return { cluster: c, items: ok.map(r => facts(r, c)), unreadable: got.length - ok.length };
+  }
+  // Public, read-only homepage preview. The caller cannot choose the network,
+  // program set, addresses or RPC provider.
+  async function previewPresales() {
+    const { cluster, items, unreadable } = await presaleIndex({ cluster: "mainnet-beta" });
+    const order = f => f.phase === "open" ? f.window.closes : f.window.opens;
+    const presales = items.filter(f => f.phase === "open" || f.phase === "notice")
+      .sort((a, b) => a.phase === b.phase ? order(a).localeCompare(order(b)) : a.phase === "open" ? -1 : 1)
+      .slice(0, 3)
+      .map(({ presale, launcher, token, phase, window, raise }) => ({
+        presale, launcher, mint: token.mint, name: token.name, symbol: token.symbol, phase,
+        opens: window.opens, closes: window.closes, raised: raise.raised, maximum: raise.maximum,
+        currency: raise.currency, full: raise.full,
+      }));
+    return { cluster, presales, unreadable };
+  }
+  tool("list_presales", "Every presale of the pinned launch programs, read from the chain: phase, creator wallet (launcher), raise against its minimum and maximum, venue, LP, flags.", { cluster: P.cluster, phase: { type: "string", enum: PHASES }, rpc: P.rpc }, [], async (a) => {
+    const { cluster: c, items, unreadable } = await presaleIndex(a);
+    const out = items.filter((f) => !a.phase || f.phase === a.phase)
+      .map((f) => ({ presale: f.presale, launcher: f.launcher, token: f.token.name ? `${f.token.name} (${f.token.symbol})` : f.token.mint, phase: f.phase, raised: `${f.raise.raised} / min ${f.raise.minimum} / max ${f.raise.maximum} ${f.raise.currency}`,
         wallet_cap_sol: f.raise.wallet_cap_sol, wallet_cap_usdc: f.raise.wallet_cap_usdc, wallet_cap_enforced: f.raise.wallet_cap_enforced,
         opens: f.window.opens, closes: f.window.closes, venue: f.venue, lp: f.pool.lp, flags: f.flags.length, page: f.page }));
-    return { cluster: c, count: out.length, presales: out, unreadable: got.filter((r) => r.error).length };
+    return { cluster: c, count: out.length, presales: out, unreadable };
   });
   tool("check_presale", "Everything about one presale, read from the chain now: its terms in plain words, phase, the raise, price so far, where the money and the LP go, its program frozen and of the published build, the mint's powers, red flags and what is not covered. Facts, not a verdict.", { presale: P.presale, cluster: P.cluster, rpc: P.rpc }, ["presale"], async (a) => {
     const c = cl(a), { r, read } = await readOne(c, a), pin = pinOf(c);
@@ -430,6 +449,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
 
   const byName = new Map(T.map((t) => [t.name, t]));
   return {
+    previewPresales,
     list: () => T.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
     async call(name, args = {}) {
       const t = byName.get(name); if (!t) return { isError: true, content: [{ type: "text", text: "Unknown tool. Request tools/list." }] };
