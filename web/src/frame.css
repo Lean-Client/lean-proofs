@@ -52,7 +52,7 @@ footer a:hover { color: var(--accent); }
 .hero::after { content: ""; position: absolute; pointer-events: none; right: 0; bottom: 0; z-index: -1; width: 53%; aspect-ratio: 202/90; max-height: 100%; background: var(--art) right bottom/contain no-repeat, url("../sky.svg") right bottom/contain no-repeat; mask-image: linear-gradient(to right,transparent,#000 19%); }
 .hero-launch { --art: url("../rocket.svg"); }
 .hero-proof { --art: url("../layers.svg"); }
-.hero h1 { margin: 0; font: 700 clamp(40px,4.1vw,56px)/1.06 var(--display); letter-spacing: -.052em; }
+.hero h1 { margin: 0; font: 700 clamp(40px,4.1vw,56px)/1.06 var(--display); letter-spacing: -.022em; }
 .hero p { max-width: min(52%,550px); font-size: 18px; line-height: 1.48; color: #f2f6ff; margin: 12px 0 0; }
 .hero-links { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 24px; margin-top: 24px; }
 .hero-links a, .hero-links button { font-size: 15px; font-weight: 600; min-height: 44px; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: 10px; border: 0; padding: 0; background: none; cursor: pointer; }
