@@ -276,7 +276,14 @@ export async function rpc(url, method, params) {
       const r = await fetch(url, { method: 'POST', ...(scoped && { redirect: 'error' }), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: AbortSignal.timeout(30000) });
       retry = r.status === 429 || r.status >= 500;
       j = await r.json().catch(() => null);
-      if (j?.error) retry = /429|too many|rate/i.test(j.error.message ?? '');
+      // Nodes behind one endpoint can reach a finalized bank at different times.
+      // Retry the same pinned read. Never lower the slot or retry a send for this error.
+      if (j?.error) {
+        const min = params?.at(-1)?.minContextSlot;
+        retry = j.error.code === -32016
+          ? method.startsWith('get') && Number.isSafeInteger(min) && min > 0
+          : /429|too many|rate/i.test(j.error.message ?? '');
+      }
     } catch { retry = true; }
     if (j && !j.error) return j.result;
     if (!retry || i >= 4) fail(scoped ? 'RPC unavailable' : `rpc ${method}: ${j?.error ? JSON.stringify(j.error) : 'no answer'}`);

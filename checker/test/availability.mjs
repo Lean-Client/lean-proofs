@@ -192,3 +192,27 @@ test('failed refreshes remove availability and cannot leak across funding, send 
   service.key.pub = b58dec(pk(12));
   assert.equal(await poll(service), null);
 });
+
+test('a lagging RPC can catch up to the pinned bank without changing the fee request', async t => {
+  const { rpc } = await import('../common.mjs');
+  const url = 'https://fixture.invalid';
+  const args = ['mock', {commitment:'finalized', minContextSlot:101}];
+  const calls = [];
+  const lag = {error:{code:-32016, message:'Minimum context slot has not been reached'}};
+  const responses = [lag,{result:bank(101,fee)},lag,lag,{error:{code:-32602, message:'Bad parameters'}}];
+  t.mock.method(globalThis,'fetch',async (target, options) => {
+    assert.equal(target,url);
+    calls.push(JSON.parse(options.body));
+    return Response.json(responses.shift());
+  });
+  assert.deepEqual(await rpc(url,'getFeeForMessage',args),bank(101,fee));
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[0],calls[1]);
+  assert.deepEqual(calls[1].params,args);
+  await assert.rejects(rpc(url,'sendTransaction',['mock',{minContextSlot:101}]));
+  assert.equal(calls.length,3);
+  await assert.rejects(rpc(url,'getFeeForMessage',['mock']));
+  assert.equal(calls.length,4);
+  await assert.rejects(rpc(url,'getFeeForMessage',args));
+  assert.equal(calls.length,5);
+});
