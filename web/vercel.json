@@ -3,7 +3,7 @@
   "outputDirectory": "dist",
   "redirects": [
     {
-      "source": "/((?!(?:theme|config|app)\\.js$|logo\\.svg$).+)",
+      "source": "/((?!(?:theme|config|app)\\.js$|ui\\.css$|(?:sky|rocket|layers|logo)\\.svg$).+)",
       "has": [
         {
           "type": "host",

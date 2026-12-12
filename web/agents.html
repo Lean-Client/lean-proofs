@@ -1,9 +1,54 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Use an agent · Lean Launch</title>
-<style>body{font:18px/1.55 system-ui;color:#121747;max-width:42rem;margin:5vh auto;padding:1rem}a,h1{color:#1010dc}h1{line-height:1.05;font-size:clamp(2rem,6vw,4rem)}pre,blockquote{white-space:pre-wrap;overflow-wrap:anywhere;background:#edf1ff;padding:1rem;margin:1rem 0}code{font-size:.92em}</style>
-<a href="/">← Lean Launch</a><h1>Check a presale with your agent</h1>
-<p>Connect an MCP client using Streamable HTTP at <code>https://launch.leanclient.app/mcp</code>. Start with a read-only request.</p>
-<blockquote>Use check_presale on this address. Show me the network, opening time, team allocation, refund terms and who controls the liquidity. Flag any differences from the published build.</blockquote>
-<h2>Check the evidence</h2><p>Ask for <code>check_programs</code> and <code>proof_status</code>. Use <code>replay_proofs</code> to rebuild the pinned revision and compare it with the chain. The v5 proofs at 2fe9969 exclude Finalize and LockLp. A build match says nothing about token value.</p>
-<h2>Prepare a transaction</h2><p>Use <code>plan_presale</code> to open an editable draft or <code>build_buy</code> to prepare a purchase. Review the wallet, program, amounts and recipients. Decode and simulate independently before signing. The server cannot sign for you or submit the transaction. Never share a seed phrase or private key.</p>
-<p>For a local connection, run <code>node mcp/stdio.mjs</code> from the lean-proofs launch branch with the web dependencies installed.</p></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Use an agent · Lean Launch</title>
+  <meta name="theme-color" content="#244aff">
+  <link rel="icon" href="/logo.svg">
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/ui.css">
+  <script src="/agents.js" defer></script>
+</head>
+<body class="agent-page">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="nav"><div class="wrap">
+    <a class="brand" href="/"><img src="/logo.svg" width="34" height="34" alt="">Lean Launch</a>
+    <a class="agent-back" href="/check">Check in browser →</a>
+  </div></header>
+  <main id="main" class="wrap" tabindex="-1">
+    <a class="back" href="/">← Presales</a>
+    <div class="bhead"><h1>Check a presale with your agent</h1>
+      <p class="lsub">Start with a read-only request. You only need a presale address and an MCP client.</p>
+    </div>
+    <div class="panel card agent-steps">
+      <section>
+        <h2>Connect your client</h2>
+        <p>Choose Streamable HTTP and paste this server address.</p>
+        <div class="agent-copy"><code id="endpoint">https://launch.leanclient.app/mcp</code>
+          <button class="go" type="button" data-copy="endpoint">Copy URL</button></div>
+        <details><summary>Connect locally instead</summary>
+          <p>From the root of the lean-proofs launch branch, install the web dependencies and run <code>node mcp/stdio.mjs</code>.</p>
+        </details>
+      </section>
+      <section>
+        <h2>Ask about a presale</h2>
+        <p>Replace the address in brackets before sending this message to your agent.</p>
+        <div class="agent-copy"><blockquote id="example">Use check_presale on [presale address]. Show me the network, opening time, team allocation, refund terms and who controls the liquidity. Flag any differences from the published build.</blockquote>
+          <button class="go ghost" type="button" data-copy="example">Copy prompt</button></div>
+      </section>
+      <section>
+        <h2>Check the evidence</h2>
+        <p>Ask for <code>check_programs</code> and <code>proof_status</code>. For a local replay, <code>replay_proofs</code> lists the commands to rebuild, compare the binaries with Solana and check the Lean proofs.</p>
+        <p>The v5 source proofs at <a href="https://github.com/MidTermDev/lean-launch/tree/2fe9969b2af6085ac8b7cfc7d5bf7e39bf8f6475"><code>2fe9969</code></a> exclude Finalize and LockLp. A build match says nothing about token value.</p>
+      </section>
+    </div>
+    <section class="card panel agent-sign">
+      <h2>Before you sign</h2>
+      <p>Use <code>plan_presale</code> for an editable draft or <code>build_buy</code> for an unsigned purchase. Review the wallet, program, amounts and recipients. Decode and simulate independently before signing.</p>
+      <p>The server cannot sign or submit a transaction for you. Never share a seed phrase or private key.</p>
+    </section>
+    <p id="copyStatus" class="sr" role="status"></p>
+  </main>
+</body>
+</html>

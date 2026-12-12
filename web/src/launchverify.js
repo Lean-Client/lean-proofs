@@ -451,14 +451,14 @@ export function verifySlot({ check, preflight, config, cluster, slot, build, now
   return { ok: true, record: a.record };
 }
 /** Would a lamport payment of `amount` into `account` (as read) fail for leaving it below the rent of an empty account? */
-export const belowRent = (acc, amount) => BigInt(amount) > 0n && (!acc || BigInt(acc.lamports) === 0n) && BigInt(amount) < M.rent(0);
+export const belowRent = (acc, amount, minimum) => BigInt(amount) > 0n && (!acc || BigInt(acc.lamports) === 0n) && BigInt(amount) < minimum;
 /** The SOL payments a Finalize makes to accounts that may be empty: the treasury and buyback cuts, and the protocol's
  * share. → [{ to, what, amount }] of those that would fail (each below the rent of an empty account, into one that holds nothing). */
 export async function rentShort({ read, pin, l }) {
   if (l.quote !== SOL) return [];
   const s = split(l), net = netKey(pin), list = [[net.treasury, 'the treasury cut', s.treasury], [net.buyback, 'the buyback cut', s.buyback], ...(l.protocol ? [[l.protocol.destination, 'the protocol\'s share', s.protocol]] : [])];
-  const got = await read(list.map(([k]) => k));
-  return list.map(([to, what, amount], i) => ({ to, what, amount, short: belowRent(got[i], amount) })).filter((x) => x.short);
+  const [got, minimum] = await Promise.all([read(list.map(([k]) => k)), rentOf(read, 0)]);
+  return list.map(([to, what, amount], i) => ({ to, what, amount, minimum, short: belowRent(got[i], amount, minimum) })).filter((x) => x.short);
 }
 
 /** What the launcher's token step reads: the mint, and the launcher's associated account of it. → { mint, held, problems,

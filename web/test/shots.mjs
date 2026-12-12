@@ -88,6 +88,7 @@ for (const vp of ["desktop", "mobile"]) {
   check(`${vp}: no horizontal overflow on the directory`, await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth && ![...document.querySelectorAll("#view-dir *")].some((e) => e.getBoundingClientRect().right > innerWidth + 1)));
   const words = await tab.evaluate(() => document.getElementById("main").innerText);
   check(`${vp}: the directory makes no claim of "audited", "risk free", "guaranteed" or "safe"`, !/\baudited\b|risk[ -]free|\bguaranteed?\b|\bsafe\b|\bsecure\b/i.test(words.replace(/Farm Safety Standard v1/g, "").replace(/not an audit/gi, "")));
+  await tab.click("#assumptions > summary");
   check(`${vp}: "How to read this" names the three assumptions, each with a link, and says price risk is not covered`, (await tab.locator("#assumptions li a").count()) >= 3 && /price risk/.test(await tab.locator("#assumptions").innerText()) && /sBPF model/.test(await tab.locator("#assumptions").innerText()));
   await tab.goto(`${page0}/p/${farm}/devnet`); await tab.waitForTimeout(1200);
   const page = await tab.locator("#program").innerText();
@@ -328,7 +329,7 @@ for (const vp of ["desktop", "mobile"]) {
   await tab.click('footer a[href="/#read"]'); await tab.waitForTimeout(300); steps.push([await at(), await tab.locator("#view-dir").isVisible(), (await tab.evaluate(() => scrollY)) > 200]);
   check("the tabs and links change the path in place (Directory / Farms / Bounties, a bounty, back, forward, a place on the front page), with a title for each page",
     JSON.stringify(steps) === JSON.stringify([[`${page0}/farms`, true, "Farms · Lean Proofs"], [`${page0}/bounties/X`, true], [`${page0}/bounties`, true], [`${page0}/`, true], [`${page0}/farms`, true, true], [`${page0}/#read`, true, true]]), JSON.stringify(steps));
-  check("the header names Lean Proofs; the tabs are Directory, Farms, Bounties and the smaller ones", (await tab.locator(".brand").getAttribute("aria-label")) === "Lean Proofs" && (await tab.locator(".tabs a").allTextContents()).join() === "Directory,Farms,Launch,Bounties,Post,Mine,Checker,Treasury"
+  check("the header names Lean Proofs; the tabs are Directory, Farms, Bounties and the smaller ones", (await tab.locator(".brand").getAttribute("aria-label")) === "Lean Proofs" && (await tab.locator(".tabs a").allTextContents()).join() === "Directory,Farms,Launch,Bounties,Post a bounty,My activity,Checker,Treasury"
     && !/Lean Farms/.test(await tab.content()), `${await tab.locator(".tabs a").allTextContents()} ${/Lean Farms.{0,40}/.exec(await tab.content())}`);
   check("no console or CSP error on the old links, the two hosts and the moves", errors.length === 0, errors.slice(0, 3).join(" | "));
   await ctx.close();

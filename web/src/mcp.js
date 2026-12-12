@@ -179,7 +179,9 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     }
     if (!problems.length && L.checkPoolTerms(venue, terms)) problems.push("The pool settings are out of bounds: a Meteora fee from 0.01% to 10%, an anti-sniper fee starting at most at 50% and lasting at most a day.");
     const warnings = [];
-    if (soft && L.treasuryCut(soft) < M.rent(0)) warnings.push("At min_sol the treasury's cut is below an empty account's rent: Finalize fails if the treasury account were ever empty then (it is funded today).");
+    const minimum = await LV.rentOf(read, 0).catch(() => null);
+    if (minimum == null) warnings.push("Could not check the current rent minimum for an empty account.");
+    else if (soft && L.treasuryCut(soft) < minimum) warnings.push("At min_sol the treasury’s cut is below the current rent minimum. Finalize would fail if the treasury account were empty.");
     const draft = { v: 1, cluster: c, ...(create ? { tm: { mode: "new", name: create.name, symbol: create.symbol, uri: create.uri, decimals: String(decimals), supply: tok(supply, decimals) } } : { mint }),
       teamPct: String(teamPct), team: a.team_wallet || "", soft: tok(soft, 9), hard: tok(hard, 9), venue, start, end, fill: terms.fill, lp: lpLock,
       lpTo: lpLock === 2 ? "me" : a.lp_to && a.lp_to !== "launcher" ? "other" : "me", lpOther: a.lp_to && a.lp_to !== "launcher" ? a.lp_to : "",

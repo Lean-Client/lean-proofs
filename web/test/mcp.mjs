@@ -32,6 +32,7 @@ const tools=launchTools({pins:win.LPM.launches,verify:{"mainnet-beta":["https://
   fetchFn: async()=>new Response(JSON.stringify({result:{value:[null]}}))});
 const plan=await tools.call("plan_presale",{token:{name:"Sample",symbol:"SMP",supply:"1000000000"},min_sol:1,max_sol:2,venue:"lean_amm",stop_at_max:true});
 assert(!plan.isError);
+assert.match(JSON.parse(plan.content[0].text).warnings.join(" "), /rent minimum/);
 const link=new URL(JSON.parse(plan.content[0].text).review_and_sign_link);
 const parse=h=>readDraft(h,"mainnet-beta");
 assert.equal(parse(link.hash).tm.name,"Sample");
@@ -45,6 +46,18 @@ assert.throws(()=>changed({team:"<script>"}));
 assert.throws(()=>changed({venue:99}));
 assert.throws(()=>changed({team:"z".repeat(44)}));
 const sample={token:{name:"Trader's token",symbol:"T",supply:"1000000000"},min_sol:".5",max_sol:2,venue:"lean_amm"};
+const rent=Buffer.alloc(17);
+rent.writeBigUInt64LE(2575n);
+rent.writeDoubleLE(1,8);
+const withRent=launchTools({pins:win.LPM.launches,verify:{"mainnet-beta":["https://fixture.invalid"]},
+  fetchFn: async(_url,opts)=>{
+    const keys=JSON.parse(opts.body).params[0];
+    const value=keys.map(key=>key.startsWith("SysvarRent") ? {owner:"11111111111111111111111111111111",lamports:1,data:[rent.toString("base64"),"base64"]} : null);
+    return new Response(JSON.stringify({result:{value}}));
+  }});
+const caps=async min_sol=>JSON.parse((await withRent.call("plan_presale",{...sample,min_sol})).content[0].text);
+assert.deepEqual((await caps("0.02")).warnings,[]);
+assert.match((await caps("0.012")).warnings.join(" "), /treasury/);
 const half=await tools.call("plan_presale",sample);
 assert.equal(parse(new URL(JSON.parse(half.content[0].text).review_and_sign_link).hash).soft,"0.5");
 for (const patch of [{min_sol:"1.2.3"},{team_pct:1.234},{token:{...sample.token,decimals:99999}}])
