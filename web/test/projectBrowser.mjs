@@ -20,10 +20,10 @@ const stopDemo = () => { if (demo.exitCode === null && !demo.killed) demo.kill("
 process.once("exit", stopDemo);
 let startupCode = "";
 demo.stderr.on("data", chunk => { startupCode ||= /\bE[A-Z_]+\b/.exec(String(chunk))?.[0] || ""; });
-const metadata = "https://gateway.pinata.cloud/ipfs/b" + "a".repeat(58);
+const metadata = "https://gateway.pinata.cloud/ipfs/bafybei" + "a".repeat(52);
 const fallbackAddress = metaplexAddress(lumenMint);
 const profileId = "b" + "c".repeat(58), profileUri = "https://gateway.pinata.cloud/ipfs/" + profileId;
-const artwork = "https://art.example.org/onchain.png";
+const artwork = "https://gateway.pinata.cloud/ipfs/bafkrei" + "b".repeat(52);
 const about = ("Our presale <em>test</em> & community.\n" + "A project for everyone. ".repeat(23)).slice(0, 500).trimEnd();
 const links = { website:"https://example.org", twitter:"https://x.com/lumen_test", telegram:"https://t.me/lumen_test" };
 const headers = { "access-control-allow-origin":"*", "cache-control":"no-store" };
@@ -70,11 +70,13 @@ const setTestWallet = ctx => ctx.addInitScript(({ address, bytes }) => {
   localStorage.setItem("lpm.wallet","Preview wallet");
   window.walletCalls = [];
   const chains = ["solana:devnet","solana:mainnet"];
-  const account = { address, publicKey: Uint8Array.from(bytes), chains, features: ["solana:signTransaction"] };
+  const account = { address, publicKey: Uint8Array.from(bytes), chains, features: ["solana:signTransaction","solana:signMessage"] };
   const preview = {
     name:"Preview wallet", version:"1.0.0", icon:"data:image/svg+xml,<svg></svg>", chains, accounts:[account], features:{
       "standard:connect": { version:"1.0.0", connect:async () => ({ accounts:[account] }) },
       "standard:events": { version:"1.0.0", on:() => () => {} },
+      "solana:signMessage": {version:"1.0.0", signMessage:async ({message}) =>
+        [{signedMessage:message,signature:new Uint8Array(64)}] },
       "solana:signTransaction": { version:"1.0.0", supportedTransactionVersions:["legacy",0], signTransaction:async (...inputs) => {
         for (const {transaction} of inputs) window.walletCalls.push(Array.from(transaction));
         throw new Error("Declined by the preview wallet");
@@ -110,7 +112,10 @@ try {
     let badArt = true, mismatch = false, imageBytes, project, inject = "";
     await ctx.route("**/*",async route => {
       const req=route.request(), u=new URL(req.url());
-      if (u.origin === launch && u.pathname === "/project") {
+      if (u.origin === "https://launch.leanclient.app" && u.pathname === "/project") {
+        if (req.method()==="OPTIONS") return route.fulfill({status:204,headers:{...headers,
+          "access-control-allow-methods":"POST","access-control-allow-headers":"*"}});
+        assert.ok(req.headers()["x-project-signature"]);
         assert.equal(req.method(),"POST");
         const { image,...fields } = req.postDataJSON();
         posts.push(fields);
@@ -118,7 +123,7 @@ try {
         imageBytes = Buffer.from(image.split(",")[1],"base64");
         project = { ...fields, image:artwork };
         events.push("publish");
-        return route.fulfill({json:{ uri:metadata, image:artwork }});
+        return route.fulfill({headers,json:{ uri:metadata, image:artwork }});
       }
       if (u.href === metadata) {
         events.push("json");
@@ -271,7 +276,7 @@ try {
     await p.click("#tAdv summary");
     await p.click('[data-tprog="spl"]');
     await p.click("#prLink summary");
-    await fill("#tUri",artwork);
+    await fill("#tUri","https://art.example.org/onchain.png");
     await p.waitForSelector("#prTest:enabled");
     await p.click("#prTest");
     await p.waitForFunction(()=>document.getElementById("prTestResult").textContent.includes("image link"));

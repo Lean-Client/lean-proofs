@@ -954,7 +954,7 @@ export function launchPage(x) {
       for (const ch of v) { if (new TextEncoder().encode(out + ch).length > max) break; out += ch; }
       return out;
     };
-    return [shorten(s?.name || "Presale " + W.mint.slice(0, 6), 32), shorten((s?.symbol || "").replace(/[s"\/]/g, ""), 10) || "SALE"];
+    return [shorten(s?.name || "Presale " + W.mint.slice(0, 6), 32), shorten((s?.symbol || "").replace(/[\s"\\/]/g, ""), 10) || "SALE"];
   };
   const projectFacts = p => {
     const data = projectFields(p);
@@ -970,11 +970,11 @@ export function launchPage(x) {
       const issue = projectProblem(p);
       if (issue) throw Error(issue);
       const show = [["Project", `${name} (${symbol})`], ["Artwork", p.image ? "Selected image" : p === W.saleProject ? "Keep the original token image" : "Use symbol monogram"], ...projectFacts(p)];
-      if (!await x.confirmTx("Publish project details", show, "These details will be public and may stay online even if you cancel the wallet transaction. This step publishes the files. It does not spend SOL.")) return null;
+      if (!await x.confirmTx("Publish project details", show, "Sign a wallet message to publish these files on IPFS through Pinata. This costs no SOL. They may remain public even if you cancel the transaction.")) return null;
       if (!unchanged()) return null;
       const el = $("prPending") || $("wProblems");
-      if (el) el.textContent = "Publishing and checking the image and project links…";
-      const result = await publishProject(p, name, symbol);
+      if (el) el.textContent = "Approve the upload message, then wait while we check the files…";
+      const result = await publishProject(p, name, symbol, x.signProject, unchanged);
       if (!unchanged()) return null;
       if (el?.isConnected) el.textContent = "Project files checked. Review the transaction in your wallet.";
       return result;
@@ -1144,7 +1144,7 @@ export function launchPage(x) {
           ${W.handover ? `<div class="frow"><div class="field"><label for="wProto">Protocol, % of supply</label><input id="wProto" inputmode="decimal" value="${esc(W.protoPct)}"></div><div class="field"><label for="wBps">Pool's share of the raise, % (at most 95)</label><input id="wBps" inputmode="decimal" value="${esc(W.bps)}"></div></div><p class="note">Of what is used: 5% fee, ${esc(W.bps)}% to the pool, the rest (${(95 - Number(W.bps || 0)).toFixed(2)}%) to the protocol.</p>${protoHtml(pl)}` : ""}</details>`,
       () => `<h3>Review your launch</h3>${plainHtml(pl)}
         <section id="prReview" class="project-details" hidden></section>
-        ${customSale() ? '<small class="hint">You will review and publish these details before signing. The presale stores a reference to the project file. The original mint stays unchanged.</small>' : ""}
+        ${customSale() ? '<small class="hint">You will review and publish these details before signing the presale transaction. The presale stores a reference to the project file. The original mint stays unchanged.</small>' : ""}
         ${economics?.body||""}
         ${dx("Everything that goes on chain", "Read the final terms and destinations", reviewHtml(pl), false)}
         <label class="check"><input type="checkbox" id="wAck"${W.ack ? " checked" : ""}> <span>I understand that Announce moves the whole supply into the launch's vault and that none of these terms can be changed afterwards. I can take the supply back only before the presale opens, or once refunds open.${isTest(c) ? "" : " This is mainnet."}</span></label>`,
@@ -1206,7 +1206,7 @@ export function launchPage(x) {
       <details class="wadv" id="prLink"${W.linkOpen || tm.uri ? " open" : ""}>
         <summary>Use an existing metadata file</summary>
         <div class="field"><label for="tUri">Metadata JSON link</label><input id="tUri" spellcheck="false" value="${esc(tm.uri)}" placeholder="https://… or ipfs://…">
-        <small class="hint">Use this instead of uploading your own details. Include an image URL in the JSON. ${tm.lock ? "The link locks when you create the token." : "The link can be updated later."}</small></div>
+        <small class="hint">You can use a public JSON file with an image URL if your wallet cannot sign upload messages. ${tm.lock ? "The link locks when you create the token." : "The link can be updated later."}</small></div>
         <button type="button" class="linkbtn" id="prTest"${!tm.uri.trim() ? " disabled" : ""}>Check metadata &amp; image</button>
         <div id="prTestResult" role="status" class="hint"></div>
       </details>

@@ -1,11 +1,13 @@
-// A single same-origin upload endpoint. The only outbound request is a JSON
-// POST to the fixed metadata service. User links are never followed here.
+// One upload service for the AMM and Launch origins. Never follow user URLs.
+import { createHash } from "node:crypto";
+import { ed25519 } from "@noble/curves/ed25519";
+import { canonical, approval, pinned } from "../src/projectUpload.js";
 import { isIP } from "node:net";
 import { crc32 } from "node:zlib";
 
 const HOST = "launch.leanclient.app";
-const AMM = "https://lean-amm-api-production.up.railway.app";
-const UPLOAD = AMM + "/metadata";
+const ORIGINS = new Set(["https://" + HOST, "https://amm.leanclient.app", "https://leanclient.app", "https://www.leanclient.app"]);
+const UPLOAD = "https://api.pinata.cloud/pinning/pinFileToIPFS";
 const IPFS = "https://gateway.pinata.cloud/ipfs/";
 const MAX_BODY = 1_500_000, MAX_FILE = 1_000_000, MAX_SIDE = 4096;
 const TYPES = { png: "png", jpeg: "jpg", webp: "webp", gif: "gif" };
@@ -13,8 +15,8 @@ const FIELDS = new Set(["name", "symbol", "description", "website", "twitter", "
 const SOCIAL = { twitter: ["x.com", "twitter.com"], telegram: ["t.me"] };
 const JSON_TYPE = /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i;
 
-// Per warm instance. The edge supplies the client address. Do not forward it
-// to the AMM service. Group temporary IPv6 addresses on the same /64.
+// Per warm instance. The edge supplies the client address. Group temporary
+// IPv6 addresses on the same /64. Never forward client identifiers to Pinata.
 const clients = new Map();
 const WINDOW = 600_000;
 let active = 0;
@@ -29,7 +31,7 @@ function client(req) {
   return [...a, ...Array(8 - a.length - b.length).fill("0"), ...b].slice(0, 4).join(":") + "::/64";
 }
 
-function admit(ip) {
+function admit(ip, countActive = true) {
   const now = Date.now();
   if (!clients.has(ip) && clients.size >= 4096) {
     for (const [id, state] of clients) {
@@ -43,10 +45,10 @@ function admit(ip) {
   state.times.push(now);
   clients.set(ip, state);
   if (state.active >= 2) return 429;
-  if (active >= 16) return 503;
+  if (countActive && active >= 16) return 503;
   state.active++;
-  active++;
-  return () => { state.active--; active--; };
+  if (countActive) active++;
+  return () => { state.active--; if (countActive) active--; };
 }
 
 // Check file framing and dimensions without inflating untrusted pixels.
@@ -173,7 +175,7 @@ function imageType(value) {
   const bytes = Buffer.from(match[2], "base64");
   if (bytes.length > MAX_FILE) throw tooLarge;
   if (bytes.toString("base64") !== match[2] || !FORMATS[match[1]](bytes)) return null;
-  return TYPES[match[1]];
+  return { bytes, ext: TYPES[match[1]], mime: "image/" + match[1] };
 }
 
 function publicLink(value, field) {
@@ -213,51 +215,99 @@ function parse(body) {
     clean[key] = text;
   }
   if (Buffer.byteLength(JSON.stringify(body)) > MAX_BODY) throw tooLarge;
-  const ext = imageType(clean.image);
-  return ext ? { clean, ext } : null;
+  const file = imageType(clean.image);
+  return file ? { clean, file } : null;
 }
 
-function resultUrls(value, ext) {
-  const { uri, image } = value ?? {};
-  if (typeof uri !== "string" || typeof image !== "string" || uri.length > 200 || image.length > 200) return null;
-  const cid = url => url.startsWith(IPFS) && /^(Qm[1-9A-HJ-NP-Za-km-z]{44}|baf[a-z2-7]{56})$/.test(url.slice(IPFS.length));
-  if (cid(uri) && cid(image)) return { uri, image };
-  const root = AMM + "/m/";
-  const id = uri.startsWith(root) && /^([0-9a-f]{16})\.json$/.exec(uri.slice(root.length))?.[1];
-  return id && image === root + id + "." + ext ? { uri, image } : null;
+// Verify a short-lived approval bound to the origin and the entire normalized
+// project. The wallet never signs a transaction to publish an image.
+function authenticate(headers, body) {
+  const time = headers["x-project-time"], signer = headers["x-project-signer"];
+  const signature = headers["x-project-signature"];
+  if (![time, signer, signature].every(v => typeof v === "string")) return null;
+  if (!/^\d{10}$/.test(time) || !/^[0-9a-f]{64}$/.test(signer) || !/^[0-9a-f]{128}$/.test(signature)) return null;
+  const age = Math.floor(Date.now() / 1000) - Number(time);
+  if (age < -30 || age > 300) return null;
+  const digest = createHash("sha256").update(canonical(body)).digest("hex");
+  // Use strict Ed25519 for this off-chain proof, rejecting small-order keys.
+  const valid = ed25519.verify(Buffer.from(signature, "hex"), approval(headers.origin, time, digest),
+    Buffer.from(signer, "hex"), { zip215: false });
+  if (!valid) return null;
+  return { signer, digest };
 }
 
-async function upload({ clean, ext }) {
+async function pin(bytes, filename, type, jwt, signal) {
+  const form = new FormData();
+  form.append("file", new Blob([bytes], { type }), filename);
+  form.append("pinataOptions", JSON.stringify({ cidVersion: 1 }));
   const response = await fetch(UPLOAD, {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(25_000),
-    headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify(clean),
+    method: "POST", redirect: "error", signal,
+    headers: { authorization: "Bearer " + jwt, accept: "application/json" }, body: form,
   });
   if (response.status !== 200 || response.redirected || (response.url && response.url !== UPLOAD) ||
       !JSON_TYPE.test(response.headers.get("content-type") || "")) {
     await response.body?.cancel();
-    return null;
+    throw Error();
   }
   const parts = [];
   let size = 0;
   for await (const chunk of response.body) {
-    if ((size += chunk.byteLength) > 2048) return null;
+    if ((size += chunk.byteLength) > 2048) throw Error();
     parts.push(chunk);
   }
-  return resultUrls(JSON.parse(Buffer.concat(parts).toString("utf8")), ext);
+  const { IpfsHash: cid } = JSON.parse(Buffer.concat(parts).toString("utf8"));
+  if (typeof cid !== "string" || !pinned(IPFS + cid)) throw Error();
+  return IPFS + cid;
+}
+
+async function upload({ clean, file }, jwt) {
+  const signal = AbortSignal.timeout(25000);
+  const image = await pin(file.bytes, "image." + file.ext, file.mime, jwt, signal);
+  const { name, symbol, description, website, twitter, telegram } = clean;
+  const links = Object.fromEntries(Object.entries({ website, twitter, telegram }).filter(([, link]) => link));
+  const metadata = { name, symbol, description, image, showName: true, ...links,
+    ...(website && { external_url: website }),
+    extensions: links, properties: { category: "image", files: [{ uri: image, type: file.mime }] } };
+  const uri = await pin(JSON.stringify(metadata), "metadata.json", "application/json", jwt, signal);
+  if (uri === image) throw Error();
+  return { uri, image };
+}
+
+// Retries or replayed approvals for a project share a single pair of pins.
+// Retain only the digest and public result, never the uploaded file or JWT.
+const recent = new Map();
+function publish(data, jwt, digest) {
+  const now = Date.now();
+  for (const [hash, entry] of recent) if (entry.until <= now) recent.delete(hash);
+  if (recent.has(digest)) return recent.get(digest).result;
+  if (recent.size >= 256) throw Error();
+  const result = upload(data, jwt).catch(() => { recent.delete(digest); return null; });
+  recent.set(digest, { result, until: now + WINDOW });
+  return result;
 }
 
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
   const fail = (status, error) => res.status(status).json({ error });
+  const h = req.headers;
+  res.setHeader("Vary", "Origin");
+  if (h.host !== HOST || !ORIGINS.has(h.origin) ||
+      (h["sec-fetch-site"] && !["same-origin", "same-site"].includes(h["sec-fetch-site"]))) {
+    return fail(403, "Origin refused.");
+  }
+  if (h.origin !== "https://" + HOST) {
+    res.setHeader("Access-Control-Allow-Origin", h.origin);
+    if (req.method === "OPTIONS" && h["access-control-request-method"] === "POST") {
+      res.setHeader("Access-Control-Allow-Methods", "POST");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Project-Time, X-Project-Signer, X-Project-Signature");
+      res.setHeader("Access-Control-Max-Age", "600");
+      return res.status(204).end();
+    }
+  }
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
     return fail(405, "Use POST.");
-  }
-  const h = req.headers;
-  if (h.host !== HOST || h.origin !== "https://" + HOST || (h["sec-fetch-site"] && h["sec-fetch-site"] !== "same-origin")) {
-    return fail(403, "Origin refused.");
   }
   if (!JSON_TYPE.test(h["content-type"] || "") || (h["content-encoding"] && h["content-encoding"] !== "identity")) {
     return fail(415, "Expected JSON.");
@@ -278,8 +328,19 @@ export default async function handler(req, res) {
       if (e === tooLarge) return fail(413, "Upload too large.");
     }
     if (!data) return fail(400, "Invalid project details or image.");
+    let auth;
+    try { auth = authenticate(h, data.clean); } catch {}
+    if (!auth) return fail(401, "A current project approval is required.");
+    const jwt = process.env.PINATA_JWT?.trim();
+    if (!jwt) return fail(503, "Project storage is unavailable.");
+    const free = admit("account:" + auth.signer, false);
+    if (typeof free !== "function") {
+      res.setHeader("Retry-After", free === 429 ? "600" : "5");
+      return fail(free, "Upload limit reached. Try again later.");
+    }
     let value;
-    try { value = await upload(data); } catch {}
+    try { value = await publish(data, jwt, auth.digest); } catch {}
+    finally { free(); }
     if (!value) return fail(502, "Could not store the project.");
     return res.status(200).json(value);
   } finally {
