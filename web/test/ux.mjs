@@ -122,6 +122,8 @@ try {
     await p.click("#dReset");
     assert(await focused("dq"));
     assert.equal(await p.inputValue("#dq"), "");
+    assert.equal(await p.locator('.tabs [href="https://amm.leanclient.app/"]').isVisible(), true);
+    assert.equal(await p.locator('#view-farm, a[href^="/farms"]').count(), 0);
     await p.fill("#dq", addr("farm-program"));
     assert.equal(await p.locator(".drow[href]:visible").count(), 1);
     await p.click("#dlist a.drow");
@@ -137,6 +139,9 @@ try {
     console.log(`ok    ${width}: directory, theme, filters, addresses, menu and direct links`);
 
     await p.goto(launch);
+    assert.equal(await p.locator('.tabs [href="/new"]').innerText(), "Launch");
+    assert.equal(await p.locator('.tabs [href="https://amm.leanclient.app/"]').isVisible(), true);
+    assert.equal(await p.locator('#cluster').count(), 0);
     await visible(".lcard");
     assert.equal(await p.locator(".lcard").count(), 1);
     assert.equal(await p.locator("[data-net=devnet]").count(), 0);

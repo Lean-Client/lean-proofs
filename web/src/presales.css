@@ -10,7 +10,7 @@
 #lGuide .note { padding-top: 14px; border-top: 1px solid var(--paper-3); }
 #lGuide .note a { margin-right: 8px; }
 .chip.mainnet, .chip.testnet { text-transform: capitalize; background: var(--paper); border: 1px solid var(--paper-3); padding: 6px 10px; gap: 7px; }
-.chip.mainnet::before, .chip.testnet::before, .lphase::before { content: ""; width: 6px; height: 6px; background: var(--ok); border-radius: 50%; flex: none; }
+.chip.testnet::before, .lphase::before { content: ""; width: 6px; height: 6px; background: var(--ok); border-radius: 50%; flex: none; }
 .chip.testnet::before { background: var(--warn); }
 .lphase { gap: 6px; border-radius: 20px; padding: 5px 11px; }
 .lphase::before { background: currentColor; }
@@ -335,6 +335,8 @@ ol.wsteps2 { scroll-margin-top: 92px; list-style: none; margin: 0 0 20px; paddin
 .agent-page .nav .wrap { height: 68px; flex-wrap: nowrap; }
 .agent-page .brand img { border-radius: 9px; width: 32px; height: 32px; }
 .agent-back { font-size: 14px; margin-left: auto; color: var(--accent); }
+.agent-back + .agent-back { margin-left: 12px; }
+@media (max-width: 380px) { .agent-page .agent-back + .agent-back { margin-left: 0; } }
 .agent-page main { max-width: 890px; }
 .agent-page h2 { font: 650 22px/1.2 var(--display); margin: 0; letter-spacing: -.03em; }
 .agent-page p, .agent-page blockquote { margin: 0; color: var(--ink-2); }

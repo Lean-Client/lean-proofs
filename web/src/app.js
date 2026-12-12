@@ -10,7 +10,7 @@ import { getWallets } from "@wallet-standard/app";
 import * as M from "./market.js";
 import * as V from "./verify.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "./pkg.js";
-import { farmPage } from "./farmpage.js";
+import { positionPanel } from "./positions.js";
 import * as FV from "./farmverify.js";
 import { launchPage } from "./launchpage.js";
 import * as LV from "./launchverify.js";
@@ -41,7 +41,7 @@ async function getJson(path) {
 /** A JSON-RPC call through the relay, its result as the node sent it (no client-side schema). */
 const rpcPath = (cluster) => `/api/rpc${cluster && cluster !== C.cluster ? `?cluster=${cluster}` : ""}`;
 const connections = new Map();
-/** The relay as a web3.js connection, for the market's cluster or the other one (the farm page's). */
+/** The relay for the bounty market or an existing position on another network. */
 const connectionOn = (cluster) => { if (!cluster || cluster === C.cluster) return connection; if (!connections.has(cluster)) connections.set(cluster, new Connection(API + rpcPath(cluster), "confirmed")); return connections.get(cluster); };
 async function rawRpc(method, params, cluster = null) {
   const r = await fetch(API + rpcPath(cluster), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(20000) });
@@ -186,14 +186,11 @@ async function uploadSignature(statementHash) {
 }
 
 const toIx = (m) => new TransactionInstruction({ programId: new PublicKey(m.programId), keys: m.keys.map((k) => ({ pubkey: new PublicKey(k.pubkey), isSigner: k.isSigner, isWritable: k.isWritable })), data: Buffer.from(m.data) });
-function explain(e) {
+function explain(e, position = false) {
   const m = String(e?.message || e);
   if (/reject|denied|cancel/i.test(m)) return "You cancelled it in your wallet.";
   const c = /custom program error: 0x([0-9a-f]+)/i.exec(m);
-  if (c && viewOf()[0] === "farm") {
-    const n = parseInt(c[1], 16), why = FARM.explainError(n);
-    return n === 1 ? "Refused with code 1: the token program found too few tokens in the account, or (the farm program's code 1) that vault is not this farm's." : why ? `The farm program refused it: ${why}.` : `Refused with code ${n} (the token program's, or a runtime check of the farm program).`;
-  }
+  if (position && c) return "Position request declined on-chain. Refresh the balance and check the network before retrying.";
   if (c && viewOf()[0] === "launch") { const n = parseInt(c[1], 16), why = LAUNCH.explainError(n); return why ? `The launch program refused it: ${why}.` : `Refused with code ${n} (a token program's, or the launch program's runtime check).`; }
   if (c && M.MARKET_ERRORS[parseInt(c[1], 16)]) return `The market refused it: ${M.MARKET_ERRORS[parseInt(c[1], 16)]}.`;
   if (/insufficient (funds|lamports)/i.test(m)) return "Not enough SOL in the wallet.";
@@ -224,7 +221,7 @@ async function send(label, ixs, extra = [], cluster = null, direct = false, alt 
       await sleep(1500);
     }
     throw new Error("not confirmed within 90 s: check the explorer before trying again");
-  } catch (e) { busy.remove(); toast(`${label} didn't go through`, explain(e), "bad"); throw e; }
+  } catch (e) { busy.remove(); toast(`${label} didn't go through`, explain(e, !!cluster && !direct), "bad"); throw e; }
 }
 async function runButton(btn, f) {
   const was = btn.textContent; btn.disabled = true;
@@ -868,7 +865,7 @@ function programMark(address) {
   });
   return `<svg class="identicon" style="--h:${190 + bits % 99}" viewBox="0 0 5 5" aria-hidden="true"><path d="${pixels.join("")}" fill="currentColor"/></svg>`;
 }
-/** Is this row the reference farm's program (the one whose app is a page of this site)? A label, not evidence. */
+/** Is this row the reference farm's program? A label, not evidence. */
 const isRefFarm = (p) => !!p.address && cfg.farms?.[p.cluster]?.program === p.address; // (config.js's pin, not the backend's word)
 /** …or an earlier program of the reference farm, which the one in force superseded? */
 const isOldFarm = (p) => !!p.address && (cfg.farms?.[p.cluster]?.superseded || []).includes(p.address);
@@ -1118,11 +1115,11 @@ function renderProgram() {
         <div class="readat">From the checker's signed record log${p.counts.stale ? ` · ${p.counts.stale} stale` : ""}</div></div>
     </div>
     <div class="program-context">
-      ${isOldFarm(p) ? `<div class="msg warn"><b>Superseded reference farm.</b> This frozen program still handles claims and exits for existing positions. <a href="/farms">View farms →</a></div>` : ""}
+      ${isOldFarm(p) ? `<div class="msg warn"><b>Superseded reference farm.</b> This frozen program still handles claims and exits for existing positions.</div>` : ""}
       ${launchVenue(p) ? `<div class="msg warn"><b>The Lean Proofs launch program · ${esc(launchVenue(p))} · under review</b>
         <p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} Individual Lean source proofs cover some launch rules. Full Finalize and LockLp coverage is pending. There is no proof here for the deployed launch bytecode. <a href="/launch">Browse presales →</a></p></div>` : ""}
       ${isRefFarm(p) ? `<div class="msg warn"><b>Reference farm · under review</b>
-        <p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} The farm's Lean source and its deployed bytecode are distinct proof targets. Check the level on each property below. <a href="/farms">View farms →</a></p></div>` : ""}
+        <p>${c === "devnet" ? "Devnet beta, test tokens only." : "On mainnet: real funds."} The farm's Lean source and its deployed bytecode are distinct proof targets. Check the level on each property below.</p></div>` : ""}
       ${p.description || p.url ? `<details class="listing-info"><summary>Details from the lister · self-described</summary><p>${esc(p.description || "")} ${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener nofollow ugc">${esc(p.url)} ↗</a>` : ""}</p></details>` : ""}
     </div>
     <div class="sec"><h2>Proofs and open questions</h2><div class="card panel">
@@ -1154,14 +1151,13 @@ async function nameMint(p) {
   curProg = { key: curProg.key, data: j }; renderProgram();
 }
 
-/** The reference farm's own app (farmpage.js): the farms on the reference program, one farm, opening a farm. */
-// the farm page's anchors are config.js's too: the farm programs (`farms`) and, per cluster, the nodes it asks directly
+// Account reads for presales and existing positions use the independent nodes pinned by the site.
 const readers = new Map(), clocks = new Map();
 const minOn = (c) => (c === "mainnet-beta" ? 2 : Math.max(1, Number(cfg.verifyMin?.[c] ?? 2) || 2));
 const readerOn = (c) => { if (!readers.has(c)) readers.set(c, V.rpcReader(cfg.verify?.[c] || [], fetch, { min: minOn(c) })); return readers.get(c); };
 const clockOn = (c) => { if (!clocks.has(c)) clocks.set(c, FV.rpcClock(cfg.verify?.[c] || [], fetch, { min: minOn(c) })); return clocks.get(c); };
-const FARM = farmPage({ $, esc, getJson, rawRpc, send, toast, askWallet, runButton, short, date, span, sleep, api: API, config: () => C, user: () => user, route: () => viewOf(), go: (href) => go(href),
-  farmPins: cfg.farms || {}, readerOn, clockOn });
+const positions = positionPanel({ $, esc, getJson, send, runButton, short, readerOn, clockOn, confirmTx,
+  pins: cfg.farms, user: () => user?.toBase58(), config: () => C, active: () => !LAUNCH_HOST && viewOf()[0] === "mine" });
 
 /** The fair-presale launches (launchpage.js): pinned programs (config.js `launches`), the same direct nodes. */
 const readNoteOn = (c) => { const l = readers.get(c)?.last; return l ? `${l.answered.map((u) => new URL(u).host).join(" and ")}${l.answered.length < 2 ? " (one node only: this devnet page allows that; on mainnet two must agree)" : ", which agree"}` : "a node"; };
@@ -1245,11 +1241,10 @@ async function refreshView(force = false) {
       if ((!curProg || curProg.key !== arg || force) && !await loadProgram(arg)) return;
       renderProgram();
     }
-    if (v === "farm") await FARM.show(arg, force);
     if (v === "launch") await LAUNCH.show(arg, force);
     if (v === "browse") { await loadBounties(force); renderBrowse(); }
     if (v === "bounty") { if (!cur || cur.b.address !== arg || force) await loadBounty(arg); renderBounty(); }
-    if (v === "mine") await renderMine();
+    if (v === "mine") { positions.sync(); await renderMine(); }
     if (v === "checker") await renderChecker();
     if (v === "treasury") await renderTreasury();
     if (v === "post") renderPost();
@@ -1257,7 +1252,6 @@ async function refreshView(force = false) {
     if (v === "bounty") $("bounty").innerHTML = `<a class="back" href="/bounties">← All bounties</a><div class="empty-state">${esc(e.message)}</div>`;
     else if (v === "program") $("program").innerHTML = `<a class="back" href="/">← The directory</a><div class="empty-state">${esc(e.message)}</div>`;
     else if (v === "launch") { if (!force) $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a><div class="empty-state">${esc(e.message)}</div>`; }
-    else if (v === "farm") { if (!force) $("farm").innerHTML = `<a class="back" href="/">← The directory</a><div class="empty-state">${esc(e.message)}</div>`; }
     else if (v === "dir" && viewOf()[0] === "dir") {
       if (!$("dStatus")) $("dlist").insertAdjacentHTML("beforebegin", `<div id="dStatus" class="msg warn" role="alert">
         ${dir.loaded ? "Couldn’t refresh. Showing the last directory read." : "Couldn’t load the directory."}
@@ -1271,10 +1265,11 @@ async function refreshView(force = false) {
 function updateNetwork() {
   const [view, arg] = viewOf();
   const isMarket = ["browse", "bounty", "post", "mine", "checker", "treasury"].includes(view);
-  const c = LAUNCH_HOST ? "mainnet-beta" : view === "farm" ? FARM.shown(arg) : view === "launch" ? LAUNCH.shown(arg)
+  if (LAUNCH_HOST) return;
+  const c = view === "launch" ? LAUNCH.shown(arg)
     : view === "program" ? (curProg?.key === arg && curProg?.data?.program?.cluster) || arg.split("/")[1] : isMarket ? C.cluster : null;
   const mainnet = c === "mainnet-beta", test = c === "devnet";
-  $("cluster").hidden = !mainnet && !test;
+  $("cluster").hidden = view === "mine" || (!mainnet && !test);
   $("cluster").classList.toggle("test", test);
   $("cluster").textContent = mainnet ? "Mainnet" : "Devnet";
   $("cluster").title = mainnet ? "Mainnet · real funds" : "Devnet · test tokens";
@@ -1292,10 +1287,10 @@ function route() {
   if (v === "bounty" && cur?.b.address !== arg) { cur = null; renderBounty(); }
   if (v === "program" && curProg?.key !== arg) { curProg = null; renderProgram(); }
   if (v === "dir") renderDir();
+  if (v !== "mine" && $("positions")) $("positions").open = false;
   updateNetwork();
   const chip = () => { if (viewOf()[0] === v) updateNetwork(); };
-  const done = v === "farm" ? FARM.show(arg, "nav").then(chip).catch((e) => { $("farm").innerHTML = `<a class="back" href="/">← The directory</a><div class="empty-state">${esc(e.message)}</div>`; })
-    : v === "launch" ? LAUNCH.show(arg, "nav").then(chip).catch((e) => { $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a><div class="empty-state">${esc(e.message)}</div>`; }) : refreshView().then(chip);
+  const done = v === "launch" ? LAUNCH.show(arg, "nav").then(chip).catch((e) => { $("launch").innerHTML = `<a class="back" href="/launch">← Launches</a><div class="empty-state">${esc(e.message)}</div>`; }) : refreshView().then(chip);
   if (v === "dir" && arg) {
     const target = $(arg);
     if (target instanceof HTMLDetailsElement) target.open = true;
@@ -1342,7 +1337,7 @@ $("tExpiry").value = new Date(Date.now() + 30 * 86400000 - new Date().getTimezon
 function launchChrome() {
   document.documentElement.classList.add("launchapp");
   const brand = $("nav").querySelector(".brand"); brand.setAttribute("aria-label", "Lean Launch"); brand.querySelector("span").textContent = "Lean Launch";
-  $("nav").querySelector(".tabs").innerHTML = `<a href="/" data-view="llist">Presales</a><a href="/new" data-view="lnew">Launch<span class="long-label"> a token</span></a><a href="/mine" data-view="lmine">My presales</a><a href="/check" data-view="lcheck">Check</a><a href="${esc(PROOFS_SITE)}/" class="cross-site">Proofs ↗</a>`;
+  $("nav").querySelector(".tabs").innerHTML = `<a href="/" data-view="llist">Presales</a><a href="/new" data-view="lnew">Launch</a><a href="/mine" data-view="lmine">My presales</a><a href="/check" data-view="lcheck">Check</a><a class="amm-link" href="https://amm.leanclient.app/">AMM</a><a href="${esc(PROOFS_SITE)}/" class="cross-site">Proofs ↗</a>`;
   document.querySelector("footer .wrap > span").textContent = "Lean Launch · fair presales on Solana · open source";
   document.querySelector("footer nav").innerHTML = `<a href="/agents">For agents</a><a href="/check">What is checked</a><a href="${esc(PROOFS_SITE)}/">Lean Proofs</a><a href="${esc(PROOFS_SITE)}/#assumptions">Assumptions</a><a href="https://github.com/MidTermDev/lean-launch" target="_blank" rel="noopener">GitHub</a><a href="https://amm.leanclient.app" target="_blank" rel="noopener">Lean AMM</a>`;
   for (const v of document.querySelectorAll(".view")) if (v.id !== "view-launch") v.remove();
@@ -1350,7 +1345,7 @@ function launchChrome() {
 }
 
 (async () => {
-  if (LAUNCH_HOST) { launchChrome(); $("cluster").textContent = "mainnet"; route(); setTimeout(reconnect, 400); return; }
+  if (LAUNCH_HOST) { launchChrome(); $("cluster").remove(); route(); setTimeout(reconnect, 400); return; }
   oldLink(); // before anything is asked of the backend: the address bar shows the path at once
   try { C = { ...C, ...(await getJson("/api/config")) }; } catch (e) { toast("The backend did not answer", e.message, "bad"); }
   // the cluster is this site's (config.js), not the backend's: a backend of another cluster is said, and not believed

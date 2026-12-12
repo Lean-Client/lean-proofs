@@ -2,6 +2,7 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "redirects": [
+    { "source": "/amm", "destination": "https://amm.leanclient.app/", "permanent": false },
     {
       "source": "/((?!(?:theme|config|app)\\.js$|ui\\.css$|(?:sky|rocket|layers|logo)\\.svg$).+)",
       "has": [
@@ -12,7 +13,11 @@
       ],
       "destination": "https://proofs.leanclient.app/$1",
       "permanent": false
-    }
+    },
+    { "source": "/farms", "destination": "/", "permanent": false },
+    { "source": "/farms/open", "destination": "/", "permanent": false },
+    { "source": "/farms/open/(.*)", "destination": "/", "permanent": false },
+    { "source": "/farms/(.*)", "destination": "/bounties/mine", "permanent": false }
   ],
   "rewrites": [
     { "source": "/mcp", "destination": "/api/mcp" },
@@ -29,14 +34,6 @@
     },
     {
       "source": "/p/(.*)",
-      "destination": "/index.html"
-    },
-    {
-      "source": "/farms",
-      "destination": "/index.html"
-    },
-    {
-      "source": "/farms/(.*)",
       "destination": "/index.html"
     },
     {

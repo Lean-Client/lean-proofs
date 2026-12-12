@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Lean Proofs · a directory of Solana programs ranked by what is machine-checked about them</title>
-<meta name="description" content="A directory of Solana programs ranked by what is machine-checked about them: whether the code can still be changed, whether the code on chain is the build its proofs were checked against, and which properties a Lean proof establishes. With farms on a reference program that has no owner, and bounties for the proofs that are missing.">
+<meta name="description" content="A directory of Solana programs ranked by what is machine-checked about them: whether the code can still be changed, whether the code on chain is the build its proofs were checked against, and which properties a Lean proof establishes. Explore bounties for properties that still need proofs.">
 <meta property="og:title" content="Lean Proofs">
 <meta property="og:site_name" content="Lean Proofs">
 <meta property="og:url" content="https://proofs.leanclient.app/">
-<meta property="og:description" content="A directory of Solana programs ranked by what is machine-checked about them. Frozen or not, build match, properties proven in Lean; with farms and bounties.">
+<meta property="og:description" content="A directory of Solana programs ranked by what is machine-checked about them. Check upgrade authority, verified builds, proof coverage and open bounties.">
 <meta name="theme-color" content="#244aff">
 <link rel="icon" href="/logo.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -25,8 +25,8 @@
     <a class="brand" href="/" aria-label="Lean Proofs"><svg viewBox="0 0 643 602" aria-hidden="true"><use href="#lc"/></svg><span>Lean Proofs</span></a>
     <nav class="tabs" aria-label="Pages">
       <a href="/" data-view="dir">Directory</a>
-      <a href="/farms" data-view="farm">Farms</a>
       <a href="/launch" data-view="launch">Launch</a>
+      <a class="amm-link" href="https://amm.leanclient.app/">AMM</a>
       <a href="/bounties" data-view="browse">Bounties</a>
       <details class="more-nav"><summary>More</summary>
         <div>
@@ -155,9 +155,6 @@
   <!-- ======================= one program ======================= -->
   <section hidden class="view" id="view-program"><div id="program"></div></section>
 
-  <!-- ======================= the reference farm's app (web/src/farmpage.js) ======================= -->
-  <section hidden class="view" id="view-farm"><div id="farm"></div></section>
-
   <!-- ======================= the fair-presale launches (web/src/launchpage.js) ======================= -->
   <section hidden class="view" id="view-launch"><div id="launch"></div></section>
 
@@ -223,7 +220,13 @@
 
   <!-- ======================= mine ======================= -->
   <section hidden class="view" id="view-mine">
-    <div class="vhead"><div><h1>Mine</h1><p>The vaults you funded, the bounties you posted and the proofs you committed, by the connected wallet.</p></div></div>
+    <div class="vhead"><div><h1>My activity</h1><p>Positions, funding and proof submissions for the connected wallet.</p></div></div>
+    <details class="card panel legacy" id="positions" hidden>
+      <summary>Existing positions</summary>
+      <p class="note">Claim rewards or withdraw an existing stake. Choose the network where you opened the position.</p>
+      <div class="seg" role="group" aria-label="Position network" id="posNet"></div>
+      <div id="posResults" aria-live="polite"></div>
+    </details>
     <div id="mine"></div>
   </section>
 

@@ -180,7 +180,25 @@ body:has(dialog[open]) { overflow: hidden; }
   .hero-links .primary { padding-inline: 10px; }
   .hero-links a, .hero-links button { font-size: 13px; }
 }
-#farm .chip { text-transform: uppercase; letter-spacing: .025em; }
+.legacy { margin-bottom: 24px; }
+.legacy summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.legacy[open] summary { margin-bottom: 12px; }
+.legacy .seg { margin: 14px 0; width: fit-content; max-width: 100%; }
+.legacy .seg button { white-space: normal; min-height: 40px; padding: 5px 10px; line-height: 1.3; }
+.legacy article p { margin: 6px 0 0; }
+.legacy article .actions { margin-top: 16px; }
+.legacy article .smallbtn { font-size: 14px; padding-inline: 14px; }
+.legacy article .smallbtn:first-child { color: var(--accent); background: var(--paper-2); }
+.legacy .legacy-accounts { margin-top: 12px; }
+.legacy .legacy-accounts summary { font-size: 14px; font-weight: 500; }
+.legacy .legacy-accounts[open] summary { margin-bottom: 6px; }
+.legacy .legacy-accounts code { user-select: all; }
+@media (max-width: 420px) { .legacy .seg button { font-size: 13px; padding-inline: 8px; } }
+.legacy article { padding-block: 16px; border-top: 1px solid var(--paper-3); }
+.legacy .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.legacy .actions button { min-height: 42px; }
+.legacy .note, .legacy code { overflow-wrap: anywhere; }
+.legacy .topup { max-width: 580px; }
 @media (max-width: 370px) {
   .hero h1 { font-size: 26px; max-width: calc(100% - 76px); }
 }

@@ -156,6 +156,7 @@ http.createServer((req, res) => {
   // config and mint and the farm programs are pinned as on the site)
   if (u.pathname === "/config.js") return res.writeHead(200, { "Content-Type": "text/javascript" }).end(`window.LPM = { api: "${h.base}", cluster: "devnet", markets: { devnet: { program: "${h.market}", config: "${h.config}", mint: "${h.leanMint}" } }, farms: { devnet: { program: "${h.farmProgram}", superseded: ["${addr("old-farm-program")}"], token2022: true }, "mainnet-beta": { program: "${FARMS.main}", superseded: [], token2022: true } }, launches: { devnet: { amm: ${pinOf("amm")}, cpmm: ${pinOf("cpmm")}, damm: ${pinOf("damm")}, alt: "${LAUNCH.alt}" }, "mainnet-beta": { cpmm: ${pinOf("main")} } }, verify: { devnet: ["${h.rpc.url}"], "mainnet-beta": ["${mainRpc.url}/a", "${mainRpc.url}/b"] }, verifyMin: { devnet: 1 } };`);
   const r = site.resolve("localhost", u.pathname); // the build's files, and vercel.json's rewrites of the pages' paths
+  if (r?.redirect) return res.writeHead(r.status, { Location: r.redirect }).end();
   if (!r?.file) return res.writeHead(404).end("not found");
   res.writeHead(200, { "Content-Type": r.type }).end(readFileSync(r.file));
 }).listen(PORT + 1, "127.0.0.1", () => console.log(`demo: backend ${h.base}, page http://127.0.0.1:${PORT + 1} farms ${JSON.stringify(FARMS)} launches ${JSON.stringify(LAUNCH)}`));
