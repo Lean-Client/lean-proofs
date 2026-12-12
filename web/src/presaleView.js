@@ -124,11 +124,11 @@ export function presaleView(input,{key="draft",example=false,prospective=false,n
       if (p.used && !p.poolFunded) el("ecPoolOpen").textContent="This raise rounds the pool’s quote allocation down to zero.";
       else if (p.used && !curve.supported) el("ecPoolOpen").innerHTML+="<p>"+curve.reason+"</p>";
       el("ecPoolSimulator").hidden=!curve.supported;
-      if(after.open)paintPool();
+      paintPool();
     }
     for(const btn of root.querySelectorAll("[data-ec-choose]")) btn.onclick=()=>{s.choice=btn.dataset.ecChoose;paint();};
     range.oninput=()=>{s.choice=null;s.value=Number(range.value);paint();};
-    after.ontoggle=()=>{s.open=after.open;if(s.open)paintPool();};
+    after.ontoggle=()=>{s.open=after.open;};
     buy.oninput=()=>{s.pool=Number(buy.value);paintPool();};
     paint();
   }

@@ -44,7 +44,9 @@ check("The old farm browser and creation pages are gone. Old position links land
   ["/farms", "/farms/open", "/farms/open/devnet"].every(p => resolve("proofs.leanclient.app", p)?.redirect === "/")
   && resolve("proofs.leanclient.app", `/farms/${B}/devnet`)?.redirect === "/bounties/mine");
 check("The AMM shortcut is available from both products", ["launch", "proofs"].every(host =>
-  resolve(host + ".leanclient.app", "/amm")?.redirect === "https://amm.leanclient.app/"));
+  ["/amm", "/amm/"].every(route => resolve(host + ".leanclient.app", route)?.redirect === "https://amm.leanclient.app/")));
+check("The AMM proofs page accepts both URL forms", ["/amm-v2", "/amm-v2/"].every(route =>
+  resolve("proofs.leanclient.app", route)?.file === index && viewOfPath(route)[0] === "amm"));
 check("launch agent guide and assets", resolve("launch.leanclient.app", "/agents")?.file === path.join(dist, "agents.html")
   && ["agents.js", "theme.js", "ui.css", "logo.svg"].every(f => resolve("launch.leanclient.app", "/" + f)?.file === path.join(dist, f)));
 check("farms.leanclient.app: every path goes to the same path of proofs.leanclient.app; the front page (whose hash no server sees) is served with its files, and its first script sends the visitor on",
