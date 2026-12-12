@@ -82,7 +82,7 @@ for (const [vp, theme] of [["desktop", "blue"], ["mobile", "blue"], ["desktop", 
   // a live launch: the raise, the price, the wallet's share and a contribution
   await goLaunch(tab, LA.orbit); t = await text(tab);
   const tP = 1_000_000_000n * 1_000_000n - 0n; // (the fixture's supply; the contributors' share is read back below)
-  { const m = missing(t, /Live/, /Closes\s*in/, /132\.5 SOL/, /minimum reached/, /Price if it closed now/i, /How this presale works/, /Who gets the tokens/, /100%/, /Where the money goes/, /Raydium CPMM/i, /LeanLaunch\.f3/, /what this does not cover/, /Same-block bots/, /USDC's issuer/, /Metadata/);
+  { const m = missing(t, /Live/, /Closes\s*in/, /132\.5 SOL/, /minimum reached/, /Price if it closed now/i, /How this presale works/, /Who gets the tokens/, /100%/, /Where the money goes/, /Raydium CPMM/i, /LeanLaunch\.Proofs\.f3/, /what this does not cover/, /Same-block bots/, /USDC's issuer/, /Metadata/);
     check(`${tag}: a live launch shows its phase and countdown, the raise against both caps, the price, the allocation table summing to 100%, the fee split, the venue, what is proven and what is not covered`, !m, m); }
   check(`${tag}: the launch program's facts are the page's own read: frozen and of the build pinned in this site (F2)`, /Program frozen and matches the published code/.test(t) && /read: frozen, pinned build/i.test(t));
   check(`${tag}: the wallet's receipt is found on chain: 2.5 SOL in, its tokens if it closed now`, (await fact(tab, "You put in")) === "2.5 SOL" && /ORB$/.test(await fact(tab, "Your tokens if it closed now")));
@@ -316,6 +316,20 @@ for (const vp of ["desktop", "mobile"]) {
   await tab.goto(`${page0}/launch`); await tab.waitForSelector("#launch .placeholder", { timeout: 20000 });
   check("program ids pinned but not on chain: the launch list says not deployed yet, read from the chain", /not deployed yet/.test(await text(tab)) && /found none of the program ids/.test(await text(tab)));
   await shot(tab, "launch-not-deployed-desktop");
+  await ctx.close();
+}
+
+// A draft may prefill fields but cannot advance the wizard or approve a transaction.
+{
+  const { ctx, tab } = await open("desktop", "blue", true);
+  const draft = { v:1, cluster:"mainnet-beta", ack:true, step:3, tm:{mode:"new",name:"Example",symbol:"EX",uri:"",supply:"1000000000",decimals:"6"},
+    teamPct:"0",team:"",soft:"6",hard:"12",venue:1,start:1900000010,end:1900086410,fill:1,lp:2,lpTo:"me",lpOther:"",tier:null,
+    dfee:"1",anti:false,aStart:"25",aMin:"10",dyn:false,qOnly:true };
+  await tab.goto(`${page0}/launch/new/mainnet-beta#draft=${Buffer.from(JSON.stringify(draft)).toString("base64url")}`);
+  await tab.waitForSelector("#tName",{timeout:15000});
+  check("Agent draft opens on token step and removes the fragment", !tab.url().includes("#") && await tab.inputValue("#tName")==="Example" && !await tab.locator("#wGo").count());
+  await tab.click('#wSteps [data-step="1"] button');
+  check("Agent draft preserves the caps",await tab.inputValue("#wSoft")==="6" && await tab.inputValue("#wHard")==="12");
   await ctx.close();
 }
 

@@ -1,3 +1,4 @@
+import { readDraft } from "./draft.js";
 // The fair-presale launches (lean-launch): `/launch` lists them by phase, `/launch/<launch>[/<cluster>]` is one launch
 // (its phases, the raise against its caps, the price, the connected wallet's share, the allocation table, the venue,
 // the fee, the protocol it pins, what is proven and what is not covered, and the actions open now),
@@ -16,19 +17,19 @@ import * as LM from "./launchmint.js";
  * is in progress, so no slot's theorem is closed yet. A slot shows as proven here only from the checker's signed
  * record in the directory. */
 export const SLOTS = [
-  ["F1", "Announced with notice; terms fixed", "The step that makes a launch records when it was announced, opens the window at least the notice later, and no later step changes a term.", "LeanLaunch.f1"],
+  ["F1", "Announced with notice; terms fixed", "The step that makes a launch records when it was announced, opens the window at least the notice later, and no later step changes a term.", "LeanLaunch.Proofs.f1"],
   ["F2", "Frozen, this build", "The launch program has no upgrade authority and its bytes are the build named. A fact of the chain, read by the directory.", null],
-  ["F3", "One price", "Every claim pays ⌊amount · tokens for contributors / raised⌋ tokens and ⌊amount · (raised − used) / raised⌋ back, exactly.", "LeanLaunch.f3"],
-  ["F4", "The fee, exactly 5%", "Finalize records used = min(raised, hard cap) and pays ⌊used / 20⌋: half (rounded down) to the treasury, the rest to the buyback pot.", "LeanLaunch.f4"],
-  ["F5", "The whole supply, the table disclosed", "Announce puts the whole supply in a vault only the program can sign for, records the allocation table summing to it, the team at most a tenth, the mint's powers and the protocol's derived destination.", "LeanLaunch.f5"],
-  ["F6", "The raise to the pool", "Finalize puts the pool's share of the raise and the pool's tokens into the new pool, to within one part in 100,000.", "LeanLaunch.f6"],
-  ["F7", "The LP as recorded", "The LP is locked for ever with its fee rights at the destination recorded at Announce (Raydium CPMM: Raydium's locking program and its fee key; Meteora DAMM v2: a permanently locked position and its NFT), or sent unlocked to it, or burned (Lean AMM), exactly as recorded.", "LeanLaunch.f7burn / f7lock"],
-  ["F8", "What is owed is covered", "At every step the launch holds what it owes its receipts; receipts and counters move together; Finalize runs only on covering counters.", "LeanLaunch.f8a, f8b, f8f"],
-  ["F8r", "A SOL refund always goes through", "A refundable SOL receipt can always be refunded in full.", "LeanLaunch.f8r"],
-  ["F10", "The launcher's one power", "The launcher can only reclaim the supply, before the window opens or once refunds are open.", "LeanLaunch.f10"],
-  ["F12", "The team's schedule", "The team receives at most ⌊team tokens · elapsed / 182.5 days⌋ from the pool's opening.", "LeanLaunch.f12"],
-  ["H1", "Handover to the pinned program only", "What is handed over goes only to the destination of the protocol pinned at Announce, after Finalize finds that program frozen and of the pinned bytes.", "LeanLaunch.h1"],
-  ["H2", "Nothing leaves before Finalize", "Before Finalize nothing leaves the vault or the purse but as the slots above say.", "LeanLaunch.h2"],
+  ["F3", "One price", "Every claim pays ⌊amount · tokens for contributors / raised⌋ tokens and ⌊amount · (raised − used) / raised⌋ back, exactly.", "LeanLaunch.Proofs.f3"],
+  ["F4", "The fee, exactly 5%", "Finalize records used = min(raised, hard cap) and pays ⌊used / 20⌋: half (rounded down) to the treasury, the rest to the buyback pot.", "LeanLaunch.Proofs.f4"],
+  ["F5", "The whole supply, the table disclosed", "Announce puts the whole supply in a vault only the program can sign for, records the allocation table summing to it, the team at most a tenth, the mint's powers and the protocol's derived destination.", "LeanLaunch.Proofs.f5"],
+  ["F6", "The raise to the pool", "Finalize puts the pool's share of the raise and the pool's tokens into the new pool, to within one part in 100,000.", "LeanLaunch.Proofs.f6"],
+  ["F7", "The LP as recorded", "The LP is locked for ever with its fee rights at the destination recorded at Announce (Raydium CPMM: Raydium's locking program and its fee key; Meteora DAMM v2: a permanently locked position and its NFT), or sent unlocked to it, or burned (Lean AMM), exactly as recorded.", "LeanLaunch.Proofs.f7amm, f7cpmm, f7damm"],
+  ["F8", "What is owed is covered", "At every step the launch holds what it owes its receipts; receipts and counters move together; Finalize runs only on covering counters.", "LeanLaunch.Proofs.f8a, f8b, f8f, f8h"],
+  ["F8r", "A SOL refund always goes through", "A refundable SOL receipt can always be refunded in full.", "LeanLaunch.Proofs.f8r"],
+  ["F10", "The launcher's one power", "The launcher can only reclaim the supply, before the window opens or once refunds are open.", "LeanLaunch.Proofs.f10"],
+  ["F12", "The team's schedule", "The team receives at most ⌊team tokens · elapsed / 182.5 days⌋ from the pool's opening.", "LeanLaunch.Proofs.f12"],
+  ["H1", "Handover to the pinned program only", "What is handed over goes only to the destination of the protocol pinned at Announce, after Finalize finds that program frozen and of the pinned bytes.", "LeanLaunch.Proofs.h1"],
+  ["H2", "Nothing leaves before Finalize", "Before Finalize nothing leaves the vault or the purse but as the slots above say.", "LeanLaunch.Proofs.h2"],
 ];
 const NOT_COVERED = `<ul class="know">
   <li><b>Price.</b> What the token is worth before, at or after the pool opens. Nothing here is about price.</li>
@@ -569,6 +570,8 @@ export function launchPage(x) {
     // the pool and LP terms: stop at the maximum; the LP locked (0), unlocked (1) or burned (2) and to whom; the fee
     fill: 0, lp: null, lpTo: "me", lpOther: "", tier: null, tiers: null, dfee: "1", anti: false, aStart: "25", aMin: "10", dyn: false, qOnly: true,
     tm: { mode: "new", program: "2022", name: "", symbol: "", uri: "", decimals: "6", supply: "1000000000", lock: true, made: null } };
+  const freshWizard = structuredClone(W);
+  let draftNotice = "";
   const localInput = (t) => new Date((t - new Date().getTimezoneOffset() * 60) * 1000).toISOString().slice(0, 16);
   const pctBps = (s) => { const v = parse(s, 2); return v == null ? null : v; }; // "2.5" → 250 (basis points)
   /** Everything the form holds, as the program will read it, and what is wrong with it, by step. */
@@ -626,7 +629,7 @@ export function launchPage(x) {
       if (!M.isKey(lpDest)) P[4].push(W.lpTo === "proto" ? "The LP goes to your protocol program: choose it first (Advanced, below)." : W.lpTo === "other" ? "Name the wallet the LP goes to." : "Connect your wallet: the LP's fee rights go to it.");
     }
     const terms = { fill: W.fill, lpLock, lpDest: M.isKey(lpDest) ? lpDest : null };
-    if (venue === LV.CPMM) { terms.config = W.tier; if (!W.tier) P[4].push(W.tiers ? "Choose a fee tier." : "Reading Raydium's fee tiers…"); }
+    if (venue === LV.CPMM) { terms.config = W.tier; if (W.tier && !W.tiers?.some(t => t.address === W.tier)) P[4].push(W.tiers ? "Select an available Raydium fee tier." : "Reading Raydium’s fee tiers…"); if (!W.tier) P[4].push(W.tiers ? "Choose a fee tier." : "Reading Raydium's fee tiers…"); }
     if (venue === LV.DAMM) {
       const base = parse(W.dfee, 7), start = W.anti ? parse(W.aStart, 7) : null, mins = Math.floor(Number(W.aMin));
       if (base == null || base === 0n) P[4].push("Enter the trading fee.");
@@ -658,13 +661,27 @@ export function launchPage(x) {
       W.tiersBusy = null;
       if (W.cluster !== c) return;
       W.tiers = ts; W.tiersFor = c;
-      if (!ts.some((t) => t.address === W.tier)) W.tier = (ts.find((t) => t.address === String(net.cpmmConfig)) || ts.find((t) => t.fee === 2500) || ts[0])?.address ?? null;
+      if (!W.tier) W.tier = (ts.find((t) => t.address === String(net.cpmmConfig)) || ts.find((t) => t.fee === 2500) || ts[0])?.address ?? null;
       if (x.route()[0] === "launch" && $("wPanel")) renderNew(W.cluster);
     });
   }
   function renderNew(cluster) {
     if (!clusters().length) { $("launch").innerHTML = `<a class="back" href="${HOME}">← Launches</a><div class="bhead"><h1>Launch your token</h1></div>${notDeployed()}`; return; }
     W.cluster = cluster || W.cluster || clusters()[0].cluster;
+    if (location.hash.startsWith("#draft=")) {
+      const hash = location.hash;
+      history.replaceState(history.state, "", location.pathname + location.search);
+      const c = W.cluster, seq = (W.seq || 0) + 1;
+      clearTimeout(W.t);
+      for (const k of Object.keys(W)) delete W[k];
+      Object.assign(W, structuredClone(freshWizard), { cluster: c, seq });
+      try {
+        const { tm, ...terms } = readDraft(hash, c);
+        Object.assign(W, terms);
+        Object.assign(W.tm, tm);
+        draftNotice = "Agent draft loaded. Check the times, amounts and recipient addresses before signing.";
+      } catch { draftNotice = "Invalid draft or wrong network. Start again with a blank form."; }
+    }
     if (W.venue == null) W.venue = [LV.CPMM, LV.DAMM, LV.AMM].find((v) => pinOf(W.cluster).programs.some((p) => p.venue === v)) ?? null;
     if (!W.start) setOpen("earliest");
     W.far = Math.max(W.far || 0, W.step);
@@ -674,7 +691,7 @@ export function launchPage(x) {
     $("launch").innerHTML = `<a class="back" href="${HOME}">← Launches</a>
       <div class="bhead"><h1>Launch your token</h1><p class="lsub">Four steps. Nothing is sent until the last one, and each transaction is shown to you in plain words before your wallet signs it.</p>
         <div class="row">${clusterChip(c)}${clusters().filter((k) => k.cluster !== c).map((k) => `<a class="chip" style="text-decoration:none" href="${B}/new/${esc(k.cluster)}">switch to ${esc(clusterName(k.cluster))}${isTest(k.cluster) ? " (free test run)" : ""} →</a>`).join("")}</div></div>
-      <ol class="wsteps2" id="wSteps">${STEPS.map((s, i) => `<li class="${i === W.step ? "now" : i <= W.far && !pl.S[i].length ? "done" : ""}" data-step="${i}"><button type="button"><i>${i !== W.step && i <= W.far && !pl.S[i].length ? "✓" : i + 1}</i><span>${s}</span></button></li>`).join("")}</ol>
+      ${draftNotice ? `<p class="msg">${draftNotice}</p>` : ""}<ol class="wsteps2" id="wSteps">${STEPS.map((s, i) => `<li class="${i === W.step ? "now" : i <= W.far && !pl.S[i].length ? "done" : ""}" data-step="${i}"><button type="button"><i>${i !== W.step && i <= W.far && !pl.S[i].length ? "✓" : i + 1}</i><span>${s}</span></button></li>`).join("")}</ol>
       <div class="wiz2"><div class="card panel" id="wPanel">${stepHtml(pl)}
           <div class="msgs" id="wProblems">${problemsHtml(pl)}</div>
           <div class="frow wnav"><button class="go ghost" id="wBack" type="button"${W.step ? "" : " disabled"}>Back</button>${W.step < STEPS.length - 1 ? `<button class="go" id="wNext" type="button">Next: ${STEPS[W.step + 1]}</button>` : `<button class="go" id="wGo" type="button"${pl.ok && W.ack ? "" : " disabled"}>${pl.ok ? (W.ack ? "Announce the launch" : "Tick the box above") : "Fix what is listed"}</button>`}</div></div>
@@ -805,12 +822,12 @@ export function launchPage(x) {
     const pin = pinOf(W.cluster), d = pl.m?.decimals ?? 0, qn = W.quote ? "USDC" : "SOL", p = pl.protocol, rows = [
       ["Currency", qn], ["Venue", W.venue ? LV.VENUES[W.venue] : "–"], ["Window opens", pl.start ? date(pl.start) : "–"], ["Window closes", pl.end ? date(pl.end) : "–"], ["Finalize deadline", pl.end ? date(pl.end + pin.window) : "–"],
       ["Soft cap", pl.soft ? `${fmt(pl.soft, pl.qd)} ${qn}` : "–"], ["Hard cap", pl.hard ? `${fmt(pl.hard, pl.qd)} ${qn}` : "–"], ["Pool's share of what is used", `${(pl.bps / 100).toFixed(2)}%`],
-      ...pl.table.map(([k, n]) => [`Table: ${KIND[k][0].toLowerCase()}`, `${fmt(n, d, d)} (${n} base units)`]), ["Team recipient", pl.team === LV.NO_TEAM ? "none (no team share)" : short(pl.team)], ...(pl.burn ? [["Burned first", `${pl.burn} base unit, so that the table is the whole supply`]] : []), ["Team vesting", "182.5 days, linear, from the pool's opening"],
+      ...pl.table.map(([k, n]) => [`Table: ${KIND[k][0].toLowerCase()}`, `${fmt(n, d, d)} (${n} base units)`]), ["Team recipient", pl.team === LV.NO_TEAM ? "none (no team share)" : pl.team], ...(pl.burn ? [["Burned first", `${pl.burn} base unit, so that the table is the whole supply`]] : []), ["Team vesting", "182.5 days, linear, from the pool's opening"],
       ["Mint", W.mint ? short(W.mint) : "–"], ["Mint authority at Announce", W.mintMode ? "the launch's authority (for the protocol)" : "none"], ["Launcher", me() ? short(me()) : "–"],
       ["Protocol program", p ? short(p.program) : "none"], ...(p ? [["Its SHA-256", `${p.hash.slice(0, 16)}…`], ["Destination (derived on chain)", short(p.destination)], ] : []),
       ["When the maximum is reached", W.fill ? "it stops (first come, first served)" : "contributions are scaled down"], ["Trading fee", W.venue ? feeWords(planned(pl).l, planned(pl).tier) : "–"],
       ...(W.venue === LV.CPMM ? [["Raydium config", pl.terms.config ? short(pl.terms.config) : "–"]] : []),
-      ["LP", pl.terms.lpLock === 2 ? "burned" : pl.terms.lpLock === 1 ? "sent unlocked" : "locked for ever, its fee rights sent"], ["LP's destination", pl.terms.lpDest ? short(pl.terms.lpDest) : pl.terms.lpLock === 2 ? "none" : "–"]];
+      ["LP", pl.terms.lpLock === 2 ? "burned" : pl.terms.lpLock === 1 ? "sent unlocked" : "locked for ever, its fee rights sent"], ["LP's destination", pl.terms.lpDest ? pl.terms.lpDest : pl.terms.lpLock === 2 ? "none" : "–"]];
     return `<p class="note">Announce writes these into the launch account, once; anyone can read them there and no instruction changes them.</p><div class="facts disclose">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>
       <p class="note">The transaction: ${W.tok?.fixes?.length ? `${W.tok.fixes.map((f2) => f2.what).join(", ")}; ` : ""}create the launch account (${L.LAUNCH_SIZE} bytes, about ${fmt(M.rent(L.LAUNCH_SIZE), 9, 4)} SOL of rent) and the vault${W.quote ? " and the USDC vault" : ""}; then Announce, which moves the whole supply into the vault.</p>`;
   }
@@ -891,7 +908,9 @@ export function launchPage(x) {
     const d = pl.m.decimals;
     if (!(await x.confirmTx("Announce the launch", [["Cluster", clusterName(c)], ["Program", short(t.program)], ["Launch account", short(kp.publicKey.toBase58())], ["Moves", `${fmt(pl.supply, d, 2)} tokens, the whole supply, into the vault ${short(t.vault)}`],
       ...t.fixes.map((f) => ["Also", f.what]), ["Window", `${date(pl.start)} to ${date(pl.end)}`], ["Caps", `${fmt(pl.soft, pl.qd)} – ${fmt(pl.hard, pl.qd)} ${W.quote ? "USDC" : "SOL"}${W.fill ? ", stopping at the maximum" : ""}`],
-      ["Trading fee", feeWords(planned(pl).l, planned(pl).tier)], ["The LP", lpFate(planned(pl).l).line]],
+      ["Trading fee", feeWords(planned(pl).l, planned(pl).tier)], ["The LP", lpFate(planned(pl).l).line],
+      ...(pl.team !== LV.NO_TEAM ? [["Team recipient", pl.team]] : []),
+      ...(pl.terms.lpDest ? [["LP destination", pl.terms.lpDest]] : [])],
       "None of this can be changed after it is sent."))) return;
     await send("Announce", t.ixs, [kp], c, true);
     list = null;

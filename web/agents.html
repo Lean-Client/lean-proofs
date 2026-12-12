@@ -1,0 +1,9 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Use an agent · Lean Launch</title>
+<style>body{font:18px/1.55 system-ui;color:#121747;max-width:42rem;margin:5vh auto;padding:1rem}a,h1{color:#1010dc}h1{line-height:1.05;font-size:clamp(2rem,6vw,4rem)}pre,blockquote{white-space:pre-wrap;overflow-wrap:anywhere;background:#edf1ff;padding:1rem;margin:1rem 0}code{font-size:.92em}</style>
+<a href="/">← Lean Launch</a><h1>Check a presale with your agent</h1>
+<p>Connect an MCP client using Streamable HTTP at <code>https://launch.leanclient.app/mcp</code>. Start with a read-only request.</p>
+<blockquote>Use check_presale on this address. Show me the network, opening time, team allocation, refund terms and who controls the liquidity. Flag any differences from the published build.</blockquote>
+<h2>Check the evidence</h2><p>Ask for <code>check_programs</code> and <code>proof_status</code>. Use <code>replay_proofs</code> to rebuild the pinned revision and compare it with the chain. The v5 proofs at 2fe9969 exclude Finalize and LockLp. A build match says nothing about token value.</p>
+<h2>Prepare a transaction</h2><p>Use <code>plan_presale</code> to open an editable draft or <code>build_buy</code> to prepare a purchase. Review the wallet, program, amounts and recipients. Decode and simulate independently before signing. The server cannot sign for you or submit the transaction. Never share a seed phrase or private key.</p>
+<p>For a local connection, run <code>node mcp/stdio.mjs</code> from the lean-proofs launch branch with the web dependencies installed.</p></html>
