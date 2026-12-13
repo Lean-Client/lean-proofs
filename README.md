@@ -2,6 +2,8 @@
 
 Look up a Solana program and see what has been checked about it. Start with the [program directory](https://proofs.leanclient.app) or open the [AMM v2 evidence](https://proofs.leanclient.app/amm-v2) for a worked example.
 
+**On this branch** · [Replay 19 Proof Market and AMM v2 cases with trjitt and LiteSVM](tests/TRJITT.md). The guide includes a proposed CLI patch and the checks for both mainnet binaries.
+
 ## Read a program entry
 
 1. **Check the address and network.** Look for an upgrade authority. If the program can change, a previous result may describe an older build.
