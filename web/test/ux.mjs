@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { resolve } from "./site.mjs";
 import { addr } from "../../server/test/world.mjs";
-const { chromium } = await import(process.env.PLAYWRIGHT_CORE || "/home/ubuntu/site-reorg/tools/node_modules/playwright-core/index.mjs");
+const { chromium } = await import(process.env.PLAYWRIGHT_CORE || "playwright-core");
 const PORT = Number(process.env.PORT || 18548), base = `http://127.0.0.1:${PORT + 1}`, launch = `http://launch.localhost:${PORT + 1}`;
 const proofs = "http://proofs.localhost:" + (PORT + 1);
 const demo = spawn(process.execPath, [fileURLToPath(new URL("../../server/test/demo.mjs", import.meta.url))],
@@ -236,7 +236,13 @@ try {
     assert(await p.isDisabled("#wGo"));
     await p.click('[data-fix="1"]');
     await visible("#wSoft");
-    assert(await p.isDisabled('[data-quote="1"]'));
+    assert(await p.isEnabled('[data-quote="1"]'));
+    const usdcPreview = /Preview/i.test(await p.innerText('[data-quote="1"]'));
+    await p.click('[data-quote="1"]');
+    assert.equal(await p.locator(".w-preview-only").count(),Number(usdcPreview));
+    if (usdcPreview) assert.match(await p.innerText(".w-preview-only"),/USDC/);
+    else assert.match(await p.innerText('[data-fill="1"]'),/announced close/);
+    await p.click('[data-quote="0"]');
     await fit(p);
     await p.click('[data-step="2"] button');
     await p.click('[data-lpto="other"]');
