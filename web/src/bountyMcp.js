@@ -296,6 +296,7 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
       return {...ctx,writeEnabled,revealEnabled,status:{
         cluster,test_funds:true,market:pin.market,config:pin.config,checking:c.checking,
         wallet:wallet||null,eligible:allowed,posting_enabled:c.devnet.posting_enabled===true,
+        free_enabled:c.devnet.free_version===1 && c.devnet.free_enabled===true,free_page:DEV_SITE+"/directory/submit",
         post_page:DEV_SITE+"/bounties/post",reveal_seconds:c.reveal_window,
         submission_enabled:writeEnabled,remote_checker_enabled:ready,reveal_enabled:revealEnabled,
         access:!ready?"No new commitment for this selection. Check get_submission for an existing commitment.":
@@ -426,6 +427,57 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
       package_url:api + "/api/statements/" + bound.statementHash + "/package",
       warning:untrusted };
     return { s, facts, current };
+  }
+  if (sandbox) {
+    const fingerprint=(program,statement,archive,prover)=>{
+      const message=Buffer.from(M.publicationMessage(cluster,program,statement,archive));
+      return {message:message.toString("utf8"),id:hash(Buffer.concat([message,Buffer.from(prover)]))};
+    };
+    tool("prepare_free_proof","Prepare two devnet wallet messages for a free publication. Use local file hashes. No bounty, transaction, private key or payout.",
+      {program:key,prover:key,statement_hash:digest,archive_sha256:digest},
+      ["program","prover","statement_hash","archive_sha256"],async a=>{
+        const {status}=await context(a.prover);
+        requireThat(status.free_enabled && status.eligible && a.program!==M.SYSTEM && a.prover!==M.SYSTEM,
+          "Devnet publication unavailable for this wallet or program.");
+        const {program,statement_hash:h,archive_sha256:archive,prover}=a;
+        const {message,id}=fingerprint(program,h,archive,prover);
+        return {cluster,program,prover,transaction:false,reward:false,environment:DEV.environment,
+          page:DEV_SITE+"/directory/submit?program="+program,receipt:DEV_SITE+"/proofs/"+id,
+          headers:{"Content-Type":"application/gzip","X-Wallet":prover,"X-Signature":"Base58 wallet signature of this step's exact UTF-8 message"},
+          statement:{post:api+"/api/statements",message:Buffer.from(M.uploadMessage(cluster,h)).toString("utf8"),
+            status:api+"/api/statements/"+h,hash:"Use the manifest hash of the devnet package, including bounty.json, README.md and Bounty.lean."},
+          solution:{post:api+"/api/proofs/"+h,message,proof_id:id,archive_sha256:archive},
+          review:"Review and sign locally. POST the statement first. Verify the signed preflight, target, environment and any build hash before signing the solution. POST the exact solution.tar.gz containing Solution.lean. Call get_free_proof to verify. Accepted source becomes public. Use the paid path for active bounties.",untrusted};
+      });
+    tool("get_free_proof","Track a free devnet receipt and verify the checker signatures on a final result.",
+      {proof_id:digest},["proof_id"],async ({proof_id:id})=>{
+        const {pin}=await context();
+        const p=await get("proofs/"+id);
+        requireThat(p.id===id && validKey(p.program) && validKey(p.prover) && validHash(p.statement_hash) &&
+          validHash(p.archive_sha256) && validHash(p.preflight_hash) && p.env_hash===DEV.digest.slice(7) &&
+          fingerprint(p.program,p.statement_hash,p.archive_sha256,p.prover).id===id &&
+          ["building","queued","checking","accepted","rejected"].includes(p.state),"Invalid devnet receipt.");
+        const report={cluster,id,state:p.state,verified:false,prover:p.prover,program:p.program,statement_hash:p.statement_hash,
+          archive_sha256:p.archive_sha256,receipt:DEV_SITE+"/proofs/"+id,untrusted};
+        if (!["accepted","rejected"].includes(p.state)) return report;
+        await checkGenesis();
+        const [account]=await read.finalized([pin.config]);
+        const config=V.checkConfig(pin,account);
+        const s=await get("statements/"+p.statement_hash);
+        const check=(v,kind)=>{
+          requireThat(typeof v?.record==="string" && hash(Buffer.from(v.record))===v.hash,"Record digest mismatch.");
+          const {ok,record}=V.checkRecord({text:v.record,signature:v.signature,config,kind,cluster,
+            statementHash:p.statement_hash,onchain:{envHash:p.env_hash,buildHash:p.build_hash},now:clock()});
+          requireThat(ok && record?.v===1 && record.program===p.program,"Devnet signature or program mismatch.");
+          return record;
+        };
+        const pf=check(s.preflight,"preflight"),r=check(p.verdict,"proof");
+        requireThat(pf.result==="ok" && s.preflight.hash===p.preflight_hash && r.preflight_hash===p.preflight_hash &&
+          r.market===pin.market && r.config===pin.config && r.prover===p.prover &&
+          r.result===p.state && r.archive_sha256===p.archive_sha256,"Proof differs from signed record.");
+        return {...report,verified:true,checker:DEV.checker,build_hash:p.build_hash,statement:api+"/api/statements/"+p.statement_hash+"/package",
+          ...(p.state==="accepted" && {solution:api+"/api/proofs/"+id+"/archive"})};
+      });
   }
   tool("check_eligibility","Check a public wallet and the live checker policy before starting any work.", { wallet:key },["wallet"],
     async a => (await context(a.wallet)).status);
@@ -675,7 +727,7 @@ export async function handleBountyMcp(tools,msg) {
   switch (method) {
     case "initialize": return ok({ protocolVersion:protocols.includes(params?.protocolVersion) ? params.protocolVersion : protocols[0],
       capabilities:{tools:{}},serverInfo:{name:tools.devnet?"lean-proofs-devnet":"lean-proofs",version:"1.0.0"},
-      instructions:(tools.devnet?"Solana devnet test funds only. ":"")+"Use list_bounties with your public wallet and verify each target with get_bounty. Do not submit unless submission_enabled and can_submit are true for that specific vault. " + untrusted + " " + workflow + " This server never signs or sends transactions. Revealing uploads code to the checker and can publish it." });
+      instructions:(tools.devnet?"Solana devnet only. For unpaid proofs use prepare_free_proof and get_free_proof with no transaction. Bounties use test funds. ":"")+"Use list_bounties with your public wallet and verify each target with get_bounty. Do not submit unless submission_enabled and can_submit are true for that specific vault. " + untrusted + " " + workflow + " This server never signs or sends transactions. Revealing uploads code to the checker and can publish it." });
     case "ping": return ok({});
     case "tools/list": return ok({tools:tools.list()});
     case "tools/call": return ok(await tools.call(params?.name,params?.arguments));

@@ -107,7 +107,7 @@ export const reader = (release,signal) => async(path,options={}) => {
   if (path.startsWith("bounties/") && res.status === 404) return null;
   if (!res.ok) {
     const body = await res.json().catch(()=>null);
-    throw new SponsorError(typeof body?.error==="string" ? body.error.slice(0,240) : "The mainnet proof service is unavailable. Try again.");
+    throw new SponsorError(typeof body?.error==="string" ? body.error.slice(0,240) : "The proof service is unavailable. Try again.");
   }
   const data = await res.json();
   requireThat(data && typeof data==="object","The proof service returned an incomplete response.");

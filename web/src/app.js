@@ -33,7 +33,7 @@ import * as LV from "./launchverify.js";
 import { pathOfHash, viewOfPath, TITLES, LAUNCH_TITLE, clientSite, directoryHome, presalesHome, ownsPath } from "./routes.js";
 
 globalThis.Buffer = globalThis.Buffer || Buffer;
-import { DEV, devMarket } from "./devnet.js";
+import { DEV, DEV_FREE, devMarket } from "./devnet.js";
 import { devnetPath, devnetPage, devnetChrome, marketLink, devnetWallet, checkDevnetConfig } from "./devnetPage.js";
 
 // Only an explicit path on the proofs host can enter the devnet market.
@@ -56,6 +56,7 @@ const pinnedRelease = !devSite && !LAUNCH_HOST && resolveVault(ACTIVE_VAULT,API)
 // Keep the market, program, receipt signer and statement checks identical.
 const release = clientSite && pinnedRelease ?
   Object.freeze({...pinnedRelease,api:"https://leanclient.app"}) : pinnedRelease;
+const publication = devSite ? DEV_FREE : release;
 const mainnetDirectory = !!release && !loopback;
 const directoryApi = mainnetDirectory ? release.api : API;
 const $ = (id) => document.getElementById(id);
@@ -999,7 +1000,7 @@ const dfilters = { q: "", cluster: "", evidence: "", group:"all", sort:"coverage
 const clusterName = (c) => (c === "mainnet-beta" ? "mainnet" : c);
 const explorerOn = (cluster, kind, id) => `https://solscan.io/${kind}/${id}${cluster === "devnet" ? "?cluster=devnet" : ""}`;
 const acctOn = (cluster, a, text = null) => (a ? `<a href="${explorerOn(cluster, "account", a)}" target="_blank" rel="noopener"><code>${esc(text || short(a))}</code></a>` : "–");
-const progHref = (p) => `/p/${p.address}${p.cluster === "devnet" ? "/devnet" : ""}`;
+const progHref = (p) => `${prefix}/p/${p.address}${p.cluster === "devnet" ? "/devnet" : ""}`;
 // The address is a program's identity. A name is whatever its lister typed: shown in quotes, marked self-described.
 const mid = (a) => (a ? `${a.slice(0, 6)}…${a.slice(-6)}` : "–");
 const selfName = (p) => (p.name ? `<span class="selfd">“${esc(p.name)}” <i>self-described</i></span>` : `<span class="selfd"><i>no name given</i></span>`);
@@ -1063,7 +1064,7 @@ const escrowText = (p) => [BigInt(p.escrow?.sol || 0) ? `${fmt(p.escrow.sol, "so
 async function loadDir(force = false) {
   if (!force && Date.now() - dir.loaded < 8000) return dir;
   const j = await getJson("/api/programs",directoryApi);
-  if (mainnetDirectory) j.programs = j.programs.filter(p => p.cluster === release.cluster && validAddress(p.address));
+  if (mainnetDirectory || devSite) j.programs = j.programs.filter(p => p.cluster === publication.cluster && validAddress(p.address));
   if (mainnetDirectory && viewOf()[0]==="dir" && document.visibilityState==="visible")
     for(const p of j.programs) notifyWatched(p);
   dir = { programs: j.programs.sort(programOrder), loaded: Date.now() };
@@ -1172,11 +1173,12 @@ $("lpGo").onclick = (e) => runButton(e.target, async () => {
   const say = (cls, text) => { $("lpMsg").innerHTML = `<div class="msg ${cls}">${esc(text)}</div>`; };
   if (!M.isKey(body.address)) return say("bad", "That is not a program address (base58, 32 bytes).");
   say("", `Reading the program on ${clusterName(body.cluster)}…`);
+  if (devSite && body.cluster!==DEV.cluster) return say("bad","Choose a devnet program.");
   if (mainnetDirectory && body.cluster !== release.cluster) return say("bad", "Choose a mainnet program.");
   const r = await fetch(directoryApi + "/api/programs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(60000) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) return say("bad", j.error || `the backend answered ${r.status}`);
-  if (mainnetDirectory && (j.program?.cluster !== release.cluster || j.program?.address !== body.address))
+  if ((mainnetDirectory || devSite) && (j.program?.cluster !== publication.cluster || j.program?.address !== body.address))
     return say("bad","The directory returned a different program. Refresh to check your listing.");
   say("ok", j.already ? "It is already listed." : "Listed.");
   dir.loaded = 0;
@@ -1193,10 +1195,12 @@ async function loadProgram(arg) {
   try {
     if (mainnetDirectory && (!validAddress(address) || (cluster && cluster !== release.cluster)))
       throw Error("Open the Directory to find a mainnet program.");
-    const network = mainnetDirectory ? release.cluster : cluster;
+    if (devSite && (!validAddress(address) || (cluster && cluster!==DEV.cluster)))
+      throw Error("Choose a devnet program.");
+    const network = devSite ? DEV.cluster : mainnetDirectory ? release.cluster : cluster;
     const data = await getJson(`/api/programs/${encodeURIComponent(address)}${network ? `?cluster=${encodeURIComponent(network)}` : ""}`,directoryApi);
-    if (mainnetDirectory) {
-      if (data.program?.address !== address || data.program.cluster !== release.cluster)
+    if (mainnetDirectory || devSite) {
+      if (data.program?.address !== address || data.program.cluster !== publication.cluster)
         throw Error("The directory returned a different program. Refresh to check the address.");
       data.also = [];
     }
@@ -1370,7 +1374,7 @@ function renderProgram() {
         <p>${scope} <a href="${directoryHome}#assumptions">Assumptions and limits</a></p>
         <div class="readat">From the directory’s checker log${excluded.length ? ` · ${excluded.length} excluded` : ""}${previous.length ? ` · ${previous.length} superseded` : ""}</div></div>
     </div>
-    ${mainnetDirectory ? "</details>"+programActions(p.address,f) : ""}
+    ${mainnetDirectory ? "</details>"+programActions(p.address,f) : devSite ? `<div class="hero-links"><a class="primary" href="/devnet/directory/submit?program=${esc(p.address)}">Submit a free proof</a><a href="/devnet/bounties/post?program=${esc(p.address)}">Open a devnet bounty</a></div>` : ""}
     <div class="program-context">
       ${isOldFarm(p) ? `<div class="msg warn"><b>Superseded reference farm.</b> This frozen program still handles claims and exits for existing positions.</div>` : ""}
       ${scheduledLaunch ? `<div class="msg warn"><b>Fair Launch · ${esc(scheduledLaunch.name)}</b>
@@ -1407,8 +1411,14 @@ function renderProgram() {
       onChange:s=>markSnapshot(policy,share,p,s)
     });
   }
-  if (mainnetDirectory && p.free_proofs?.length)
-    renderFreeProofs($("freeProofs"),release,sponsorReader(cfg.verify?.["mainnet-beta"] || []),p);
+  if (devSite) {
+    for (const a of $("program").querySelectorAll('a[href^="/"]')) {
+      const path=a.getAttribute("href");
+      a.setAttribute("href",path==="/" || path.startsWith("/#") ? "/devnet/directory"+path.slice(1) : marketLink(path));
+    }
+  }
+  if ((mainnetDirectory || devSite) && p.free_proofs?.length)
+    renderFreeProofs($("freeProofs"),publication,proofReader(),p);
   $("mintGo").onclick = (e) => runButton(e.target, () => nameMint(p));
 }
 
@@ -1516,6 +1526,17 @@ const isMarketView = view => ["browse", "bounty", "post", "mine", "checker", "tr
 let mountedVault, directorySettings, sponsorForm, freeForm, ivPage, proposalLoad, pageGeneration = 0;
 const isPaidDetail = (view,arg) => !!release && view === "bounty" &&
   (arg === release.bounty || arg === mountedVault?.release.bounty);
+
+function proofReader() {
+  if (!devSite) return sponsorReader(cfg.verify?.["mainnet-beta"] || []);
+  // Read only devnet, even if a wallet has a different network selected.
+  const nodes=[...new Set([...(cfg.verify?.devnet || []),DEV.api+"/api/rpc"])];
+  const read=V.rpcReader(nodes,fetch,{min:verifyMin()});
+  return async keys=>{
+    if (await read.genesisHash()!==DEV.genesis) throw Error("Devnet verification unavailable.");
+    return read.finalized(keys);
+  };
+}
 
 function sponsorContext() {
   const nodes = cfg.verify?.["mainnet-beta"] || [];
@@ -1639,7 +1660,10 @@ function syncPaidView(view,arg,selected=null) {
 // Pages are paths (routes.js); a link of this site is followed here, without loading the page again.
 const viewOf = () => {
   const view = viewOfPath(location.pathname.slice(prefix.length), location.hash.slice(1), LAUNCH_HOST);
-  if (devSite && !isMarketView(view[0])) return ["browse",null];
+  if (devSite) {
+    if (/^\/devnet\/directory\/?$/.test(location.pathname)) return ["dir",null];
+    return isMarketView(view[0]) || ["program","free"].includes(view[0]) ? view : ["browse",null];
+  }
   if (!release && ["free","invariants"].includes(view[0])) return ["dir",null];
   return ARCHIVE && !release && view[0] === "post" ? ["browse",null] : view;
 };
@@ -1695,7 +1719,7 @@ function updateNetwork() {
   const [view, arg] = viewOf();
   const isMarket = isMarketView(view);
   if (LAUNCH_HOST) return;
-  const c = release && (isMarket || view === "free" || view === "invariants" || mainnetDirectory && ["program","dir","amm"].includes(view)) ? release.cluster
+  const c = devSite ? DEV.cluster : release && (isMarket || view === "free" || view === "invariants" || mainnetDirectory && ["program","dir","amm"].includes(view)) ? release.cluster
     : view === "launch" ? LAUNCH.shown(arg)
     : view === "program" ? (curProg?.key === arg && curProg?.data?.program?.cluster) || arg.split("/")[1] : isMarket ? C.cluster : null;
   const mainnet = c === "mainnet-beta", test = c === "devnet";
@@ -1704,7 +1728,7 @@ function updateNetwork() {
   $("cluster").textContent = mainnet ? "Mainnet" : "Devnet";
   $("cluster").title = mainnet ? "Mainnet · real funds" : "Devnet · test tokens";
   const note = $("betaNote");
-  note.hidden = !(isMarket && test);
+  note.hidden = !((devSite || isMarket) && test);
   note.textContent = note.hidden ? "" : devSite ? "Solana devnet · Test funds only" : ARCHIVE ? "Devnet archive · Test tokens only · Submissions paused" : `Devnet beta · Proof bounties use test tokens.${C.checking === "allow-list" ? " Proof checking is by invitation." : ""}`;
 }
 function route() {
@@ -1712,7 +1736,7 @@ function route() {
   const [v, arg] = viewOf();
   pageGeneration++;
   if (release && !isMarketView(v)) loadDirectoryConfig();
-  if (release) {
+  if (release || devSite) {
     const key = location.pathname+location.search;
     if (ivPage && (v!=="invariants" || key!==ivPage.key)) { ivPage.dispose(); ivPage=null; }
     if (v==="invariants") {
@@ -1724,7 +1748,7 @@ function route() {
       sponsorForm.dispose();
       sponsorForm = null;
     }
-    if (v === "post") {
+    if (release && v === "post") {
       if (!sponsorForm) sponsorForm = {...mountSponsor($("view-post"),release,sponsorContext()),key};
       else sponsorForm.refresh();
     }
@@ -1734,13 +1758,13 @@ function route() {
     }
     if (v === "free") {
       if (!freeForm) {
-        const {wallet,connect,readFile,read,signMessage} = sponsorContext();
-        freeForm = {...mountFreeProof($("view-free"),release,{wallet,connect,readFile,read,signMessage,go},arg),key};
+        const {wallet,connect,readFile,signMessage} = sponsorContext();
+        freeForm = {...mountFreeProof($("view-free"),publication,{wallet,connect,readFile,read:proofReader(),signMessage,go},arg),key};
         if (arg) { curProg = null; dir.loaded = 0; }
       } else freeForm.refresh();
     }
     const params = new URLSearchParams(location.search);
-    if(!proposalLoad && (v==="post" || (v==="free"&&!arg)) && params.has("statement")){
+    if(release && !proposalLoad && (v==="post" || (v==="free"&&!arg)) && params.has("statement")){
       const controller=new AbortController();
       proposalLoad={key,controller};
       loadProposal($("view-"+v),release,sponsorContext(),v==="post"?"sb":"fpStatement",
@@ -1754,7 +1778,7 @@ function route() {
   const tab = LAUNCH_HOST ? ({ new: "lnew", mine: "lmine", check: "lcheck" }[String(arg || "").split("/")[0]] || "llist") : { post:"browse", bounty: "browse", program: "dir", amm:"dir", free:"dir" }[v] || v;
   if (clientSite && !LAUNCH_HOST) document.title = document.title.replace("Lean Proofs","Lean Client");
   if (devSite) document.title = "Devnet · " + document.title;
-  const activeTab = clientSite && v==="free" && !arg ? "free" : tab;
+  const activeTab = (clientSite || devSite) && v==="free" && !arg ? "free" : tab;
   for (const a of document.querySelectorAll(clientSite ? ".section-nav a" : ".tabs a")) {
     if (a.dataset.view === activeTab) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
