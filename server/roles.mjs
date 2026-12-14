@@ -1,6 +1,7 @@
 // The build worker sees only the inputs to its own leased jobs and can
 // upload an export. Only the independent signer publishes a verdict.
 import { timingSafeEqual } from "node:crypto";
+import { DEV } from "../web/src/devnet.js";
 import { isKey } from "../web/src/market.js";
 
 const matches = (h, token) => {
@@ -11,7 +12,8 @@ const matches = (h, token) => {
 
 export function workerAccess(env, cluster, market, config) {
   const legacy = env.CHECKER_TOKEN || "", build = env.CHECKER_BUILD_TOKEN, sign = env.CHECKER_SIGN_TOKEN;
-  const offhost = env.LPM_PROFILE === "offhost-mainnet";
+  const devnet = env.LPM_PROFILE === "offhost-devnet";
+  const offhost = devnet || env.LPM_PROFILE === "offhost-mainnet";
   if (env.LPM_PROFILE==="devnet-archive") {
     if (cluster!=="devnet" || build || sign) throw Error("The archive profile is limited to devnet.");
     return { archived:true, scoped:false, identify:h=>matches(h,legacy)?"archive":null };
@@ -22,11 +24,15 @@ export function workerAccess(env, cluster, market, config) {
       throw Error("Mainnet worker access needs the offhost-mainnet profile and separate role credentials.");
     return { identify: h => matches(h,legacy) ? "legacy" : null, scoped:false };
   }
-  if (cluster !== "mainnet-beta" || !isKey(market) || !isKey(config) || market === config ||
-      env.ALLOW_LIST !== "open" || legacy || build === sign || env.BUYBACK_KEY || env.CRANK_KEY || env.CHECKER_KEY ||
-      env.MARKET_SUPERSEDED || ![build,sign].every(t => typeof t === "string" && /^[A-Za-z0-9_-]{43,192}$/.test(t)))
+  if (devnet && (cluster!==DEV.cluster || market!==DEV.market || config!==DEV.config ||
+      env.LPM_VAULT_POST || env.LPM_PUBLIC_BOUNTIES || env.LPM_OPEN_SUBMISSIONS ||
+      env.REVEAL_WINDOW !== "300" || (env.REFUSE_AFTER || "600") !== "600"))
+    throw Error("Invalid devnet enrollment.");
+  if ((!devnet && cluster !== "mainnet-beta") || !isKey(market) || !isKey(config) || market === config ||
+      env.ALLOW_LIST !== "open" || (legacy && !devnet) || [build,sign].includes(legacy) || build === sign || env.BUYBACK_KEY || env.CRANK_KEY || env.CHECKER_KEY ||
+      (!devnet && env.MARKET_SUPERSEDED) || ![build,sign].every(t => typeof t === "string" && /^[A-Za-z0-9_-]{43,192}$/.test(t)))
     throw Error("Invalid off-host market, access policy or role credentials.");
-  return { scoped:true, identify: h => {
+  return { scoped:true, ...(devnet && {devnet:true}), identify: h => {
     const b = matches(h,build), s = matches(h,sign);
     return b ? "build" : s ? "sign" : null;
   } };

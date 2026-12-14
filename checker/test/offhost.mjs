@@ -264,3 +264,36 @@ test('capped file reads reject an overlong response before it can become a worke
   await assert.rejects(api.file(hash,data.length-1),/size limit/);
   await assert.rejects(api.file('0'.repeat(64),data.length),/hash mismatch/);
 });
+
+import { DEV } from '../../web/src/devnet.js';
+import { workerAccess } from '../../server/roles.mjs';
+test("Devnet enrollment requires a separate cluster, image and role",()=>{
+  for(const role of ['sign','build']){
+    const {e,approval:a,host}=candidate(role);
+    Object.assign(a,{cluster:DEV.cluster,market:DEV.market,config:DEV.config,receipt:DEV.receipt,api:DEV.api,digest:DEV.digest});
+    host.envDigest=DEV.digest;
+    delete e.LPM_INSTANT_CONFIG; delete e.LPM_INSTANT_MARKET;
+    Object.assign(e,{LPM_PROFILE:'offhost-devnet',LPM_CLUSTER:DEV.cluster,LPM_MARKET:a.market,LPM_CONFIG:a.config,
+      LPM_BACKEND_KEY:a.receipt,LPM_API:a.api,LPM_IMAGE:DEV.digest,LPM_REVEAL:'300',LPM_REFUSE_AFTER:'600'});
+    O.validateEnrollment(role,e,a,host);
+    for(const bad of [{LPM_CLUSTER:'mainnet-beta'},{LPM_INSTANT_CONFIG:a.config},{LPM_MARKET:key(1)},
+      {LPM_IMAGE:'local'},{LPM_PUBLIC_BOUNTIES:'1'},{LPM_ALLOW:''},{LPM_REVEAL:'600'}])
+      assert.throws(()=>O.validateEnrollment(role,{...e,...bad},a,host));
+    const remote={role,cluster:DEV.cluster,market_program:a.market,config:a.config};
+    const c={...remote,checker:DEV.checker,lean_mint:DEV.mint,receipt_key:a.receipt,checking:'open',delay:60,
+      reveal_window:300,refuse_after:600,devnet:{version:1},environments:[{name:DEV.environment,digest:DEV.digest}]};
+    const check=(patch,g=DEV.genesis)=>O.validateRole({role,approval:a},remote,{...c,...patch},g);
+    check({});
+    for(const bad of [{archived:true},{checker:key(1)},{cluster:'mainnet-beta'},{devnet:null},{delay:0}])assert.throws(()=>check(bad));
+    assert.throws(()=>check({},genesis));
+  }
+  const setup={LPM_PROFILE:'offhost-devnet',ALLOW_LIST:'open',CHECKER_BUILD_TOKEN:hash(1),CHECKER_SIGN_TOKEN:hash(2),
+    CHECKER_TOKEN:hash(3),REVEAL_WINDOW:'300'};
+  const access=patch=>workerAccess({...setup,...patch},DEV.cluster,DEV.market,DEV.config);
+  assert.equal(access().identify('Bearer '+hash(3)),null);
+  assert.equal(access().identify('Bearer '+hash(2)),'sign');
+  assert.equal(access().identify('Bearer '+hash(1)),'build');
+  for(const bad of [{LPM_VAULT_POST:key(7)},{CHECKER_BUILD_TOKEN:hash(3)},{LPM_OPEN_SUBMISSIONS:'1'},
+    {CHECKER_BUILD_TOKEN:hash(2)},{CRANK_KEY:key(1)},{REVEAL_WINDOW:'7200'}])assert.throws(()=>access(bad));
+  assert.throws(()=>workerAccess(setup,'mainnet-beta',DEV.market,DEV.config));
+});

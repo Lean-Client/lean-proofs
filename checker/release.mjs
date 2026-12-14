@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { b58decode, findProgramAddress, isKey, SYSTEM } from '../web/src/market.js';
 import { UPGRADEABLE, PROGRAMDATA_HEADER, parseProgramAccount, parseProgramData } from '../server/programdata.mjs';
 
+import { DEV } from '../web/src/devnet.js';
 const MAINNET = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
 const MAX_ACCOUNT = 10 * 1024 * 1024;
 const PROGRAM_SIZE = 36;
@@ -32,13 +33,19 @@ function accountBytes(account, executable, min, max) {
  * authority is reported as observed, with null only for an explicit None.
  */
 export async function verifyRelease(rpc, market, pin, minContextSlot = 0) {
+  return verifyDeployment(rpc,market,pin,minContextSlot,MAINNET);
+}
+export async function verifyDevnetRelease(rpc) {
+  return verifyDeployment(rpc,DEV.market,DEV,0,DEV.genesis);
+}
+async function verifyDeployment(rpc, market, pin, minContextSlot, genesis) {
   const { bytes, sha256 } = pin ?? {};
   requireMatch(typeof rpc === 'function' && Number.isSafeInteger(minContextSlot) && minContextSlot >= 0, 'invalid read parameters');
   requireMatch(typeof market === 'string' && market.length <= 44 && isKey(market) &&
     market !== SYSTEM && market !== UPGRADEABLE, 'invalid market');
   requireMatch(Number.isSafeInteger(bytes) && bytes >= 64 && bytes <= MAX_ACCOUNT - PROGRAMDATA_HEADER &&
     typeof sha256 === 'string' && /^[0-9a-f]{64}$/.test(sha256) && !/^0+$/.test(sha256), 'invalid pin');
-  requireMatch(await read(rpc, 'getGenesisHash', []) === MAINNET, 'wrong cluster');
+  requireMatch(await read(rpc, 'getGenesisHash', []) === genesis, 'wrong cluster');
 
   const [address] = findProgramAddress([b58decode(market)], UPGRADEABLE);
   const bank = await read(rpc, 'getMultipleAccounts', [[market, address],

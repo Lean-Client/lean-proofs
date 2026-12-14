@@ -283,7 +283,7 @@ export function awardTx({ key, market, config, bounty, payee, index, commitment,
 // ---- Solana RPC ----
 // JSON-RPC; rate limits (429), server errors and transport failures are tried again, backing off (5 tries at most)
 export async function rpc(url, method, params) {
-  const scoped = process.env.LPM_PROFILE === 'offhost-mainnet';
+  const scoped = ['offhost-mainnet','offhost-devnet'].includes(process.env.LPM_PROFILE);
   for (let i = 0; ; i++) {
     let j = null, retry;
     try {
@@ -534,7 +534,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [cmd, a, b] = process.argv.slice(2);
   // Only this short-lived unpacker creates sandbox inputs under the private
   // mktemp directory. The remapped container UID must be able to read them.
-  if (process.env.LPM_PROFILE === 'offhost-mainnet' && ['unpack-archive', 'unpack-package'].includes(cmd))
+  if (['offhost-mainnet','offhost-devnet'].includes(process.env.LPM_PROFILE) && ['unpack-archive', 'unpack-package'].includes(cmd))
     process.umask(0o022);
   try {
     if (cmd === 'unpack-archive') writeFiles(b, readArchive(a));

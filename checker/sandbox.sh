@@ -16,7 +16,7 @@ node "$here/offhost.mjs" host || exit 125
 remote=0
 if [[ -v LPM_PROFILE || -v LPM_INSTANT_MARKET || -v LPM_INSTANT_CONFIG || -v LPM_BUILD_TOKEN_FILE || -v LPM_SIGN_TOKEN_FILE ||
       ( ${LPM_CLUSTER:-} == mainnet-beta && ${LPM_ALLOW:-} == open ) ]]; then
-  [[ ${LPM_PROFILE:-} == offhost-mainnet ]] || exit 125
+  [[ ${LPM_PROFILE:-} == offhost-mainnet || ${LPM_PROFILE:-} == offhost-devnet ]] || exit 125
   remote=1
 elif [[ -n ${LPM_LOCK:-} && -z ${LPM_LOCKED:-} ]]; then
   exec env LPM_LOCKED=1 flock "$LPM_LOCK" "$0" "$@"

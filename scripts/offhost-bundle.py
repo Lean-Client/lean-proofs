@@ -16,7 +16,7 @@ COMMON = {
     "checker/inside/Standard.lean", "checker/inside/build.sh", "checker/instant.mjs",
     "checker/kernels.mjs", "checker/offhost.mjs", "checker/proof.mjs", "checker/ready.mjs", "checker/release.mjs",
     "checker/sandbox.sh", "server/chain.mjs", "server/programdata.mjs",
-    "web/src/firstVault.js", "web/src/market.js",
+    "web/src/firstVault.js", "web/src/market.js", "web/src/devnet.js",
 }
 EXTRA = {
     "build": {"checker/buildhost.mjs"},

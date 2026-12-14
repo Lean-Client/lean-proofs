@@ -8,8 +8,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as C from './common.mjs';
 import { FIRST } from '../web/src/firstVault.js';
-import { verifyRelease } from './release.mjs';
+import { DEV, devnetDeployment } from '../web/src/devnet.js';
+import { verifyRelease, verifyDevnetRelease } from './release.mjs';
 
+const DEV_PROFILE = 'offhost-devnet';
 const PROFILE = 'offhost-mainnet';
 const MAINNET = 'mainnet-beta';
 const GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
@@ -29,7 +31,7 @@ export function requested(e, service = true) {
   const pinned = !absent(e, ['LPM_INSTANT_MARKET', 'LPM_INSTANT_CONFIG', 'LPM_BUILD_TOKEN_FILE', 'LPM_SIGN_TOKEN_FILE', 'LPM_PUBLIC_BOUNTIES']);
   const livePublic = service && e.LPM_CLUSTER === MAINNET;
   if (!selected && !pinned && !livePublic) return false;
-  ensure(service && e.LPM_PROFILE === PROFILE, 'the dedicated service profile is required');
+  ensure(service && [PROFILE,DEV_PROFILE].includes(e.LPM_PROFILE), 'the dedicated service profile is required');
   return true;
 }
 
@@ -66,7 +68,17 @@ export function validateEnrollment(role, e, a, host) {
     host.euid === host.uid && !host.dockerGroup && !host.rootfulSocket, 'unapproved service identity');
   ensure(hex(a.build_host) && hex(a.sign_host) && a.build_host !== a.sign_host &&
     a[role + '_host'] === host.machine, 'separate approved machines required');
-  ensure(e.LPM_PROFILE === PROFILE && e.LPM_CLUSTER === MAINNET && e.LPM_ALLOW === 'open' &&
+  const dev = e.LPM_PROFILE === DEV_PROFILE;
+  if (dev) {
+    ensure(a.cluster===DEV.cluster && e.LPM_CLUSTER===DEV.cluster && e.LPM_ALLOW==='open' &&
+      a.market===DEV.market && e.LPM_MARKET===DEV.market && a.config===DEV.config && e.LPM_CONFIG===DEV.config &&
+      a.api===DEV.api && a.receipt===DEV.receipt && e.LPM_BACKEND_KEY===DEV.receipt &&
+      a.digest===DEV.digest && e.LPM_REVEAL==='300' && e.LPM_REFUSE_AFTER==='600' &&
+      !a.post && !a.public_bounties &&
+      absent(e,['LPM_INSTANT_MARKET','LPM_INSTANT_CONFIG','LPM_PUBLIC_BOUNTIES','LPM_VAULT_POST']),
+      'wrong devnet deployment');
+  } else {
+  ensure((!a.cluster || a.cluster===MAINNET) && e.LPM_PROFILE === PROFILE && e.LPM_CLUSTER === MAINNET && e.LPM_ALLOW === 'open' &&
     pub(a.market) && pub(a.config) && a.market !== a.config && pub(a.receipt) &&
     a.market === e.LPM_MARKET && a.market === e.LPM_INSTANT_MARKET &&
     a.config === e.LPM_CONFIG && a.config === e.LPM_INSTANT_CONFIG &&
@@ -79,10 +91,11 @@ export function validateEnrollment(role, e, a, host) {
   ensure(post === (e.LPM_VAULT_POST || null) && (!post ||
     typeof post === 'string' && post.length <= 88 && C.b58dec(post,64).some(Boolean)) &&
     (e.LPM_SEND !== '1' || post), 'approved public funding transaction required');
+  }
   ensure(secureOrigin(a.api) && a.api === e.LPM_API && secureOrigin(e.LPM_RPC, false), 'unapproved service origin');
   ensure(e.LPM_ENV === a.environment && a.environment === FIRST.environment &&
     typeof a.digest === 'string' && a.digest.startsWith('sha256:') && hex(a.digest.slice(7)) &&
-    a.digest === host.envDigest && e.LPM_IMAGE === IMAGE + a.digest, 'wrong environment or image');
+    a.digest === host.envDigest && e.LPM_IMAGE === (dev ? DEV.digest : IMAGE + a.digest), 'wrong environment or image');
   ensure(e.DOCKER_HOST === 'unix:///run/user/' + host.uid + '/docker.sock', 'local rootless Docker socket required');
   ensure(absent(e, ['LPM_TOKEN', 'LPM_TOKEN_FILE', 'LPM_CHAIN_FIXTURE', 'LPM_ONCE', 'LPM_OTHER_CLUSTER',
     'LPM_OTHER_RPC', 'LPM_LOCK', 'LPM_LOCKED', 'LPM_CGROUP', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'DOCKER_TLS',
@@ -153,7 +166,10 @@ function runtime(e, uid) {
     return JSON.parse(r.stdout);
   }
   const info = probe(['info', '--format', '{{json .}}']);
-  const digests = probe(['image', 'inspect', '--format', '{{json .RepoDigests}}', e.LPM_IMAGE]);
+  // A local OCI import preserves the content ID but may lose the registry tag.
+  const digests = e.LPM_PROFILE===DEV_PROFILE
+    ? [probe(['image','inspect','--format','{{json .Id}}',DEV.digest])]
+    : probe(['image', 'inspect', '--format', '{{json .RepoDigests}}', e.LPM_IMAGE]);
   const runtimePath = validateRuntime(info, digests, e.LPM_IMAGE);
   trusted(runtimePath);
   accessSync(runtimePath, constants.X_OK);
@@ -192,8 +208,9 @@ export function localProfile(role, e, { service = true, sandbox = false } = {}) 
     ensure(process.platform === 'linux', 'Linux required');
     const uid = process.getuid(), euid = process.geteuid();
     ensure(uid > 0 && uid === euid, 'unprivileged account required');
-    trusted(APPROVAL);
-    const approval = JSON.parse(readFileSync(APPROVAL, 'utf8'));
+    const path=e.LPM_PROFILE===DEV_PROFILE ? '/etc/lean-proof-devnet/approval.json' : APPROVAL;
+    trusted(path);
+    const approval = JSON.parse(readFileSync(path, 'utf8'));
     const machine = machineDigest(readFileSync('/etc/machine-id', 'utf8').trim());
     const groups = readFileSync('/etc/group', 'utf8').split('\n').map(line => line.split(':'));
     const dockerGroup = groups.some(([name, , gid]) => name === 'docker' && process.getgroups().includes(Number(gid)));
@@ -210,6 +227,12 @@ export function localProfile(role, e, { service = true, sandbox = false } = {}) 
 
 export function validateRole(profile, roleInfo, service, genesis) {
   const { approval: a, role } = profile;
+  if (a.cluster===DEV.cluster) {
+    ensure(roleInfo?.role===role && roleInfo.cluster===DEV.cluster && roleInfo.market_program===DEV.market &&
+      roleInfo.config===DEV.config && devnetDeployment(service) && genesis===DEV.genesis,
+      'devnet worker role or deployment mismatch');
+    return;
+  }
   ensure(roleInfo?.role === role && roleInfo.cluster === MAINNET && roleInfo.market_program === a.market &&
     roleInfo.config === a.config && service?.cluster === MAINNET && service.market_program === a.market &&
     service.config === a.config && service.receipt_key === a.receipt && service.checking === 'open' &&
@@ -223,7 +246,10 @@ export async function connect(profile, e) {
     ensure(/^[A-Za-z0-9_-]{43,192}$/.test(token), 'invalid role token');
     const api = C.api(profile.approval.api, token, profile.role);
     validateRole(profile, await api.role(), await api.config(), await C.rpc(e.LPM_RPC, 'getGenesisHash', []));
-    await verifyRelease((m,p)=>C.rpc(e.LPM_RPC,m,p),profile.approval.market,
+    if (e.LPM_PROFILE===DEV_PROFILE) {
+      if (profile.role==='sign') ensure(C.b58enc(C.loadKey(e.LPM_KEY).pub)===DEV.checker, 'devnet checker mismatch');
+      await verifyDevnetRelease((m,p)=>C.rpc(e.LPM_RPC,m,p));
+    } else await verifyRelease((m,p)=>C.rpc(e.LPM_RPC,m,p),profile.approval.market,
       {bytes:FIRST.marketBytes,sha256:FIRST.marketSha256});
     return api;
   } catch { throw new Error('offhost: backend authentication or deployment verification failed'); }

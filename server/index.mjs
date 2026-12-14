@@ -41,6 +41,7 @@ import http from "node:http";
 import { workerAccess, workerRoute } from "./roles.mjs";
 import { FIRST } from "../web/src/firstVault.js";
 import * as Vault from "./vault.mjs";
+import { DEV } from "../web/src/devnet.js";
 import * as Directory from "./directory-vault.mjs";
 import * as Free from "./free-proofs.mjs";
 // Data-only readers. The server never invokes a checker or runs uploaded files.
@@ -101,12 +102,20 @@ const ENVS = (() => {
   for (const f of [env.ENVS_FILE, new URL("../checker/envs.json", import.meta.url).pathname]) if (f && existsSync(f)) try { return JSON.parse(readFileSync(f, "utf8")); } catch {}
   return [{ name: "lean-4.36.0-kit-0.2.0", digest: null, contents: "Lean 4.36.0, lean-solana-kit v0.2.0 (Kit, Spec), lean-svm 0b534f9" }];
 })().map((e) => ({ ...e, env_hash: e.env_hash || (e.digest ? String(e.digest).replace(/^sha256:/, "") : null) }));
-const approved = access.scoped ? Vault.admission(MARKET,CONFIG,ENVS,env.LPM_VAULT_POST) : null;
+// The legacy devnet market has a nonzero veto window and its own receipt signer.
+if (access.devnet && (receiptKey.publicKey!==DEV.receipt || !ENVS.some(e=>e.name===DEV.environment && e.digest===DEV.digest)))
+  throw Error("Devnet deployment pins do not match.");
+const approved = access.scoped && !access.devnet ? Vault.admission(MARKET,CONFIG,ENVS,env.LPM_VAULT_POST) : null;
 const workerHealth = approved ? Vault.workerHealth(approved,env.LPM_OPEN_SUBMISSIONS) : null;
 const indexRPC = access.scoped ? Vault.finalized(RPC) : RPC;
 if (!MARKET || !CONFIG) console.log("MARKET_PROGRAM and MARKET_CONFIG are not set: nothing is indexed");
 
 const now = () => Math.floor(Date.now() / 1000);
+const devPoll = {build:0,sign:0};
+function devReady() {
+  return access.devnet && now()-S.indexedAt < 120 && S.config && M.checkerAt(S.config,now())===DEV.checker &&
+    Object.values(devPoll).every(t=>t>0 && now()-t < 180);
+}
 const directory = Directory.policy(env.LPM_PUBLIC_BOUNTIES, approved, LISTING.sol);
 const publicHealth = directory ? Directory.health(env.LPM_OPEN_SUBMISSIONS, now) : null;
 const refuse = (status, message) => Object.assign(new Error(message), { status, visitor: true });
@@ -530,6 +539,7 @@ function configView() {
     ...(approved ? {instant:Vault.publicStatus(approved,vaultReady(),vaultReady(true))} : {}),
     ...(directory && { directory:{ version:1, minimum_sol:String(Directory.MINIMUM),
       free_version:1, free_enabled:freeAvailable(), posting_enabled:acceptingStatements(), submission_enabled:online(), reveal_enabled:online(true) } }),
+    ...(access.devnet && {devnet:{version:1,submission_enabled:!!devReady(),posting_enabled:!!devReady(),reveal_enabled:true}}),
     ...(access.archived ? {archived:true} : {}),
     checking: S.allow === null ? "open" : "allow-list", waiting_note: access.archived ? "Devnet archive. Submissions are paused." : S.allow === null ? null : WAITING,
     farm: FARMS.config(), receipt_key: receiptKey.publicKey, checker_commit: S.records.at(-1)?.checker_commit ?? null, indexed_through: S.indexedAt, records: S.records.length };
@@ -705,6 +715,20 @@ async function postStatement(bytes, wallet = null, signature = null) {
     if (!M.isKey(wallet) || sig?.length !== 64 || !verify58(wallet, uploadMessage(pkg.statementHash), sig)) throw refuse(400, "X-Signature is not X-Wallet's signature over this package's upload message");
   }
   const preflightFull = () => [...S.jobs.values()].filter(j=>j.type==="preflight" && j.state!=="done").length >= 8;
+  if (access.devnet) {
+    if (pkg.meta.cluster!==DEV.cluster || pkg.meta.env!==DEV.environment)
+      throw refuse(400,"Use the published devnet environment and a devnet statement.");
+    if (!wallet || !signature) throw refuse(403,"Sign the devnet statement upload with your wallet.");
+    if (!devReady()) throw refuse(503,"Devnet verification is starting. Retry shortly.");
+    if (!S.statements.has(pkg.statementHash)) {
+      if (!attempt("devnet|"+wallet,6) || !attempt("devnet-preflight",24) || preflightFull())
+        throw refuse(429,"The devnet queue is busy. Try again later.");
+      if (pkg.meta.program) {
+        const target=await indexRPC.call("getAccountInfo",[pkg.meta.program,{encoding:"base64",dataSlice:{offset:0,length:0}}]);
+        if (!target?.value?.executable) throw refuse(400,"Use a deployed devnet program address.");
+      }
+    }
+  }
   if (custom && !S.statements.has(pkg.statementHash)) {
     // Global capacity protects paid reveals even if wallets rotate. The same
     // manifest reuses its stored archive and job instead of starting a build.
@@ -823,7 +847,7 @@ function takeJobs(role, limit, supportsDirectory = false, supportsFree = false) 
   const t = now(), out = [];
   // New statement checks cannot outrank reveals backed by paid commitments.
   const priority = j => j.type==="proof" ? 2 : j.type==="preflight" ? 1 : 0;
-  const queue = directory ? [...S.jobs.values()].sort((a,b)=>priority(a)-priority(b)) : S.jobs.values();
+  const queue = (directory || access.devnet) ? [...S.jobs.values()].sort((a,b)=>priority(a)-priority(b)) : S.jobs.values();
   for (const j of queue) {
     if (out.length >= limit) break;
     if (j.type==="proof" && !supportsFree) continue;
@@ -1039,6 +1063,7 @@ async function relay(body, ip, cluster = CLUSTER) {
   if (!body || Array.isArray(body) || typeof body.method !== "string") return fail(null, "one JSON-RPC request at a time");
   const { method, params = [], id } = body;
   if (!Array.isArray(params)) return fail(id, "params: an array", -32602);
+  if (access.devnet && method==="sendTransaction" && cluster!==DEV.cluster) return fail(id,"Devnet only.");
   if (access.archived && method==="sendTransaction") return fail(id,"The devnet archive is read-only.");
   if (!ALLOWED.has(method)) return fail(id, `${String(method).slice(0, 40)} is not passed on here`);
   // the other cluster is relayed only for the reference farm deployed there (its page's reads and transactions)
@@ -1135,13 +1160,13 @@ async function route(req, res, url, ip) {
     if (p.startsWith("/internal/")) return send(res,404,{ error:"not found" });
     if (!get && p!=="/api/rpc") return send(res,403,{ error:"The devnet archive is read-only." });
   }
-  if (p === "/health") return send(res, 200, { ok: true, indexed_through: S.indexedAt, bounties: S.bounties.size, records: S.records.length, programs: DIR.size(), ...(!approved && !access.archived && { upstream: RPC.host }) });
+  if (p === "/health") return send(res, 200, { ok: true, indexed_through: S.indexedAt, bounties: S.bounties.size, records: S.records.length, programs: DIR.size(), ...(!access.scoped && !access.archived && { upstream: RPC.host }) });
   // Expose only Directory reads and listing requests on the mainnet API. No relay.
   if (approved && (/^\/api\/(?:treasury|farms|faucet|rpc)(?:\/|$)/.test(p) ||
       (!directory && /^\/api\/programs(?:\/|$)/.test(p))))
     return send(res,404,{error:"not found"});
   if (p.startsWith("/api/") && get && p !== "/api/rpc" && tooMany(ip, "api", 600)) return send(res, 429, { error: "too many requests: wait a minute" });
-  if (p === "/api/config" && get) return send(res, 200, configView(), "application/json", approved ? "no-store" : "public, max-age=10");
+  if (p === "/api/config" && get) return send(res, 200, configView(), "application/json", access.scoped ? "no-store" : "public, max-age=10");
   if (board && p === "/api/invariants") {
     if (get) return send(res,200,board.list(q));
     if (req.method !== "POST") return send(res,405,{error:"Use GET or POST."});
@@ -1345,6 +1370,7 @@ async function route(req, res, url, ip) {
     if (p === "/internal/jobs" && get) {
       const role = q.get("role");
       if (role !== "build" && role !== "sign") return send(res, 400, { error: "role=build|sign" });
+      if (access.devnet) devPoll[role]=now();
       workerHealth?.poll(role,req.headers["x-vault-post"],req.headers["x-vault-checker"]);
       const version = req.headers["x-directory-version"];
       publicHealth?.poll(role, version, req.headers["x-directory-checker"], req.headers["x-directory-preflight"]);
@@ -1407,17 +1433,17 @@ const server = http.createServer({ requestTimeout: 0, headersTimeout: 20000, con
     await route(req, res, url, ip);
   } catch (e) {
     if (e?.visitor) return send(res, e.status || 400, { error: e.message });
-    if (approved) console.log("Vault request failed.");
+    if (access.scoped) console.log("Proof request failed.");
     else if (e?.code !== "ECONNRESET" && e?.code !== "ERR_STREAM_PREMATURE_CLOSE") console.log(`${req.method} ${String(req.url).slice(0, 120)}:`, e?.message || e);
     if (res.headersSent) res.destroy(); else send(res, 500, { error: "internal error" });
   }
 });
 server.timeout = 120000;
 server.on("clientError", (_e, socket) => { if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\n\r\n", () => socket.destroy()); else socket.destroy(); });
-process.on("unhandledRejection", (e) => console.log("unhandled:", approved || access.archived ? "operation failed" : e?.message || e));
+process.on("unhandledRejection", (e) => console.log("unhandled:", access.scoped || access.archived ? "operation failed" : e?.message || e));
 
 replay();
-server.listen(PORT, () => console.log(approved ? "Dedicated vault service started" : access.archived ? "Read-only archive started" : `lean-proof-market backend on :${PORT}, ${CLUSTER}, upstream ${RPC.host}, receipt key ${receiptKey.publicKey}, checking ${S.allow === null ? "open" : `by allow-list (${S.allow.size} wallets${ALLOW_FIXED ? ", fixed" : ""})`}`));
+server.listen(PORT, () => console.log(access.scoped ? "Dedicated proof service started" : access.archived ? "Read-only archive started" : `lean-proof-market backend on :${PORT}, ${CLUSTER}, upstream ${RPC.host}, receipt key ${receiptKey.publicKey}, checking ${S.allow === null ? "open" : `by allow-list (${S.allow.size} wallets${ALLOW_FIXED ? ", fixed" : ""})`}`));
 if (MARKET && CONFIG) { keepIndexing(); setInterval(keepIndexing, POLL_MS); }
 if (!access.scoped && !access.archived) startCranks({ S, RPC, M, MARKET, CONFIG, TREASURY, TCONFIG, CLUSTER, env });
-if (directory || !access.scoped) DIR.start(Number(env.PROGRAMS_TICK || 3000));
+if (directory || access.devnet || !access.scoped) DIR.start(Number(env.PROGRAMS_TICK || 3000));

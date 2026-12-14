@@ -24,10 +24,11 @@ Off.rejectHandoffHost();
 const profile = Off.localProfile('build', E);
 const A = profile ? await Off.connect(profile, E) : C.api(E.LPM_API ?? C.fail('LPM_API is not set'), C.apiToken());
 C.allowList(); // (stops here when LPM_ALLOW is not set)
-const a = profile?.approval;
-const pins = a && { cluster:E.LPM_CLUSTER, market:a.market, config:a.config,
+// Devnet retains its nonzero veto window and original Submit/Award format.
+const a = E.LPM_PROFILE==='offhost-mainnet' && profile?.approval;
+const pins = a ? { cluster:E.LPM_CLUSTER, market:a.market, config:a.config,
   envHash:a.digest.slice(7), post:a.post||null, receipt:a.receipt, reveal:revealWindow(E.LPM_CLUSTER,E.LPM_REVEAL),
-  directory:a.public_bounties === true, refuseAfter:Number(E.LPM_REFUSE_AFTER || 86400) };
+  directory:a.public_bounties === true, refuseAfter:Number(E.LPM_REFUSE_AFTER || 86400) } : null;
 const service = pins && {api:A,pins,rpc:(m,p)=>C.rpc(E.LPM_RPC,m,p)};
 for (;;) {
   let jobs = [], free = false;
@@ -56,7 +57,7 @@ for (;;) {
         for (let i = 0; ; i++) {
           try { sub = await C.submissionAllowed({ rpc: E.LPM_RPC, market: E.LPM_MARKET, fixture: E.LPM_CHAIN_FIXTURE }, job, arc); break; } catch (e) {
             if (i >= 14) throw e;
-            console.log(`job ${job.id} (${job.bounty} #${job.index}): chain: ${e.message}; again in 20 s`);
+            console.log(`job ${job.id} (${job.bounty} #${job.index}): chain: ${profile ? "read failed" : e.message}; again in 20 s`);
             await new Promise((r) => setTimeout(r, 20000));
           }
         }

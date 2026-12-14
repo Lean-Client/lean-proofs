@@ -12,7 +12,7 @@ import { FIRST } from '../web/src/firstVault.js';
 export function options(args,e) {
   const [role,flag] = args;
   if (!['build','sign'].includes(role) || args.length > 2 || (args.length === 2 && flag !== '--connected') ||
-      e.LPM_PROFILE !== 'offhost-mainnet' || ![undefined,'0'].includes(e.LPM_SEND))
+      !['offhost-mainnet','offhost-devnet'].includes(e.LPM_PROFILE) || ![undefined,'0'].includes(e.LPM_SEND))
     throw Error('Use an enrolled worker role with sending disabled.');
   return { role, connected:flag === '--connected' };
 }

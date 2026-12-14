@@ -38,6 +38,8 @@ import * as I from './instant.mjs';
 import * as D from './directory.mjs';
 import * as Proof from './proof.mjs';
 import * as Off from './offhost.mjs';
+import { verifyDevnetRelease } from './release.mjs';
+import { DEV } from '../web/src/devnet.js';
 import { runKernels } from './kernels.mjs';
 import { signerAvailability } from './availability.mjs';
 import * as Std from './standards.mjs';
@@ -420,12 +422,21 @@ export async function awardIfDue(bounty) {
   const r = acc.record, key = C.loadKey(E.LPM_KEY), live = cfg.rpc && !E.LPM_CHAIN_FIXTURE, rpc = (m, p) => C.rpc(cfg.rpc, m, p);
   // Never issue a free-standing Award for a zero-delay mainnet account,
   // even when a legacy signer was inadvertently pointed at the new deployment.
-  if (live && cfg.cluster === 'mainnet-beta') {
+  const devnet=E.LPM_PROFILE==='offhost-devnet';
+  if (devnet) {
+    if (!live || cfg.cluster!==DEV.cluster || cfg.market!==DEV.market || cfg.config!==DEV.config ||
+        C.b58enc(key.pub)!==DEV.checker || acc.checker!==DEV.checker || !C.verifySigned(acc))
+      C.fail('devnet award identity mismatch');
+    await verifyDevnetRelease(rpc);
+  }
+  if (live && (devnet || cfg.cluster === 'mainnet-beta')) {
     const account = (await rpc('getAccountInfo', [bounty, { encoding: 'base64', commitment: 'finalized' }]))?.value;
     if (account?.owner !== cfg.market || r.market !== cfg.market || r.config !== cfg.config || r.cluster !== cfg.cluster)
       return { status: 'not sent', reason: 'wrong market' };
     const data = Buffer.from(account.data[0], 'base64'), current = parseBounty(data);
-    if (current.config !== cfg.config || current.state !== 1 || data.readBigUInt64LE(200) === 0n)
+    if (current.config !== cfg.config || current.state !== 1 || data.readBigUInt64LE(200) === 0n ||
+        (devnet && (current.statement_hash!==r.statement_hash || current.env_hash!==r.env_hash ||
+          current.submissions<=r.index || data.readBigUInt64LE(200)!==60n)))
       return { status: 'not sent', reason: 'not a delayed open bounty' };
   }
   const blockhash = live ? (await rpc('getLatestBlockhash', [{ commitment: 'finalized' }])).value.blockhash : '11111111111111111111111111111111';
@@ -486,7 +497,7 @@ async function serve() {
         health.free = free;
       }
       jobs = await A.jobs('sign', 1, health);
-    } catch (e) { console.error(service ? 'instant signer awaiting backend or finalized state' : e.message); }
+    } catch (e) { console.error(profile ? 'external signer awaiting backend or finalized state' : e.message); }
     for (const job of jobs) {
       if (job.type === 'proof') {
         if (!profile || !service || !free) continue;
@@ -535,7 +546,7 @@ async function serve() {
             if (a) console.log(`award ${out.record.bounty}: ${a.status}${a.index != null ? ` index ${a.index}` : ''}${a.reason ? ` (${a.reason})` : ''}${a.signature && a.status === 'sent' ? ` ${a.signature}` : ''}`);
           }
         }
-      } catch (e) { if (signed) unpublish(signed); console.error(service ? 'instant signer job pending recheck' : `job ${job.id}: ${e.message}`); }
+      } catch (e) { if (signed) unpublish(signed); console.error(profile ? 'external signer job pending recheck' : `job ${job.id}: ${e.message}`); }
       finally { rmSync(dir, { recursive: true, force: true }); head = null; }
     }
     if (E.LPM_ONCE && (service || jobs.length)) return; // tests: one batch of jobs, then exit
