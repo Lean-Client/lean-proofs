@@ -376,3 +376,16 @@ export async function postTx({ read, pin, sponsor, kind, statement, canonical, b
   if (amt > 0n) ixs.push(lean ? M.transferChecked({ source: mine, mint: pin.mint, dest: vault, owner: sponsor, amount: amt, decimals: cfg.leanDecimals }) : M.transfer({ from: sponsor, to: address, lamports: amt }));
   return { ixs, bounty: address, vault, canonical: !!canonical, config: cfg };
 }
+
+/** Check the exact bytes signed by the market's receipt authority. */
+export function verifyUploadReceipt(reply, signer, bounty, index, digest, deadline) {
+  try {
+    const uploaded=reply.receipt?.uploaded;
+    const expected=JSON.stringify({v:1,kind:"receipt",bounty,index,archive_sha256:digest,uploaded});
+    if (reply.signer!==signer || !Number.isSafeInteger(uploaded) || uploaded<=0 || uploaded>deadline ||
+        JSON.stringify(reply.receipt)!==expected) return false;
+    const enc=new TextEncoder();
+    const message=Uint8Array.of(255,...enc.encode("lean-proof-market receipt v1\n"),...M.sha256(enc.encode(expected)));
+    return ed25519.verify(M.b58decode(reply.signature),message,M.key(signer));
+  } catch { return false; }
+}

@@ -33,18 +33,25 @@ import * as LV from "./launchverify.js";
 import { pathOfHash, viewOfPath, TITLES, LAUNCH_TITLE, clientSite, directoryHome, presalesHome, ownsPath } from "./routes.js";
 
 globalThis.Buffer = globalThis.Buffer || Buffer;
-const cfg = window.LPM || {};
+import { DEV, devMarket } from "./devnet.js";
+import { devnetPath, devnetPage, devnetChrome, marketLink, devnetWallet, checkDevnetConfig } from "./devnetPage.js";
+
+// Only an explicit path on the proofs host can enter the devnet market.
+// Switching networks always reloads, dropping all transient wallet and market state.
+const devSite = devnetPage(location);
+const prefix = devSite ? "/devnet" : "";
+const cfg = devSite ? { ...window.LPM, api:DEV.api, cluster:DEV.cluster, markets:{devnet:devMarket} } : window.LPM || {};
 // launch.leanclient.app: the launch app on its own, mainnet only, every page a launch page; it asks no backend
 // (the launch pages read and build from the nodes in config.js), and the directory's pages are on the proofs site
 const LAUNCH_HOST = clientSite ? ownsPath(location.pathname,true) : /^launch\./.test(location.hostname);
-const walletPreference = clientSite ? "amm.wallet" : "lpm.wallet";
+const walletPreference = devSite ? "lpm.devnet.wallet" : clientSite ? "amm.wallet" : "lpm.wallet";
 const PROOFS_SITE = (cfg.site || "https://proofs.leanclient.app").replace(/\/$/, "");
 const API = (cfg.api || "").replace(/\/$/, "");
 // Only the explicit local test fixture reads its synthetic directory.
 const loopback = (location.hostname === "localhost" || location.hostname === "127.0.0.1") &&
   (!API || /^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/.test(API));
-const ARCHIVE = !!ACTIVE_VAULT || !loopback;
-const pinnedRelease = !LAUNCH_HOST && resolveVault(ACTIVE_VAULT,API);
+const ARCHIVE = !devSite && (!!ACTIVE_VAULT || !loopback);
+const pinnedRelease = !devSite && !LAUNCH_HOST && resolveVault(ACTIVE_VAULT,API);
 // Main-site API paths are mapped individually to the pinned public index.
 // Keep the market, program, receipt signer and statement checks identical.
 const release = clientSite && pinnedRelease ?
@@ -79,6 +86,10 @@ async function rawRpc(method, params, cluster = null) {
 }
 async function postGzip(path, bytes, headers = {}) {
   if (ARCHIVE) throw Error("Uploads are paused while the proof checker moves off-site.");
+  if (devSite) {
+    if (path==="/api/statements") checkDevnetConfig(await getJson("/api/config"),"posting_enabled");
+    else if (!/^\/api\/submissions\/[1-9A-HJ-NP-Za-km-z]{32,44}\/\d+\/archive$/.test(path)) throw Error("Only devnet proof uploads are available here.");
+  }
   const r = await fetch(API + path, { method: "POST", headers: { "Content-Type": "application/gzip", ...headers }, body: bytes, signal: AbortSignal.timeout(180000) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `the backend answered ${r.status}`);
@@ -172,6 +183,7 @@ function showWallets() {
         const r = await w.features["standard:connect"].connect();
         const acc = (r.accounts || w.accounts)[0];
         if (!acc) throw new Error("the wallet gave no account");
+        if (devSite) devnetWallet(acc);
         wallet = w; account = acc; user = new PublicKey(acc.address);
         store.set(walletPreference, w.name);
         $("walletDialog").close();
@@ -192,6 +204,10 @@ function walletLabel() {
 }
 function onWallet() {
   walletLabel();
+  if (devSite && $("submitDialog").open) {
+    if (user && !$("payee").value) $("payee").value = user.toBase58();
+    renderSubmit();
+  }
   if (!release) loadInvited().then(() => { if (viewOf()[0] === "post") renderPost(); });
   route();
 }
@@ -240,7 +256,7 @@ async function send(label, ixs, extra = [], cluster = null, direct = false, alt 
   const payer=user, owner=account, signer=wallet;
   const feature=signer.features["solana:signTransaction"];
   const current=()=>payer===user && owner===account && signer===wallet && account.address===payer.toBase58();
-  const busy = toast(label, direct ? "Simulating on Solana…" : "Waiting for your wallet to sign", "busy", null, true);
+  const busy = toast(label, direct || devSite ? "Simulating on Solana…" : "Waiting for your wallet to sign", "busy", null, true);
   try {
     const all = ixs.map((x) => (x instanceof TransactionInstruction ? x : toIx(x)));
     const sign=async transaction=>{
@@ -248,7 +264,15 @@ async function send(label, ixs, extra = [], cluster = null, direct = false, alt 
       return out.signedTransaction;
     };
     let signed;
-    if (direct) {
+    if (devSite) {
+      devnetWallet(owner);
+      if (on!==DEV.cluster || direct || PIN.market!==DEV.market || PIN.config!==DEV.config ||
+          !ixs.some(x=>x.programId===DEV.market) || await connection.getGenesisHash()!==DEV.genesis)
+        throw Error("Select the devnet bounty market. Nothing was sent.");
+      const tag=ixs.find(x=>x.programId===DEV.market)?.data[0];
+      checkDevnetConfig(await getJson("/api/config"), tag===2?"posting_enabled":tag===3?"submission_enabled":null);
+    }
+    if (direct || devSite) {
       signed=await prepareLaunch({payer,instructions:all,extra,alt,feature,connection,sign,current,
         preferV0:preferV0 || on!=="mainnet-beta",progress:()=>{busy.querySelector("span").textContent="Simulation passed. Review in your wallet";}});
     } else {
@@ -281,7 +305,8 @@ const marketOn = (cluster) => C.markets?.[cluster] ?? (cluster === C.cluster && 
 const realFunds = () => C.cluster === "mainnet-beta";
 /** A line for the top of every page that moves funds: which cluster this is, and what holds on it. */
 function marketNote() {
-  if (release) return `<div class="msg"><b>Mainnet</b> · Your activity across <a href="/bounties">proof bounties</a>.</div>`;
+  if (devSite) return '<div class="msg">Upload your proof within 5 minutes of committing it. After an award, anyone can release the payout after 60 seconds.</div>';
+  if (release) return `<div class="msg"><b>Mainnet</b> · Your activity across <a href="${prefix}/bounties">proof bounties</a>.</div>`;
   if (ARCHIVE) return `<div class="msg"><b>Devnet archive · test funds</b> Review past proofs or <a href="/agents#prompts">practice with an agent</a>. New submissions and funding are paused.</div>`;
   if (!marketOn(C.cluster)) return `<div class="msg warn">The bounty market is not deployed on ${esc(clusterName(C.cluster))} yet: there is nothing to fund or post here.</div>`;
   if (realFunds()) return `<div class="msg warn"><b>Mainnet: real funds.</b> A vault pays whoever the checker's signed verdict names, after the veto window; what you put in cannot be withdrawn before the bounty ends. Read a bounty's terms before funding it.</div>`;
@@ -321,16 +346,17 @@ function dropZone(label, input, onFile) {
 // ------------------------------------------------------------------ browse
 
 let bounties = [], loadedAt = 0;
-const filters = { state: ARCHIVE ? "closed" : "open", kind: "", token: "", small: false, q: "" };
+const filters = { state: ARCHIVE ? "closed" : "open", kind: "", token: "", small: devSite, q: "" };
 async function loadBounties(force = false) {
   if (!force && Date.now() - loadedAt < 8000) return bounties;
   bounties = (await getJson("/api/bounties")).bounties;
+  if (devSite) bounties=bounties.filter(b=>b.state==="closed" || !b.superseded && b.market===DEV.market);
   loadedAt = Date.now();
   // "canonical" is the chain's to say, not the backend's: the chip shows once the page has read the accounts itself
   const live = bounties.filter((b) => b.canonical && !b.superseded && b.chain_state);
   for (const b of bounties) b.canonical = false;
   if (live.length && PIN.market) V.verifyBounties({ read: chainRead, market: PIN.market, config: PIN.config, items: live.slice(0, 100).map((b) => ({ address: b.address, claim: claimOf(b) })) })
-    .then((m) => { for (const b of live) b.canonical = !!(m.get(b.address)?.ok && m.get(b.address).canonical); if (location.pathname === "/bounties") renderBrowse(); }).catch(() => {});
+    .then((m) => { for (const b of live) b.canonical = !!(m.get(b.address)?.ok && m.get(b.address).canonical); if (viewOf()[0] === "browse") renderBrowse(); }).catch(() => {});
   return bounties;
 }
 /** What the backend's bounty view claims of the account, for the page's own check against the chain (verify.js):
@@ -371,7 +397,7 @@ function rowHtml(b) {
     : b.directory && b.state === "open" && !b.submission_enabled ? "submissions paused"
     : b.receipts ? b.receipts+" contributor"+(b.receipts===1?"":"s")
     : b.listed || release ? "" : "below the listing minimum";
-  return `<a class="brow" href="/bounties/${esc(b.address)}">
+  return `<a class="brow" href="${prefix}/bounties/${esc(b.address)}">
     <div class="title"><b>${esc(titleOf(b))}</b><div class="meta">${kindChip(subjectOf(b))}${b.statement?.campaign ? `<span class="chip">${esc(b.statement.campaign)}</span>` : ""}
       ${b.canonical ? `<span class="chip" title="The one vault of this statement: its address follows from the statement">canonical vault</span>` : ""}${b.superseded ? `<span class="chip" title="A bounty of an earlier market program: it can still be paid out or refunded; nothing new is posted there">superseded</span>` : ""}
       ${b.program_id ? `<span>program <code>${esc(short(b.program_id))}</code></span>` : ""}${(b.statement?.flags || []).filter((f) => /^(TRIVIAL|REFUTED|CHAIN_DIFFERS)/.test(f)).map((f) => `<span class="flag bad">${esc(f)}</span>`).join("")}</div></div>
@@ -397,7 +423,7 @@ function renderBrowse() {
   const q = filters.q.toLowerCase();
   const list = bounties.filter((b) => (!filters.state || (b.state === filters.state && (filters.state !== "open" || current(b)))) && (!filters.kind || subjectOf(b) === filters.kind) && (!filters.token || b.kind === filters.token)
     && (filters.small || b.listed || b.state !== "open") && (!q || [titleOf(b), b.program_id, b.statement?.campaign, b.address].some((x) => String(x || "").toLowerCase().includes(q))));
-  $("blist").innerHTML = (ARCHIVE ? "" : marketNote()) + (list.length ? headRow + list.map(rowHtml).join("") : `<div class="empty-state">${loadedAt ? ARCHIVE && filters.state === "open" ? "No open bounties. Choose Closed for past examples." : "No bounty matches these filters." : "Loading bounties…"}</div>`);
+  $("blist").innerHTML = (ARCHIVE ? "" : marketNote()) + (list.length ? headRow + list.map(rowHtml).join("") : `<div class="empty-state">${loadedAt ? devSite && filters.state==="open" && !q && !live.length ? "No open devnet bounties yet. Open one for your program or choose Closed to see past proofs." : ARCHIVE && filters.state === "open" ? "No open bounties. Choose Closed for past examples." : "No bounty matches these filters." : "Loading bounties…"}</div>`);
 }
 for (const [id, k] of [["fState", "state"], ["fKind", "kind"], ["fToken", "token"]]) {
   $(id).onclick = (e) => { const b = e.target.closest("button"); if (!b) return; filters[k] = b.dataset.v; for (const x of $(id).children) x.setAttribute("aria-pressed", String(x === b)); renderBrowse(); };
@@ -413,7 +439,10 @@ $("fSmall").onchange = () => { filters.small = $("fSmall").checked; renderBrowse
 
 let cur = null; // { b, st }
 async function loadBounty(addr) {
+  if (devSite && !M.isKey(addr)) throw Error("Invalid devnet bounty address.");
   const b = await getJson(`/api/bounties/${addr}`);
+  if (devSite && (b.address!==addr || b.market!==DEV.market && b.state!=="closed"))
+    throw Error("This bounty belongs to an earlier market. Open a new devnet bounty.");
   let st = null;
   try { st = await getJson(`/api/statements/${b.statement_hash}`); } catch {}
   const chain = await chainCheck(b, st);
@@ -501,7 +530,7 @@ function renderBounty() {
   ].sort((x, y) => (y.t ?? 0) - (x.t ?? 0));
   const cmd = `curl -fo statement.tar.gz ${API || location.origin}/api/statements/${b.statement_hash}/package\nchecker/local-check.sh statement.tar.gz solution.tar.gz`;
   $("bounty").innerHTML = `
-    <a class="back" href="/bounties">← All bounties</a>
+    <a class="back" href="${prefix}/bounties">← All bounties</a>
     ${marketNote()}
     ${chain && (!chain.ok || filesBad) ? `<div class="msg bad"><b>This page does not match the chain. Do not fund it.</b> ${[...chain.problems, ...(chain.files?.problems || [])].map(esc).join("; ")}. The page read the bounty's account itself; what the backend shows for it differs, so nothing can be sent from here.</div>` : ""}
     <div class="bhead"><h1>${esc(meta?.title || titleOf(b))}</h1>
@@ -544,7 +573,7 @@ function renderBounty() {
           <div><span>${b.canonical ? "Posted by" : "Sponsor"}</span><b>${acctLink(b.sponsor)}${isSponsor ? ' <span class="chip">you</span>' : ""}</b></div>
           ${b.superseded ? `<div><span>Market program</span><b>${acctLink(b.market)} (superseded)</b></div>` : ""}
           <div><span>Program</span><b>${b.program_id ? acctLink(b.program_id) : "none named"}</b></div>
-          ${b.program_id ? `<div><span>In the directory</span><b><a href="/p/${esc(b.program_id)}/${esc(C.cluster)}">what is proven about it →</a></b></div>` : ""}
+          ${b.program_id && !devSite ? `<div><span>In the directory</span><b><a href="/p/${esc(b.program_id)}/${esc(C.cluster)}">what is proven about it →</a></b></div>` : ""}
           ${b.program_id ? `<div><span>Verified build</span><b id="osec">${C.cluster === "mainnet-beta" ? "checking…" : "mainnet only"}</b></div>` : ""}
           ${oc ? `<div><span>Program id</span><b><code class="wrap">${oc.programId ? esc(oc.programId) : "none"}</code></b></div>
           <div><span>Build hash</span><b><code class="wrap">${oc.buildHash ? esc(oc.buildHash) : "none"}</code></b></div>
@@ -668,6 +697,14 @@ $("subGo").onclick = () => runButton($("subGo"), async () => {
   if (ARCHIVE) return;
   if (!user) return askWallet();
   const b = sub.b, f = sub.file;
+  if (devSite && sub.index==null) {
+    const check=await chainCheck(b,cur?.st);
+    if (!check.ok || !check.files?.ok || !check.record?.ok || check.record.record.result!=="ok" ||
+        check.files.meta?.cluster!==DEV.cluster || check.onchain?.envHash!==DEV.digest.slice(7)) {
+      $("subInfo").textContent="The signed statement and its on-chain terms could not be verified. Refresh the bounty before submitting.";
+      return;
+    }
+  }
   let index = sub.index;
   if (index == null) {
     const payee = $("payee").value.trim();
@@ -698,6 +735,8 @@ $("subGo").onclick = () => runButton($("subGo"), async () => {
   for (let i = 0; ; i++) {
     try {
       const r = await postGzip(`/api/submissions/${b.address}/${index}/archive`, f.bytes);
+      if (devSite && !V.verifyUploadReceipt(r,DEV.receipt,b.address,index,f.sha256,now()+60))
+        throw Error("The upload receipt did not verify. Check the submission status before retrying.");
       subStep(4);
       $("subInfo").innerHTML = r.waiting ? `<div class="msg warn">Revealed as #${index} at ${date(r.receipt.uploaded)} and stored: ${esc(r.waiting)}.</div>`
         : `<div class="msg ok">Revealed as #${index} at ${date(r.receipt.uploaded)}. The checker builds it next; its verdict appears on the bounty page.</div>`;
@@ -705,7 +744,7 @@ $("subGo").onclick = () => runButton($("subGo"), async () => {
       setTimeout(() => { $("subGo").hidden = false; }, 4000);
       break;
     } catch (e) {
-      if (i >= 4 || !/index yet|busy|try again/i.test(e.message)) { $("subInfo").innerHTML = `<div class="msg bad">Upload failed: ${esc(e.message)}. Committed as #${index}: upload again before the reveal window closes.</div>`; sub.index = index; renderSubmit(); throw e; }
+      if (i >= (devSite?12:4) || !/index yet|busy|try again/i.test(e.message)) { $("subInfo").innerHTML = `<div class="msg bad">Upload failed: ${esc(e.message)}. Committed as #${index}: upload again before the reveal window closes.</div>`; sub.index = index; renderSubmit(); throw e; }
       await sleep(2500);
     }
   }
@@ -716,7 +755,7 @@ $("subGo").onclick = () => runButton($("subGo"), async () => {
 
 const post = { file: null, pkg: null, statement: null, pf: null, waiting: null, signed: false, token: "sol", polling: 0, canonical: null, exists: null };
 /** Is the bounty posted as its statement's canonical vault? The poster's choice, else yes for a standard-slot statement. */
-const postCanonical = () => post.canonical ?? !!post.pf?.standard;
+const postCanonical = () => post.canonical ?? (devSite || !!post.pf?.standard);
 /** The canonical vault's address for the chosen package and token, and whether an account is there already. */
 function canonicalOfPost() {
   const env = C.environments.find((e) => e.name === post.pkg?.meta.env);
@@ -730,30 +769,45 @@ async function lookCanonical() {
   try { const i = await connection.getAccountInfo(new PublicKey(c.address)); if (post.exists?.address === c.address) { post.exists.there = !!i && i.owner.toBase58() === PIN.market && !i.data.every((x) => x === 0); renderPost(); } } catch {}
 }
 function postStep(n) { [...$("postSteps").children].forEach((li, i) => { li.className = i < n ? "done" : i === n ? "now" : ""; }); }
-dropZone($("pkgDrop"), $("pkgFile"), async (file) => {
-  if (ARCHIVE) return;
+function resetPackage() {
+  post.polling++;
+  $("pkgInfo").textContent="";
   Object.assign(post, { file: null, pkg: null, statement: null, pf: null, waiting: null, signed: false });
   $("pfInfo").innerHTML = ""; $("terms").hidden = true;
+  renderPost();
+}
+async function selectPackage(file) {
+  if (ARCHIVE) return;
+  resetPackage();
+  const generation=post.polling;
   try {
     const f = await readFile(file, LIMITS.package);
     const pkg = await checkPackage(f.entries);
+    if (generation!==post.polling) return false;
     if (pkg.meta.cluster !== C.cluster) throw new Error(`bounty.json names ${pkg.meta.cluster}; this market runs on ${C.cluster}`);
     if (!C.environments.some((e) => e.name === pkg.meta.env)) throw new Error(`bounty.json: unknown environment "${pkg.meta.env}"`);
     Object.assign(post, { file: f, pkg });
     $("pkgInfo").innerHTML = `<div class="msg ok">${pkg.files.length} files · statement <code>${shortHash(pkg.statementHash)}</code> · ${pkg.buildHash ? "pins <b>program.so</b>: a bytecode statement" : "no program.so: a model-level statement"}</div>
       <div class="filelist">${pkg.files.map((x) => `<div><span>${esc(x.path)}</span><span>${x.data.length} B</span></div>`).join("")}</div>`;
     postStep(1);
-    await uploadPackage();
+    if (devSite) $("pfInfo").textContent="Sign the package to start the checker. This message moves no funds.";
+    else await uploadPackage();
   } catch (e) { $("pkgInfo").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; }
   renderPost();
-});
+  return !!post.pkg;
+}
+dropZone($("pkgDrop"), $("pkgFile"), selectPackage);
 /** Uploads the chosen package, signed by the connected wallet when it can sign a message (that signature is what
  * ties the package to a wallet for the checker's allow-list), then follows its preflight. */
 async function uploadPackage() {
   const f = post.file;
   $("pfInfo").innerHTML = `<div class="msg"><span class="spin"></span>${user && wallet?.features["solana:signMessage"] ? "Sign the upload in your wallet (a message, not a transaction)…" : "Uploading the package…"}</div>`;
-  const headers = await uploadSignature(post.pkg.statementHash);
+  const owner=user, statement=post.pkg.statementHash;
+  const headers = await uploadSignature(statement);
+  if (devSite && (!headers || user!==owner || f!==post.file))
+    throw Error("Sign the package with the connected devnet wallet to continue.");
   const r = await postGzip("/api/statements", f.bytes, headers || {});
+  if (devSite && (r.statement_hash!==statement || post.file!==f)) throw Error("The package changed. Check the selected file.");
   post.statement = r.statement_hash; post.signed = !!headers; post.waiting = r.waiting || null;
   pollPreflight(++post.polling);
 }
@@ -761,6 +815,18 @@ async function pollPreflight(n) {
   while (n === post.polling && post.statement) {
     try {
       const s = await getJson(`/api/statements/${post.statement}`);
+      if (n!==post.polling) return;
+      if (devSite && s.preflight) {
+        const config=V.checkConfig(PIN,(await chainRead([PIN.config]))[0]);
+        if (n!==post.polling) return;
+        const checked=V.checkRecord({text:s.preflight.record,signature:s.preflight.signature,config,kind:"preflight",
+          statementHash:post.pkg.statementHash,cluster:DEV.cluster,
+          onchain:{envHash:DEV.digest.slice(7),buildHash:post.pkg.buildHash}});
+        if (!checked.ok || !["ok","refused"].includes(checked.record.result)) throw Error("Preflight signature or terms did not verify.");
+        post.pf={...checked.record,hash:s.preflight.hash,subject:post.pkg.buildHash?"bytecode":"model"};
+        post.waiting=null;
+        break;
+      }
       if (s.preflight) { post.pf = { ...JSON.parse(s.preflight.record), hash: s.preflight.hash, subject: s.subject }; post.waiting = null; break; }
       post.waiting = s.waiting || null;
       if (s.waiting) {
@@ -777,6 +843,7 @@ async function pollPreflight(n) {
 }
 function postBlock() {
   const pf = post.pf;
+  if (devSite && !pf) return "the preflight";
   if (!pf) return post.waiting ? null : "the preflight"; // a waiting statement can be posted without a preflight
   if (pf.result === "refused") return "refused";
   if (pf.subject === "bytecode" && pf.chain_match === "differs") return "chain";
@@ -792,6 +859,9 @@ function renderPost() {
     $("terms").hidden = !!postBlock();
   }
   if (!post.pkg) { go.disabled = true; go.textContent = "Choose a package"; return; }
+  if (devSite && !post.statement) {
+    go.disabled=false; go.textContent=user?"Sign and check package":"Connect a devnet wallet"; return;
+  }
   if (postBlock()) { go.disabled = true; go.textContent = postBlock() === "the preflight" ? "Waiting for the preflight" : "This statement cannot be posted"; return; }
   postStep(3);
   const amt = parseUnits($("tAmount").value, post.token), exp = Math.floor(new Date($("tExpiry").value).getTime() / 1000);
@@ -800,7 +870,7 @@ function renderPost() {
   $("tExpiryField").hidden = canon;
   if (canon) lookCanonical();
   const there = canon && post.exists?.address === c?.address ? post.exists.there : null;
-  $("tFacts").innerHTML = `${canon ? `<div><span>Canonical vault</span><b>${c ? `<code title="${esc(c.address)}">${short(c.address)}</code>` : "–"}${there ? ` · <a href="/bounties/${esc(c.address)}?fund">already open: fund it →</a>` : ""}</b></div>
+  $("tFacts").innerHTML = `${canon ? `<div><span>Canonical vault</span><b>${c ? `<code title="${esc(c.address)}">${short(c.address)}</code>` : "–"}${there ? ` · <a href="${prefix}/bounties/${esc(c.address)}?fund">already open: fund it →</a>` : ""}</b></div>
       <div><span>Expiry</span><b>${span(C.term || 0)} after posting (the market's term; not yours to choose)</b></div>` : ""}
     <div><span>Rent (bounty${post.token === "lean" ? " and vault" : ""})</span><b>${fmt(rent, "sol", 6)} SOL, returned to you when the bounty is closed</b></div>
     <div><span>Grace after expiry</span><b>${span(C.grace || 0)}</b></div><div><span>Veto window</span><b>${span(C.delay || 0)}</b></div>
@@ -818,6 +888,13 @@ $("tVault").onclick = (e) => { const b = e.target.closest("button"); if (!b) ret
 $("postGo").onclick = () => runButton($("postGo"), async () => {
   if (ARCHIVE) return;
   if (!user) return askWallet();
+  if (devSite && !post.statement) {
+    try { devnetWallet(account); await uploadPackage(); }
+    catch(e) { $("pfInfo").textContent=e.message; }
+    finally { setTimeout(renderPost,0); }
+    return;
+  }
+  if (devSite && postBlock()) return;
   const amt = parseUnits($("tAmount").value, post.token), expiry = Math.floor(new Date($("tExpiry").value).getTime() / 1000);
   const env = C.environments.find((e) => e.name === post.pkg.meta.env);
   if (!env?.env_hash) { toast("The environment's digest is not published yet", "", "bad"); return; }
@@ -868,13 +945,13 @@ async function renderMine() {
   const funded = list.flatMap((b) => (b.mine.receipts || []).map((r) => ({ b, r })));
   const fundedHtml = `<div class="sec" style="margin-top:0"><h2>Vaults you funded</h2><div class="card panel">${funded.length ? `<table class="t"><thead><tr><th>bounty</th><th>you put in</th><th>state</th><th></th></tr></thead><tbody>${funded.map(({ b, r }) => {
     const can = b.chain_state === "refunding" || b.chain_state === "paid" || (b.chain_state === "open" && b.refund_at != null && now() >= b.refund_at);
-    return `<tr><td><a href="/bounties/${b.address}">${esc(titleOf(b))}</a></td><td class="num">${amount(r.amount, b.kind)}</td><td>${pill(b.chain_state || b.state)}</td>
-      <td>${can ? `<a class="smallbtn" style="text-decoration:none" href="/bounties/${b.address}">${b.chain_state === "paid" ? "Close receipt" : "Take back"}</a>` : b.refund_at ? `<small class="note">refundable ${clock(b.refund_at)} if unawarded</small>` : ""}</td></tr>`; }).join("")}</tbody></table>`
+    return `<tr><td><a href="${prefix}/bounties/${b.address}">${esc(titleOf(b))}</a></td><td class="num">${amount(r.amount, b.kind)}</td><td>${pill(b.chain_state || b.state)}</td>
+      <td>${can ? `<a class="smallbtn" style="text-decoration:none" href="${prefix}/bounties/${b.address}">${b.chain_state === "paid" ? "Close receipt" : "Take back"}</a>` : b.refund_at ? `<small class="note">refundable ${clock(b.refund_at)} if unawarded</small>` : ""}</td></tr>`; }).join("")}</tbody></table>`
     : `<p class="note">No open receipt for this wallet. When you fund a vault, what you put in is listed here until it is paid out or refunded.</p>`}</div></div>`;
-  $("mine").innerHTML = `${marketNote()}${fundedHtml}<div class="sec"><h2>Bounties you posted</h2><div class="blist">${posted.length ? headRow + posted.map(rowHtml).join("") : `<div class="empty-state">None yet. ${ARCHIVE ? "" : '<a href="/bounties/post" style="color:var(--accent)">Post one</a>.'}</div>`}</div></div>
+  $("mine").innerHTML = `${marketNote()}${fundedHtml}<div class="sec"><h2>Bounties you posted</h2><div class="blist">${posted.length ? headRow + posted.map(rowHtml).join("") : `<div class="empty-state">None yet. ${ARCHIVE ? "" : '<a href="${prefix}/bounties/post" style="color:var(--accent)">Post one</a>.'}</div>`}</div></div>
     <div class="sec"><h2>Your proofs</h2><div class="card panel">${claims.length ? `<table class="t"><thead><tr><th>bounty</th><th>#</th><th class="hide-s">committed</th><th>status</th><th></th></tr></thead><tbody>${claims.map(({ b, s }) => `<tr>
-      <td><a href="/bounties/${b.address}">${esc(titleOf(b))}</a></td><td class="num">#${s.index}</td><td class="hide-s">${rel(s.time)}</td><td>${pill(s.status)}${s.status === "committed" ? `<br><small class="note">reveal ${clock(s.reveal_by)}</small>` : ""}</td>
-      <td>${s.status === "committed" && s.reveal_by > now() ? `<a class="smallbtn" style="text-decoration:none" href="/bounties/${b.address}">Upload</a>` : s.status === "awarded" || s.status === "paid" ? amount(b.reward, b.kind) : ""}</td></tr>`).join("")}</tbody></table>` : `<p class="note">You have not committed a proof from this wallet.</p>`}</div></div>`;
+      <td><a href="${prefix}/bounties/${b.address}">${esc(titleOf(b))}</a></td><td class="num">#${s.index}</td><td class="hide-s">${rel(s.time)}</td><td>${pill(s.status)}${s.status === "committed" ? `<br><small class="note">reveal ${clock(s.reveal_by)}</small>` : ""}</td>
+      <td>${s.status === "committed" && s.reveal_by > now() ? `<a class="smallbtn" style="text-decoration:none" href="${prefix}/bounties/${b.address}">Upload</a>` : s.status === "awarded" || s.status === "paid" ? amount(b.reward, b.kind) : ""}</td></tr>`).join("")}</tbody></table>` : `<p class="note">You have not committed a proof from this wallet.</p>`}</div></div>`;
 }
 
 async function renderChecker() {
@@ -893,7 +970,7 @@ async function renderChecker() {
   $("ckLog").innerHTML = recs.records.length ? `<table class="t"><thead><tr><th>when</th><th>kind</th><th>about</th><th>result</th><th></th></tr></thead><tbody>${recs.records.slice().reverse().map((r) => {
     const p = JSON.parse(r.record);
     return `<tr><td class="num">${date(p.finished || r.at)}</td><td><span class="chip">${esc(r.kind)}</span></td>
-      <td>${r.kind === "check" ? `<a href="/bounties/${esc(r.bounty)}">${esc(title(r.bounty))}</a> #${r.index}` : esc(stTitle(r.statement_hash))}</td>
+      <td>${r.kind === "check" ? `<a href="${prefix}/bounties/${esc(r.bounty)}">${esc(title(r.bounty))}</a> #${r.index}` : esc(stTitle(r.statement_hash))}</td>
       <td>${r.kind === "preflight" ? (p.result === "ok" ? '<span class="pill accepted">ok</span>' : pill("refused")) : pill(r.result)}</td>
       <td><button class="linkbtn" data-record="${r.hash}"><code>${r.hash.slice(0, 10)}</code></button>${r.log_sha256 ? ` · <a href="${api}/api/logs/${r.log_sha256}" target="_blank" rel="noopener">log</a>` : ""}</td></tr>`; }).join("")}</tbody></table>` : `<p class="note">No records yet.</p>`;
 }
@@ -1561,16 +1638,18 @@ function syncPaidView(view,arg,selected=null) {
 
 // Pages are paths (routes.js); a link of this site is followed here, without loading the page again.
 const viewOf = () => {
-  const view = viewOfPath(location.pathname, location.hash.slice(1), LAUNCH_HOST);
+  const view = viewOfPath(location.pathname.slice(prefix.length), location.hash.slice(1), LAUNCH_HOST);
+  if (devSite && !isMarketView(view[0])) return ["browse",null];
   if (!release && ["free","invariants"].includes(view[0])) return ["dir",null];
   return ARCHIVE && !release && view[0] === "post" ? ["browse",null] : view;
 };
 /** A link posted before the pages had paths (`/#farm/…`, `/#b/…`) becomes the path it now is. */
 function oldLink() { const p = !LAUNCH_HOST && location.pathname === "/" ? pathOfHash(location.hash.slice(1)) : null; if (p) history.replaceState(null, "", p); }
 function arrived() { stopDirectoryStatus(); oldLink(); $("main").focus({ preventScroll: true }); if (viewOf()[0] !== "dir" || !viewOf()[1]) scrollTo(0, 0); route(); }
-function go(href) { history.pushState(null, "", href); arrived(); }
+function go(href) { history.pushState(null, "", devSite ? marketLink(href) : href); arrived(); }
 document.addEventListener("click", (e) => {
   const a = e.target.closest?.('a[href^="/"]');
+  if (a && devSite !== devnetPath(a.pathname)) return;
   if (a && (a.origin !== location.origin || clientSite && !ownsPath(a.pathname,LAUNCH_HOST))) return;
   if (a?.pathname === "/agents" || !a || a.hasAttribute("download") || a.target || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   e.preventDefault(); go(a.getAttribute("href"));
@@ -1592,7 +1671,7 @@ async function refreshView(force = false) {
       if (!cur || cur.b.address !== arg || force) await loadBounty(arg);
       if (viewOf()[0]==="bounty" && viewOf()[1]===arg) renderBounty();
     }
-    if (v === "mine") { positions.sync(); await renderMine(); }
+    if (v === "mine") { if(!devSite) positions.sync(); await renderMine(); }
     if (v === "checker") await renderChecker();
     if (v === "treasury") await renderTreasury();
     if (v === "post" && !release) renderPost();
@@ -1626,7 +1705,7 @@ function updateNetwork() {
   $("cluster").title = mainnet ? "Mainnet · real funds" : "Devnet · test tokens";
   const note = $("betaNote");
   note.hidden = !(isMarket && test);
-  note.textContent = note.hidden ? "" : ARCHIVE ? "Devnet archive · Test tokens only · Submissions paused" : `Devnet beta · Proof bounties use test tokens.${C.checking === "allow-list" ? " Proof checking is by invitation." : ""}`;
+  note.textContent = note.hidden ? "" : devSite ? "Solana devnet · Test funds only" : ARCHIVE ? "Devnet archive · Test tokens only · Submissions paused" : `Devnet beta · Proof bounties use test tokens.${C.checking === "allow-list" ? " Proof checking is by invitation." : ""}`;
 }
 function route() {
   $("boot").hidden = true;
@@ -1674,6 +1753,7 @@ function route() {
   for (const s of document.querySelectorAll(".view")) s.hidden = s.id !== `view-${v}`;
   const tab = LAUNCH_HOST ? ({ new: "lnew", mine: "lmine", check: "lcheck" }[String(arg || "").split("/")[0]] || "llist") : { post:"browse", bounty: "browse", program: "dir", amm:"dir", free:"dir" }[v] || v;
   if (clientSite && !LAUNCH_HOST) document.title = document.title.replace("Lean Proofs","Lean Client");
+  if (devSite) document.title = "Devnet · " + document.title;
   const activeTab = clientSite && v==="free" && !arg ? "free" : tab;
   for (const a of document.querySelectorAll(clientSite ? ".section-nav a" : ".tabs a")) {
     if (a.dataset.view === activeTab) a.setAttribute("aria-current", "page");
@@ -1776,6 +1856,7 @@ function launchChrome() {
     }
     if (!release && location.pathname === "/bounties/post") history.replaceState(null, "", "/bounties");
   }
+  if (devSite) devnetChrome($,selectPackage,resetPackage);
   oldLink();
   if (!release) await loadDirectoryConfig();
   route();
@@ -1795,7 +1876,13 @@ async function initDirectoryConfig() {
     } catch { directorySettings = null; }
     return;
   }
-  try { C = { ...C, ...(await getJson("/api/config")) }; } catch (e) { toast("The backend did not answer", e.message, "bad"); }
+  try {
+    const settings=await getJson("/api/config");
+    C = { ...C, ...(devSite ? checkDevnetConfig(settings) : settings) };
+  } catch (e) {
+    toast("The backend did not answer", e.message, "bad");
+    if (devSite) return;
+  }
   // the cluster is this site's (config.js), not the backend's: a backend of another cluster is said, and not believed
   if (cfg.cluster && C.cluster !== cfg.cluster) { toast("The backend serves another cluster", `It says ${C.cluster}; this site is for ${cfg.cluster}. The pages read and send on ${cfg.cluster} only; what the backend lists may not be there.`, "bad"); C.cluster = cfg.cluster; }
   // the market, its config and the $LEAN mint are the ones pinned in this site's config.js, whatever the backend
@@ -1815,5 +1902,5 @@ async function reconnect() {
   const last=store.get(walletPreference, "");
   const w = usable().find((x) => x.name === last);
   if (!w) return;
-  try { const r = await w.features["standard:connect"].connect({ silent: true }); const acc = (r.accounts || w.accounts)[0]; if (acc && !wallet && last===store.get(walletPreference,"")) { wallet = w; account = acc; user = new PublicKey(acc.address); onWallet(); } } catch {}
+  try { const r = await w.features["standard:connect"].connect({ silent: true }); const acc = (r.accounts || w.accounts)[0]; if (acc && !wallet && last===store.get(walletPreference,"")) { if(devSite) devnetWallet(acc); wallet = w; account = acc; user = new PublicKey(acc.address); onWallet(); } } catch {}
 }

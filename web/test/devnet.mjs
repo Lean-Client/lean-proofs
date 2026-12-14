@@ -26,3 +26,39 @@ for(const field of Object.keys(api)) assert.ok(!devnetDeployment({...api,[field]
 assert.ok(!devnetDeployment({...api,archived:true}));
 assert.ok(!devnetDeployment({...api,cluster:"mainnet-beta"}));
 console.log("Devnet market pins and deployed v2 format passed");
+
+import {devnetPage,devnetWallet,devnetStatement,marketLink,checkDevnetConfig} from "../src/devnetPage.js";
+import {bountyTools} from "../src/bountyMcp.js";
+import {gunzipSync} from "node:zlib";
+import {checkPackage,readTar,LIMITS} from "../src/pkg.js";
+const url=new URL("https://proofs.leanclient.app/devnet/bounties");
+assert.ok(devnetPage(url));
+for(const wrong of ["https://leanclient.app/devnet/bounties","https://proofs.leanclient.app/bounties?cluster=devnet","https://proofs.leanclient.app/devnetfake"]) assert.ok(!devnetPage(new URL(wrong)));
+assert.equal(marketLink("/bounties/post"),"/devnet/bounties/post");
+assert.equal(marketLink("/devnet/bounties/post"),"/devnet/bounties/post");
+assert.equal(marketLink("/proofs"),"/proofs");
+assert.throws(()=>devnetWallet({chains:["solana:mainnet"]}));
+devnetWallet({chains:["solana:devnet"]});
+assert.throws(()=>checkDevnetConfig(api,"posting_enabled"));
+const blob=await devnetStatement(DEV.market,"Test statement","Model","def Bounty.Target : Prop := True");
+const pkg=await checkPackage(readTar(gunzipSync(await blob.arrayBuffer()),{max:LIMITS.package.unpacked,files:LIMITS.package.files}));
+assert.equal(pkg.meta.cluster,"devnet");
+assert.equal(pkg.meta.env,DEV.environment);
+assert.equal(pkg.meta.program,DEV.market);
+await assert.rejects(()=>devnetStatement("invalid","Title","","test"));
+
+const live={...api,devnet:{...api.devnet,submission_enabled:true,posting_enabled:true,reveal_enabled:true}};
+const wallet=DEV.mint;
+const context={api:DEV.api,pins:{devnet:devMarket},cluster:"devnet",verify:{devnet:[]},devnet:true,
+  fetchFn:async url=>Response.json(url.endsWith("/config")?live:{wallet,checking:"open",allowed:true})};
+for(const [opt,writable] of [[{},true],[{devnet:false},false],[{api:"https://example.invalid"},false]]) {
+  const tools=bountyTools({...context,...opt});
+  const response=await tools.call("check_eligibility",{wallet});
+  const info=JSON.parse(response.content[0].text);
+  assert.equal(info.submission_enabled,writable);
+  assert.equal(info.reveal_enabled,writable);
+  assert.equal(info.test_funds,true);
+}
+live.checker=DEV.mint;
+assert.ok((await bountyTools(context).call("check_eligibility",{wallet})).isError);
+console.log("Devnet links, wallet, statement, worker and agent isolation passed");
