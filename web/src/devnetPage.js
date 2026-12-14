@@ -4,7 +4,7 @@ import {DEV,devnetDeployment} from "./devnet.js";
 
 export const devnetPath=path=>/^\/devnet(?:\/|$)/.test(path);
 export const devnetPage=where=>where.hostname==="proofs.leanclient.app" && devnetPath(where.pathname);
-export const marketLink=href=>/^\/(bounties|checker|treasury)(?:[/?#]|$)/.test(href)?"/devnet"+href:href;
+export const marketLink=href=>/^\/(bounties|checker|treasury|directory|proofs\/[0-9a-f]{64}|p)(?:[/?#]|$)/.test(href)?"/devnet"+href:href;
 export function checkDevnetConfig(c,action) {
   if (!devnetDeployment(c)) throw Error("Could not verify the devnet deployment. Refresh the page.");
   if (action && c.devnet[action]!==true) throw Error("Devnet checking is temporarily unavailable. Existing commitments can still be revealed.");
@@ -28,9 +28,32 @@ export function devnetChrome($,selectPackage,resetPackage) {
   options[1].textContent="Custom expiry";
   for (const a of document.querySelectorAll('a[href^="/"]')) a.setAttribute("href",marketLink(a.getAttribute("href")));
   $("sbOpen").hidden = false;
+  const submit=document.createElement("a");
+  submit.href="/devnet/directory/submit";
+  submit.textContent="Submit a free proof";
+  submit.dataset.view="free";
+  $("sbOpen").before(submit);
+  const tab=document.querySelector('.tabs [data-view="dir"]');
+  tab.href="/devnet/directory";
+  const freeTab=submit.cloneNode(true);
+  freeTab.textContent="Submit proof";
+  tab.after(freeTab);
+  const more=document.querySelector(".tabs .more-nav > div");
+  for(const a of document.querySelectorAll('.tabs > a[href^="https:"]')) more.append(a);
+  const main=document.createElement("a");
+  main.href="/";main.textContent="Mainnet directory";
+  more.prepend(main);
+  document.querySelector(".brand").href="/devnet/directory";
+  $("lpCluster").replaceChildren(new Option("Devnet",DEV.cluster));
+  $("lpCluster").disabled=true;
+  $("dCluster").hidden=true;
+  $("sbDirectoryLinks").hidden=false;
+  $("sbDirectoryLinks").querySelector('a[href="/invariants"]')?.remove();
+  document.querySelector("#view-dir h1").textContent="Devnet proof directory";
+  document.querySelector("#view-dir h1 + p").textContent="List a Solana devnet program or publish a Lean proof for free. Only bounties use test funds.";
   $("fSmall").checked = true;
   $("positions").hidden = true;
-  $("bLead").textContent="Test an invariant for your Solana program. Post a bounty or submit a Lean proof using devnet funds.";
+  $("bLead").textContent="Publish a proof without a bounty or use test SOL to reward a proof about your devnet program.";
   document.querySelector("#view-browse h1").textContent="Devnet bounties";
   document.querySelector("#view-post h1").textContent="Open a devnet bounty";
   document.querySelector("#view-post .explain p").textContent="Use your devnet program address and test funds. Sign the package first, then review the amount before funding.";
@@ -63,11 +86,11 @@ export function devnetChrome($,selectPackage,resetPackage) {
   guide.innerHTML=`<summary>Use an agent on devnet</summary>
     <p>Connect your MCP client to <code>https://proofs.leanclient.app/devnet/mcp</code>. In Claude Code, run</p>
     <pre>claude mcp add --transport http lean-proofs-devnet https://proofs.leanclient.app/devnet/mcp</pre>
-    <p>Ask for <code>list_bounties</code> and <code>get_bounty</code> with your devnet public address. Verify the statement and environment. Build your solution in isolation.</p>
+    <p>For unpaid proofs use <code>prepare_free_proof</code> and <code>get_free_proof</code>. Sign the two messages locally. No deposit or transaction is required.</p>
+    <p>For bounties ask for <code>list_bounties</code> and <code>get_bounty</code> with your devnet public address. Verify the statement and environment. Build your solution in isolation.</p>
     <p>Use <code>prepare_submission</code>, review and sign in your wallet, then call <code>get_submission</code> and <code>reveal_submission</code> with the exact archive within five minutes. Never share private keys.</p>`;
   agents.replaceWith(guide);
   $("bStats").hidden=true;
-  document.querySelector('[data-view="dir"]').textContent="Mainnet directory";
   $("watchCmd").closest(".sec").hidden=true;
   document.querySelector("#view-checker .how li:last-child span").textContent="The earliest accepted proof wins after earlier submissions resolve. The signer awards it automatically. Anyone can release the payout after the 60-second review window.";
 }

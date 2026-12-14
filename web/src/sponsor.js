@@ -7,6 +7,7 @@ import * as M from "./market.js";
 import * as V from "./verify.js";
 import { checkPackage, LIMITS } from "./pkg.js";
 import { FIRST } from "./firstVault.js";
+import { DEV_FREE } from "./devnet.js";
 import { directoryConfig, publicPin, matchesTerms, vaultTerms } from "./vaultRelease.js";
 import { verifyWalletResult } from "./vaultClient.js";
 
@@ -35,11 +36,11 @@ export function sol(n) {
 
 // Reproducible, regular files only. There are no user-controlled paths.
 // The archive is read back through the same parser as uploaded packages.
-export async function makePackage(program,title,description,source) {
-  requireThat(validAddress(program) && program !== M.SYSTEM, "Enter the mainnet program address.");
+export async function makePackage(program,title,description,source,release=null) {
+  requireThat(validAddress(program) && program !== M.SYSTEM, "Enter the program address.");
   requireThat(title.trim() && title.length <= 120, "Give the proof a short title.");
   requireThat(source.trim(), "Paste your Lean statement, including def Bounty.Target : Prop.");
-  const meta = {version:1,env:FIRST.environment,cluster:"mainnet-beta",program};
+  const meta = {version:1,env:FIRST.environment,cluster:release===DEV_FREE ? DEV_FREE.cluster : "mainnet-beta",program};
   return statementArchive(meta,title,description,source);
 }
 
@@ -73,7 +74,7 @@ async function gzipSources(files) {
 }
 
 export async function inspectStatement(release,program,file,readFile) {
-  requireThat(validAddress(program), "Enter the mainnet program address.");
+  requireThat(validAddress(program), "Enter the program address.");
   let archive, pkg;
   try {
     archive = await readFile(file,LIMITS.package);
@@ -82,7 +83,7 @@ export async function inspectStatement(release,program,file,readFile) {
     throw new SponsorError(String(err.message).slice(0,240));
   }
   requireThat(program !== M.SYSTEM && pkg.meta.cluster === release.cluster && pkg.meta.program === program && pkg.meta.env === FIRST.environment,
-    "Check bounty.json. It must name this program, mainnet-beta and "+FIRST.environment+".");
+    "Check bounty.json. It must name this program, "+release.cluster+" and "+FIRST.environment+".");
   const statement = {kind:M.SOL,programId:program,statementHash:pkg.statementHash,buildHash:pkg.buildHash,
     envHash:release.envHash,market:release.market,config:release.config};
   const vault = M.canonicalBounty(statement).address;
@@ -197,11 +198,19 @@ function programData(program,account,data) {
 }
 
 export function checkMarket(release,accounts) {
-  const [config,market,data,time] = accounts, pin = publicPin(release);
+  const [config,market,data,time] = accounts, pin = release===DEV_FREE ? DEV_FREE : publicPin(release);
   const c = V.checkConfig(pin,config);
-  requireThat(time?.data.length === 40 && time.owner === "Sysvar1111111111111111111111111111111111111", "Mainnet time is unavailable.");
+  requireThat(time?.data.length === 40 && time.owner === "Sysvar1111111111111111111111111111111111111", "Solana time is unavailable.");
   const now = Number(Buffer.from(time.data).readBigInt64LE(32));
   const bytes = programData(release.market,market,data);
+  if (release===DEV_FREE) {
+    // The legacy devnet checker config has separate admin and upgrade keys.
+    requireThat(Number.isSafeInteger(now) && now>0 && Math.abs(now-Date.now()/1000)<180 &&
+      bytes.length===DEV_FREE.bytes && digest(bytes)===DEV_FREE.sha256 &&
+      (!data.data[12] || M.b58encode(data.data.slice(13,45))==="APZHcFXNkypZEsgUDoR2G7BGNtjjFy98HBeaBpRRnv5B") &&
+      M.checkerAt(c,now)===DEV_FREE.checker, "Devnet checker, deployment or chain time changed.");
+    return {config:c,now};
+  }
   requireThat(Number.isSafeInteger(now) && now > 0 && Math.abs(now - Date.now()/1000) < 180 &&
     bytes.length >= FIRST.marketBytes && digest(bytes.subarray(0,FIRST.marketBytes)) === FIRST.marketSha256 &&
     !bytes.subarray(FIRST.marketBytes).some(Boolean) &&
@@ -245,7 +254,7 @@ export async function proofAccounts(release,read,selection) {
 
 function checkSubject({pkg,statement},subject,data) {
   const p = statement.programId;
-  requireThat(subject?.executable === true, "That address is not an executable mainnet program.");
+  requireThat(subject?.executable === true, "That address is not an executable program on this network.");
   if (statement.buildHash) {
     const so = pkg.files.find(f=>f.path==="program.so").data;
     let bytes;
@@ -278,7 +287,7 @@ export function verifyPreflight(release,statement,status,chain) {
     statementHash:statement.statementHash,onchain:statement,...chain});
   requireThat(ok && record.program === statement.programId, "The checker signature or program reference could not be verified.");
   requireThat(record.result === "ok", "Preflight declined this statement. "+String(record.reason||"Check the Lean source.").slice(0,230));
-  requireThat(!statement.buildHash || record.chain_match === "match","The signed record does not confirm this build on mainnet.");
+  requireThat(!statement.buildHash || record.chain_match === "match","The signed record does not confirm this build on the selected network.");
   requireThat(Array.isArray(record.flags) && record.flags.every(f=>typeof f === "string" && !/^(TRIVIAL|REFUTED|CHAIN_DIFFERS|CHAIN_NOT_CHECKED)/.test(f)),
     "The target was flagged as trivial, refuted or unverified. Revise the statement and try again.");
   return record;

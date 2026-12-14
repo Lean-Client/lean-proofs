@@ -199,6 +199,11 @@ export function post({ market, sponsor, bounty, config, kind, expiry = 0, progra
 export const uploadMessage = (cluster, statementHash) =>
   ascii(`Lean Proof Market (${cluster})\nI am uploading this statement package for the checker's preflight.\nstatement: ${statementHash}\n`);
 
+// A distinct consent domain binds an unpaid publication to one network,
+// program, statement manifest and exact compressed solution.
+export const publicationMessage = (cluster,program,statement,archive) =>
+  ascii(`Lean Proofs (${cluster})\nPublish this proof for free. No transaction or reward.\nprogram: ${program}\nstatement: ${statement}\narchive: ${archive}\n`);
+
 /** `payee` may be `prover`. It is passed writable: the program refuses here what Award would refuse (a SOL payee
  * that is the bounty, the sponsor or the fee vault, or that the runtime would not let be written; a $LEAN payee,
  * the winner's wallet, that is not a System-owned account). */

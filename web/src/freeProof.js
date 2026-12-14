@@ -1,3 +1,4 @@
+import { DEV_FREE, devnetDeployment } from "./devnet.js";
 import { directoryHome } from "./routes.js";
 // Free publications are wallet messages only. Keep the record, program,
 // uploader and exact compressed solution bound together across redirects.
@@ -20,8 +21,10 @@ const isAddress = a => validAddress(a) && a !== M.SYSTEM;
 const clean = s => typeof s === "string" ? s.replace(/[\p{Cc}\p{Cf}]/gu," ").trim().slice(0,240) : "";
 const explain = e => e instanceof SponsorError ? e.message : "Could not complete the check. Please try again.";
 const wait = ms => new Promise(ok=>setTimeout(ok,ms));
-const path = p => "/proofs/"+p.id;
-const programPath = address => "/p/"+address+"/mainnet-beta";
+const prefix = r => r===DEV_FREE ? "/devnet" : "";
+const home = r => r===DEV_FREE ? "/devnet/directory" : directoryHome;
+const path = (release,p) => prefix(release)+"/proofs/"+p.id;
+const programPath = (r,address) => prefix(r)+"/p/"+address+"/"+r.cluster;
 const title = p => clean(p.title).slice(0,120) || "Proof "+p.statement_hash.slice(0,10);
 const scope = "This proves the stated Lean proposition under its assumptions. The model may differ from the deployed program.";
 const final = state => state === "accepted" || state === "rejected";
@@ -31,32 +34,34 @@ const pending = {
   checking:"Checking the proof against the statement"
 };
 
-export function freeMessage(program,statement,archive) {
+export function freeMessage(program,statement,archive,cluster="mainnet-beta") {
+  requireThat(cluster==="mainnet-beta" || cluster===DEV_FREE.cluster,"Invalid proof network.");
   requireThat(isAddress(program) && isHash(statement) && isHash(archive),"Invalid program, statement or solution.");
-  return encode(`Lean Proofs (mainnet-beta)\nPublish this proof for free. No transaction or reward.\nprogram: ${program}\nstatement: ${statement}\narchive: ${archive}\n`);
+  return M.publicationMessage(cluster,program,statement,archive);
 }
 
-export function proofId(program,statement,archive,prover) {
+export function proofId(program,statement,archive,prover,cluster) {
   requireThat(isAddress(prover),"Invalid proof author.");
-  return digest(Uint8Array.from([...freeMessage(program,statement,archive),...encode(prover)]));
+  return digest(Uint8Array.from([...freeMessage(program,statement,archive,cluster),...encode(prover)]));
 }
 
-export function freeHeaders(program,statement,archive,prover,signature) {
+export function freeHeaders(program,statement,archive,prover,signature,cluster) {
   requireThat(isAddress(prover) && signature?.length === 64 &&
-    ed25519.verify(signature,freeMessage(program,statement,archive),M.key(prover)),
+    ed25519.verify(signature,freeMessage(program,statement,archive,cluster),M.key(prover)),
     "Your wallet did not sign this proof. Verify the account and try again.");
   return {"Content-Type":"application/gzip","X-Wallet":prover,"X-Signature":M.b58encode(signature)};
 }
 
 export function assertEnabled(release,c) {
-  requireThat(directoryConfig(release,c) && c.directory.free_version === 1 && c.directory.free_enabled === true,
+  requireThat(release===DEV_FREE ? devnetDeployment(c) && c.devnet.free_version===1 && c.devnet.free_enabled===true :
+    directoryConfig(release,c) && c.directory.free_version === 1 && c.directory.free_enabled === true,
     "Free submissions are paused. Keep a copy of your files and try again later.");
 }
 
 function identity(release,p,id) {
-  requireThat(release.cluster === "mainnet-beta" && isHash(id) && p?.id === id &&
+  requireThat((release===DEV_FREE || release.cluster === "mainnet-beta") && isHash(id) && p?.id === id &&
     p.env_hash === release.envHash && isHash(p.preflight_hash) && (p.build_hash === null || isHash(p.build_hash)) &&
-    proofId(p.program,p.statement_hash,p.archive_sha256,p.prover) === id &&
+    proofId(p.program,p.statement_hash,p.archive_sha256,p.prover,release.cluster) === id &&
     (final(p.state) || typeof p.state === "string" && Object.hasOwn(pending,p.state)),
     "This receipt does not match the requested proof.");
 }
@@ -121,12 +126,12 @@ export async function renderFreeProofs(root,release,read,program) {
   if (!root || !Array.isArray(program.free_proofs) || !program.free_proofs.length) return;
   root.className = "sec";
   const panel = el("div","card panel");
-  const note = el("p","sb-note","Checking proof signatures against the mainnet checker…");
+  const note = el("p","sb-note","Checking proof signatures against the checker…");
   panel.append(note);
   root.replaceChildren(el("h2","","Community proofs"),panel);
   let chain;
   try { chain = await proofAccounts(release,read); }
-  catch { note.textContent = "The mainnet checker key is unavailable. Open a receipt to retry the check."; }
+  catch { note.textContent = "The checker key is unavailable. Open a receipt to retry the check."; }
   if (!root.isConnected) return;
   if (chain) note.textContent = "Submitted titles describe Lean models. Review each statement and its assumptions before relying on it.";
   const seen = new Set();
@@ -141,10 +146,10 @@ export async function renderFreeProofs(root,release,read,program) {
       summary.append(el("span","chip model","Lean model"),"  Checker signature verified · Prover ",
         el("code","",p.prover.slice(0,6)+"…"+p.prover.slice(-5)));
       row.append(el("h3","",title(p)),summary);
-      actions.append(link(path(p),"View and recheck →"),...downloads(release,p));
+      actions.append(link(path(release,p),"View and recheck →"),...downloads(release,p));
     } catch {
       row.append(el("p","sb-note bad","Could not verify this proof for this program."));
-      if (isHash(p?.id)) actions.append(link(path(p),"Inspect receipt →"));
+      if (isHash(p?.id)) actions.append(link(path(release,p),"Inspect receipt →"));
     }
     row.append(actions);
     panel.append(row);
@@ -194,14 +199,14 @@ function signedDetails(label,{hash,signature,record}) {
 
 function mountReceipt(root,release,ctx,id) {
   root.innerHTML = `<div class="fp-status">
-    <a class="back" href="${directoryHome}">← Directory</a>
+    <a class="back" href="${home(release)}">← Directory</a>
     <div class="vhead"><div><h1>Proof receipt</h1><p>Keep this link to follow your submission or recheck the signed result.</p></div></div>
     <div class="card panel">
       <div class="fp-sub"><b>Proof ID</b><code></code></div>
       <div class="fp-body"></div>
       <p class="sb-note" role="status"></p>
       <div class="sb-helper"><button type="button" class="sb-link">Check again</button>
-        <a class="sb-link" href="/directory/submit">Submit another proof →</a></div>
+        <a class="sb-link" href="${prefix(release)}/directory/submit">Submit another proof →</a></div>
     </div></div>`;
   root.querySelector("code").textContent = id;
   const body = root.querySelector(".fp-body"), note = root.querySelector("[role=status]"), button = root.querySelector("button");
@@ -210,7 +215,7 @@ function mountReceipt(root,release,ctx,id) {
   let timer;
   function describe(p) {
     const wrap = el("div","fp-sub");
-    wrap.append("Program ",link(programPath(p.program),p.program),el("br"),"Prover ",el("code","",p.prover));
+    wrap.append("Program ",link(programPath(release,p.program),p.program),el("br"),"Prover ",el("code","",p.prover));
     return wrap;
   }
   async function update() {
@@ -238,7 +243,7 @@ function mountReceipt(root,release,ctx,id) {
         el("h3","","Submitted title · "+title(p)),describe(p));
       if (accepted) {
         const actions = el("div","sb-helper");
-        actions.append(...downloads(release,p),link(programPath(p.program),"View program →"));
+        actions.append(...downloads(release,p),link(programPath(release,p.program),"View program →"));
         body.append(el("p","sb-note",scope),actions,inspectFiles(release,ctx.readFile,p,status,signal));
       } else body.append(el("p","sb-note",clean(record.reason) || "Review the checker record below."));
       if (preflight.kernel_print) body.append(details("Checked proposition",preflight.kernel_print));
@@ -283,22 +288,22 @@ function editor(key,name,description,placeholder) {
   </div>`;
 }
 
-const markup = `<a class="back" href="${directoryHome}">← Directory</a>
+const markup = release => `<a class="back" href="${home(release)}">← Directory</a>
   <div class="vhead"><div><h1>Submit a proof</h1>
-    <p>Prove a property of any mainnet program in Lean. Publish it for free, with no bounty, SOL or transaction.</p></div>
+    <p>Prove a property of any ${release===DEV_FREE?"devnet":"mainnet"} program in Lean. Publish it for free, with no bounty, SOL or transaction.</p></div>
   </div>
   <div class="sb-layout fp-layout">
     <div class="card">
       <fieldset id="fpEditor">
         <div class="sb-heading"><span>1</span><h2>Choose a program</h2></div>
-        <div class="field"><label for="fpProgram">Mainnet program address</label>
+        <div class="field"><label for="fpProgram">${release===DEV_FREE?"Devnet":"Mainnet"} program address</label>
           <input id="fpProgram" maxlength="44" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Paste a Solana program ID"></div>
-        <p class="sb-note">Open to everyone. <a id="fpProgramLink" class="sb-link" href="${directoryHome}">Find a program →</a></p>
+        <p class="sb-note">Open to everyone. <a id="fpProgramLink" class="sb-link" href="${home(release)}">Find a program →</a></p>
         <hr>
         <div class="sb-heading"><span>2</span><h2>State the claim</h2></div>
         <p class="sb-note">Define <code>Bounty.Target</code> as a proposition. The checker uses <code>${FIRST.environment}</code>.</p>
         ${editor("Statement","Bounty.lean",
-          "Put <code>Bounty.lean</code>, <code>README.md</code> and <code>bounty.json</code> at the root. Optional Lean files go in <code>Bounty/</code>. An optional <code>program.so</code> must match mainnet.",
+          "Put <code>Bounty.lean</code>, <code>README.md</code> and <code>bounty.json</code> at the root. Optional Lean files go in <code>Bounty/</code>. An optional <code>program.so</code> must match the deployed program.",
           "-- Define your model here&#10;def Bounty.Target : Prop :=&#10;  -- State the property")}
         <hr>
         <div class="sb-heading"><span>3</span><h2>Provide the proof</h2></div>
@@ -315,7 +320,7 @@ const markup = `<a class="back" href="${directoryHome}">← Directory</a>
         <li id="fpFirst"><span>1</span><div><b>Check the statement</b><p class="sb-note">The first message publishes the statement for review.</p></div></li>
         <li id="fpLast"><span>2</span><div><b>Submit the solution</b><p class="sb-note">The second message submits the proof. Accepted solutions become public.</p></div></li>
       </ol>
-      <div class="fp-warning sb-note">Working on a <a href="/bounties" class="sb-link">paid bounty</a>? Submit there to compete. Publishing here reveals your solution to others and claims no reward.
+      <div class="fp-warning sb-note">Working on a <a href="${prefix(release)}/bounties" class="sb-link">paid bounty</a>? Submit there to compete. Publishing here reveals your solution to others and claims no reward.
         <div id="fpMatch"></div></div>
       <label class="sb-accept"><input type="checkbox" id="fpConsent">
         <span>I agree to publish my wallet address and all files in both archives. They contain no private information.</span></label>
@@ -334,7 +339,7 @@ const markup = `<a class="back" href="${directoryHome}">← Directory</a>
 
 export function mountFreeProof(root,release,ctx,id) {
   if (id) return mountReceipt(root,release,ctx,id);
-  root.innerHTML = markup;
+  root.innerHTML = markup(release);
   const $ = name=>root.querySelector("#fp"+name);
   const field = name=>$(name).value.trim();
   const address = new URLSearchParams(location.search).get("program");
@@ -352,7 +357,7 @@ export function mountFreeProof(root,release,ctx,id) {
   }
   function display() {
     const program = field("Program"), valid = isAddress(program);
-    $("ProgramLink").href = valid ? programPath(program) : directoryHome;
+    $("ProgramLink").href = valid ? programPath(release,program) : home(release);
     $("ProgramLink").textContent = valid ? "View program →" : "Find a program →";
     $("Manifest").textContent = JSON.stringify({version:1,env:FIRST.environment,cluster:release.cluster,program:valid ? program : "PROGRAM_ID"},null,2);
     $("Editor").disabled = !!active || !!selected;
@@ -395,7 +400,7 @@ export function mountFreeProof(root,release,ctx,id) {
     }
     $(key+"Write").onclick = ()=>format(false);
     $(key+"Upload").onclick = ()=>format(true);
-    const create = ()=>statement ? makePackage(field("Program"),field("Title"),field("Description"),$(key).value) : makeSolution($(key).value);
+    const create = ()=>statement ? makePackage(field("Program"),field("Title"),field("Description"),$(key).value,release) : makeSolution($(key).value);
     inputs[key] = ()=>{
       if (!$(key+"Inline").hidden) return create();
       requireThat(file.files[0],"Choose a "+key.toLowerCase()+" archive.");
@@ -422,7 +427,7 @@ export function mountFreeProof(root,release,ctx,id) {
         if (!current()) return;
         if (statement) {
           requireThat(isAddress(pkg.meta.program) && pkg.meta.cluster === release.cluster && pkg.meta.env === FIRST.environment,
-            "Use a mainnet program and the environment from the example in bounty.json.");
+            "Use a "+release.cluster+" program and the environment from the example in bounty.json.");
           if (!field("Program")) { $("Program").value = pkg.meta.program; $("Consent").checked = false; }
           display();
         }
@@ -456,11 +461,11 @@ export function mountFreeProof(root,release,ctx,id) {
       display();
     }
     const s = selected, {statementHash:hash,programId:program} = s.statement;
-    notice("Confirming the mainnet program and checking for a paid bounty…");
+    notice("Confirming the "+release.cluster+" program and checking for a paid bounty…");
     const [cfg,bounty] = await Promise.all([api("config"),api("bounties/"+s.vault)]);
     current();
     if (s.vault === release.bounty || hash === FIRST.statementHash || (bounty && !bounty.closed)) {
-      $("Match").replaceChildren(link("/bounties/"+s.vault,"Open the matching bounty →"));
+      $("Match").replaceChildren(link(prefix(release)+"/bounties/"+s.vault,"Open the matching bounty →"));
       throw new SponsorError("This statement belongs to a paid bounty. Submit there instead.");
     }
     assertEnabled(release,cfg);
@@ -504,7 +509,7 @@ export function mountFreeProof(root,release,ctx,id) {
         current();
         if (result) {
           checked = result;
-          void invariantCredit(api,s.statement,result).then(credit=>{
+          if (release!==DEV_FREE) void invariantCredit(api,s.statement,result).then(credit=>{
             if (credit && !signal.aborted && root.isConnected && checked === result && ctx.wallet() === prover)
               showInvariantCredit($("Proposer"),credit,true);
           });
@@ -523,20 +528,20 @@ export function mountFreeProof(root,release,ctx,id) {
     current();
     requireThat(fresh?.hash === checked.hash && fresh.packageHash === checked.packageHash,
       "The signed statement changed. Edit your files and restart the check.");
-    const archive = s.solution.sha256, id = proofId(program,hash,archive,prover);
+    const archive = s.solution.sha256, id = proofId(program,hash,archive,prover,release.cluster);
     notice("Sign the second message to submit your proof for publication.");
-    const signature = await signed(freeMessage(program,hash,archive));
+    const signature = await signed(freeMessage(program,hash,archive,release.cluster));
     current();
-    const headers = freeHeaders(program,hash,archive,prover,signature);
+    const headers = freeHeaders(program,hash,archive,prover,signature,release.cluster);
     notice("Uploading your solution…");
-    $("Track").href = "/proofs/"+id;
+    $("Track").href = prefix(release)+"/proofs/"+id;
     $("Track").hidden = false;
     const p = await api("proofs/"+hash,{method:"POST",headers,body:s.solution.bytes});
     current();
     identity(release,p,id);
     requireThat(p.preflight_hash === checked.hash && p.build_hash === s.statement.buildHash,
       "The proof does not reference the reviewed statement.");
-    ctx.go(path(p));
+    ctx.go(path(release,p));
   }
   $("Action").onclick = async ()=>{
     if (active) return;
