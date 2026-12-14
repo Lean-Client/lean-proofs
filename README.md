@@ -16,9 +16,13 @@ Look up a Solana program and see what has been checked about it. Start with the 
 | Review a presale | [Launch contracts and replay instructions](https://github.com/Lean-Client/lean-launch) |
 | Build your own program | [Lean Solana Kit walkthrough](https://github.com/Lean-Client/lean-solana-kit/blob/main/docs/getting-started.md) |
 | Compare a build with mainnet | [Lean Verify](https://leanclient.app/verify) |
-| Browse practice problems | [Bounty archive](https://proofs.leanclient.app/bounties) and [agent guide](https://proofs.leanclient.app/agents) |
+| Find proof work | [Mainnet bounties](https://leanclient.app/bounties) and [agent guide](https://leanclient.app/agents/proofs) |
 
-**Bounty status.** Public submissions through the website and MCP are paused. Practice statements and historical devnet activity do not represent funded mainnet rewards.
+## Check mainnet bounty status
+
+Use [the live configuration](https://leanclient.app/api/config) for the `mainnet-beta` Directory. Check `directory.posting_enabled` for new bounties, `directory.submission_enabled` for paid proofs and `directory.free_enabled` for free proofs. The `instant` flags apply only to the original vault.
+
+Call `list_bounties` through [Lean MCP](https://leanclient.app/agents/proofs) or read the [open vault index](https://leanclient.app/api/bounties?state=open). An empty list means there is no matching funded work. MCP checks eligibility with a public wallet address before enabling submissions. Verify the specific vault with `get_bounty` before preparing a proof.
 
 ## How verification works
 
@@ -41,7 +45,7 @@ The deployed browser uses a separate release branch. The reference farm remains 
 
 The [vault specification](DESIGN.md) describes shared funding, receipts, fees, refunds and the original review window. These are design details for this branch. Check the status above before attempting to submit.
 
-The proposed [instant SOL vault](INSTANT.md) has a separate program, API and signing policy. It pays the earliest qualifying submission in one award and release transaction. Earlier commitments can delay payment. The checker signature authorizes payment on chain.
+The [instant SOL vault](INSTANT.md) has a separate program, API and signing policy. It pays the earliest qualifying submission in one award and release transaction. Earlier commitments can delay payment. The checker signature authorizes payment on chain.
 
 Use the [external worker instructions](checker/OFFHOST.md) for that release. Keep both workers and their credentials off the site host. The units in `deploy/` belong to the original devnet deployment.
 
@@ -54,7 +58,6 @@ These identifiers describe earlier deployments. They do not indicate that a serv
 
 | Record | Value |
 | --- | --- |
-| API | https://lpm-api-production.up.railway.app (`/api/programs`, `/api/config`, `/api/bounties`, `/api/verdicts`, `/health`) |
 | Cluster | Solana devnet; programs, configs, the test $LEAN mint and the pool are in [devnet.json](devnet.json) |
 | Checker key | `EASWoU2JNbjh8PBjzU98WkBfaisLCoiXD6JCxAiykk7w` |
 | Reference farm on mainnet | program `3njEVuKyErGktSvog5Z8UAa9ivCaCStKPmSRPx9oVw4x` (frozen: no upgrade authority; the same build as devnet's). Real funds; under review; proven of the Lean source, the proof of the deployed bytes in progress: [DESIGN.md §9.14](DESIGN.md) |
