@@ -9,7 +9,7 @@ export function walletPolicy(w, soft, supportsDynamic) {
   // Older venues have a single optional amount input. Their pre-v5 drafts
   // can restore as "off", but an amount typed into that input must take effect.
   const mode = w.capMode === "auto" ? supportsDynamic ? "dynamic" : "fixed" :
-    w.capMode === "off" && w.venue !== 4 ? "fixed" : w.capMode;
+    w.capMode === "off" && ![4,5].includes(w.venue) ? "fixed" : w.capMode;
   if (mode !== "dynamic") return {mode, limited:mode === "fixed" && !!w.walletCap.trim(), bps:0, preview:false};
   const m = /^(\d{1,3})(?:\.(\d{1,2}))?$/.exec(w.walletCapPct.trim());
   const n = m && Number(m[1] + (m[2] || "").padEnd(2,"0"));
@@ -41,7 +41,7 @@ export function walletEditor(w, pl, q, esc, fmt, pick) {
           <input id="wWalletCap" inputmode="decimal" maxlength="32" value="${esc(w.walletCap)}" placeholder="No limit" aria-describedby="wWalletNote"></div>`}
       <div id="wWalletNote">${active ? `<b>${range}</b>
         <span>Each wallet starts with a share of the soft cap. Once deposits exceed that, its limit grows with the amount raised before each new deposit. All deposits count before refunds.</span>
-        ${preview ? "<span>Dynamic limits require the new Lean AMM v2 Fair Launch program.</span>" : ""}` :
+        ${preview ? "<span>Dynamic limits require a compatible Fair Launch program.</span>" : ""}` :
         `<b>${pl.capReady ? "One limit per wallet" : "Wallet limit preview"}</b>
           <span>All deposits from a wallet count toward its limit before refunds. Leave blank for an uncapped sale.</span>`}
         ${pl.limited ? '<button type="button" class="linkbtn" id="wNoLimit">Remove limit</button>' : ""}

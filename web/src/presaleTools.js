@@ -148,8 +148,8 @@ const tokenOptions = f => ({
   freeze:bool(f.freeze), delegate:bool(f.delegate), tax:bool(f.tax), hook:bool(f.hook),
 });
 function fields(w, cluster) {
-  const native = w.venue === 4;
-  if (native && cluster !== "mainnet-beta") throw Error("Invalid network for Lean AMM v2.");
+  const native = w.venue === 4 || w.venue === 5;
+  if (native && cluster !== "mainnet-beta") throw Error("Invalid network for this venue.");
   const tm = { ...strings(w.tm, { name: 128, symbol: 64, uri: 512, decimals: 8, supply: 48 }),
     lock: bool(w.tm.lock), mode: pick(w.tm.mode, ["new", "old"]), program: pick(w.tm.program, ["spl", "2022"]) };
   // A confirmed token must be looked up as an existing mint on resume.
@@ -162,7 +162,9 @@ function fields(w, cluster) {
     protoPct: 40, bps: 40, pp: 64, phash: 128, seed: 128, lpOther: 64, dfee: 40, aStart: 40, aMin: 40 });
   return { ...data, tm, capMode:pick(w.capMode ?? (w.walletCap ? "fixed" : "off"),["auto","dynamic","fixed","off"]),
     ...(w.walletCapPct == null ? {} : strings(w,{walletCapPct:6})), ...(w.nativeFees == null ? {} : {nativeFees:nativeFees(w.nativeFees)}), quote: pick(w.quote, [0, 1]), fill: pick(w.fill, [0, 1]),
-    venue: pick(w.venue, [1, 2, 3, 4]), lp: pick(w.lp, native ? [null, 0, 1] : [null, 0, 1, 2]), lpTo: pick(w.lpTo, ["me", "other", "proto"]),
+    ...(w.venue === 5 ? {dlmmStep:pick(w.dlmmStep ?? 100,[25,50,100,200]),
+      ...strings({dlmmFee:w.dlmmFee ?? "1"},{dlmmFee:40})} : {}),
+    venue: pick(w.venue, [1, 2, 3, 4, 5]), lp: pick(w.lp, native ? [null, 0, 1] : [null, 0, 1, 2]), lpTo: pick(w.lpTo, ["me", "other", "proto"]),
     tier: w.tier, anti: bool(w.anti), dyn: bool(w.dyn), qOnly: bool(w.qOnly), handover: bool(w.handover),
     ...(w.tokenOptions == null ? {} : {tokenOptions:tokenOptions(w.tokenOptions)}),
     ...(w.customToken == null ? {} : {customToken:bool(w.customToken)}),

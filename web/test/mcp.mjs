@@ -38,7 +38,7 @@ const call=async(name,args={})=>(await post("tools/call",{name,arguments:args}))
 assert((await call("check_programs",{rpc:"https://invalid.example"})).isError);
 assert((await call("about",{cluster:"invalid"})).isError);
 const replaySchema=list.find(t=>t.name==="replay_proofs").inputSchema;
-assert.deepEqual(replaySchema.properties.family.enum,["v5","wallet_caps","scheduled","amm-v2","creator"]);
+assert.deepEqual(replaySchema.properties.family.enum,["v5","wallet_caps","scheduled","amm-v2","creator","dlmm"]);
 assert((await call("replay_proofs",{family:"unknown"})).isError);
 const hostedReplay=JSON.parse((await call("replay_proofs")).content[0].text);
 assert.deepEqual(JSON.parse((await call("replay_proofs",{family:"v5"})).content[0].text),hostedReplay);
@@ -95,10 +95,10 @@ const win={};
 new Function("window", readFileSync(new URL("../config.js",import.meta.url),"utf8"))(win);
 const mainnet="mainnet-beta";
 const hostedMain=LV.pinnedLaunches(win.LPM.launches,mainnet);
-const venueNames={1:"lean_amm",2:"raydium",3:"meteora",4:"lean_amm_v2"};
+const venueNames={1:"lean_amm",2:"raydium",3:"meteora",4:"lean_amm_v2",5:"meteora_dlmm"};
 const about=JSON.parse((await call("about")).content[0].text);
 assert.deepEqual(about.programs,hostedMain.programs.map(p=>({
-  program:p.program,venue:venueNames[p.venue],size:p.size,build_sha256:p.build,wallet_caps:!!p.walletCaps,...(p.scheduled ? {scheduled:true} : {})
+  program:p.program,venue:venueNames[p.venue],size:p.size,build_sha256:p.build,wallet_caps:p.venue===LV.DLMM||!!p.walletCaps,...(p.scheduled ? {scheduled:true} : {})
 })));
 assert.deepEqual(steps[1].published.map(p=>p.program),hostedMain.programs.filter(p=>!p.walletCaps && !p.scheduled).map(p=>p.program));
 const hostedCaps=hostedMain.programs.filter(p=>p.walletCaps && !p.scheduled);
@@ -114,7 +114,7 @@ assert.deepEqual(hostedCapReplay.steps[1].published,hostedCaps.map(p=>({
 assert.equal(hostedCapReplay.steps[2].run.length,hostedCaps.length);
 const scheduledQuery={family:"scheduled"};
 const hostedScheduled=JSON.parse((await call("replay_proofs",scheduledQuery)).content[0].text);
-const configuredScheduled=hostedMain.programs.filter(p=>p.scheduled && p.venue!==LV.AMM_V2);
+const configuredScheduled=hostedMain.programs.filter(p=>p.scheduled && [LV.AMM, LV.CPMM, LV.DAMM].includes(p.venue));
 assert.deepEqual(hostedScheduled.steps[1].published.map(p=>p.program),configuredScheduled.map(p=>p.program));
 for(const p of configuredScheduled) assert(scheduledBuildFor(mainnet,p));
 const agentGuide=readFileSync(new URL("../agents.html",import.meta.url),"utf8");
@@ -129,7 +129,12 @@ const nativeQuery={family:"amm-v2"};
 assert.deepEqual(scope["amm-v2"],nativeSource);
 const configuredNative=hostedMain.programs.filter(p=>p.venue===LV.AMM_V2 && !p.configurableFees);
 const configuredCreators=hostedMain.programs.filter(p=>p.venue===LV.AMM_V2 && p.configurableFees);
-assert.equal(hostedMain.programs.length,16);
+assert.equal(hostedMain.programs.length,17);
+const dlmmReplay=JSON.parse((await call("replay_proofs",{family:"dlmm"})).content[0].text);
+assert.equal(dlmmReplay.steps[1].published.length,1);
+assert.equal(dlmmReplay.steps[1].published[0].program,about.meteora_dlmm.launch_program);
+assert.deepEqual(dlmmReplay.steps[1].run,["make -j1 check-dlmm-built"]);
+assert.equal(LV.scheduledProgram(hostedMain,5,true).program,LV.scheduledProgram(hostedMain,5,false).program);
 assert.equal(about.default_venue,"lean_amm_v2");
 assert.equal(about.lean_amm.default_wallet_cap_bps,200);
 assert.equal(configuredCreators.length,2);

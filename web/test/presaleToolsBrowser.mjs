@@ -56,6 +56,7 @@ const scheduledSale=(name,venue,program,raised,end)=>addLaunch(world,{
   l:{announced:now-150000,start:now-10000,end,deadline:end+172800,state:1,
     soft:5000000n,hard:10000000n,raised,poolBps:9500,venue,terms:{fill:1},
     table:[{kind:1,amount:100000000000n},{kind:2,amount:95000000000n}]}});
+const dlmmPin=fixturePin("Meteora DLMM");
 const nativePin=fixturePin("native AMM v2"), nativeCap=fixturePin("capped native AMM v2");
 const native=scheduledSale("Native",4,nativePin.program,10000000n,now-1);
 const capped=scheduledSale("Limited",3,scheduled.capped.damm.program,1000000n,now+10000);
@@ -151,6 +152,7 @@ try {
         if(all)f.ids.push(f.capped.launch,f.ready.launch,f.almost.launch);
         if (sessionStorage.getItem("native")) {
           f.scheduled.ammV2=f.nativePin;
+          f.scheduled.dlmm=f.dlmmPin;
           f.scheduled.capped.ammV2=f.nativeCap;
           f.ids.push(f.native.launch);
           if (sessionStorage.getItem("creator")) {
@@ -160,7 +162,7 @@ try {
         f.ids.push(f.pending.launch);
         f.receipts.push(...f.pending.receipts);
       }
-    },{accounts,pins,ids,browseFeed,receipts:live.receipts,user,base,legacy,scheduled,pending,capped,ready,almost,nativePin,nativeCap,native,creatorBuilds});
+    },{accounts,pins,ids,browseFeed,receipts:live.receipts,user,base,legacy,scheduled,pending,capped,ready,almost,dlmmPin,nativePin,nativeCap,native,creatorBuilds});
     const origin="https://launch.example.test";
     let fxCalls=0,fxAge=0;
     const fx={quotes:{
@@ -573,6 +575,17 @@ try {
     await tab.click('[data-lp="1"]');
     assert.match(await tab.innerText(".wg-pool"),/can withdraw/);
     await fit("nativePool");
+    await tab.click('[data-venue="5"]');
+    assert.match(await tab.innerText("#wPanel"),/19 bins span/);
+    await tab.click('[data-bin="50"]');
+    await tab.fill("#wDLFee","0.35");
+    await tab.click('[data-lp="0"]');
+    assert.equal(await tab.inputValue("#wDLFee"),"0.35");
+    assert.equal(await tab.getAttribute('[data-bin="50"]',"aria-pressed"),"true");
+    assert.equal(await tab.locator('[data-lp="2"]').count(),0);
+    await fit("dlmmPool");
+    await tab.click('[data-venue="4"]');
+    await tab.click('[data-lp="1"]');
     assert.match(await tab.innerText(".nf-preview"),/0.75% LP · 0.25% protocol/);
     await tab.click("#nf-preview");
     await tab.click('[data-nf-rate="0.25"]');

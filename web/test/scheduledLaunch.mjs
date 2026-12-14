@@ -12,7 +12,7 @@ const net=LV.scheduledNet(), cluster='mainnet-beta', legacy=L.NETS.mainnet;
 const T=1_900_000_000, me=addr('owner'), supply=1_000_000_000_000n;
 const table=LV.solveTable(supply,0n,0n,9500);
 const entries=[[1,table.presale],[2,table.pool]];
-function world() {
+function world(dlmm=false) {
   const w=newWorld(), scheduled={capped:{}};
   const read=async keys=>keys.map(k=>w.accounts.get(k)??null);
   const account=(k,owner,data)=>setAccount(w,k,{owner,lamports:5_000_000_000n,data});
@@ -28,6 +28,12 @@ function world() {
     config.capped[key]=executable('legacy-capped-'+key);
     scheduled[key]=executable('next-'+key);
     scheduled.capped[key]=executable('next-capped-'+key);
+  }
+  if (dlmm) {
+    scheduled.dlmm=executable('scheduled-dlmm');
+    const d=Buffer.alloc(2229821);
+    d.writeUInt32LE(3);d.writeBigUInt64LE(423977638n,4);
+    account(String(L.DLMM_DATA),'BPFLoaderUpgradeab1e11111111111111111111111',d);
   }
   const pin=LV.pinnedLaunches({[cluster]:config},cluster);
   const token=(owner,mint,amount=0n,token2022=false)=>account(M.ataAddress(owner,mint,token2022?M.TOKEN_2022:M.TOKEN),token2022?M.TOKEN_2022:M.TOKEN,
@@ -65,16 +71,17 @@ test('legacy, scheduled and capped program identities remain distinct',async()=>
   assert.equal(L.phase({...raw,scheduled:true},100),'finalize');
   assert.equal(L.phase({...raw,scheduled:true},160),'refund');
 });
-for (const venue of [1,2,3]) for (const limited of [false,true]) for (const quote of [0,1]) for(const withProtocol of [false,true]) {
+for (const venue of [1,2,3,5]) for (const limited of [false,true]) for (const quote of [0,1]) for(const withProtocol of [false,true]) {
   const title=[venue,limited?'limited':'ordinary',quote?'USDC':'SOL',withProtocol?'protocol':'ordinary'].join(' ');
   test(title+' draft, announcement, sellout, wait and settlement',async()=>{
-    const {read,pin,clock,account,w,token}=world();
+    const {read,pin,clock,account,w,token}=world(venue===5);
     const program=LV.scheduledProgram(pin,venue,limited).program;
     const u=quote?1_000_000n:1_000_000_000n;
     const mint=addr('new-mint'),hard=20n*u,cap=limited?12n*u:0n;
     account(mint,M.TOKEN_2022,namedMint({name:'Example',symbol:'EX',decimals:6,supply,mint}));
     token(me,mint,supply,true);
     const terms=usualTerms({venue,terms:{fill:1}},me,net);
+    if (venue===5) Object.assign(terms,{binStep:50,baseFeeBps:35});
     const t={quote,start:T+90_000,end:T+180_000,soft:10n*u,hard,walletCap:cap,bps:9500,
       table:entries,team:LV.NO_TEAM,protocol:null,burn:table.burn,terms};
     const ann=await LV.announceTx({read,pin,venue,launcher:me,launch:addr('announce'),mint,t,now:T});
@@ -93,6 +100,7 @@ for (const venue of [1,2,3]) for (const limited of [false,true]) for (const quot
       l:{venue,terms,announced:T-91000,start:T-500,end:T+1,deadline:T+172801,soft:t.soft,hard,raised:hard,poolBps:9500,
         table:entries.map(([kind,amount])=>({kind,amount})),...protocol}});
     const d=w.accounts.get(sale.launch).data;
+    if (venue===5) {d.writeUInt16LE(50,602);d.writeUInt16LE(35,604);}
     d.writeUInt32LE(Number(cap&0xffffffffn),356);d.writeUInt32LE(Number(cap>>32n),372);
     const inputs={read,pin,address:sale.launch,wallet:me};
     const scans=[];
@@ -115,7 +123,38 @@ for (const venue of [1,2,3]) for (const limited of [false,true]) for (const quot
     const ix=tx.ixs.find(x=>String(x.programId)===program&&x.data[0]===4);
     assert.equal(String(ix.keys[10].pubkey),quote?net.treasuryUsdc:net.treasury);
     assert.equal(String(ix.keys[11].pubkey),quote?net.buybackUsdc:net.buyback);
+    if (venue===5) {
+      assert.equal(String(ix.keys[12].pubkey),String(L.DLMM_PROGRAM));
+      assert.equal(String(ix.keys[22].pubkey),String(L.DLMM_DATA));
+      assert.equal(tx.signers.length,0);
+      assert.equal(ix.data.length,5);
+      assert.equal(ix.data.readInt32LE(1), L.dlmmBin(50,full.l.tPool,L.poolQuote(full.l.raw)));
+      w.accounts.get(String(L.DLMM_DATA)).data.writeBigUInt64LE(423977639n,4);
+      await assert.rejects(LV.finalizeTx({...inputs,alt}),/DLMM deployment/);
+    }
     assert.ok(tx.size<=1232);
     if(tx.later) assert.ok(LV.txSize(tx.later.ixs,me,alt)<=1232);
   });
 }
+
+test('DLMM requires a scheduled release and honors agent draft settings', async()=>{
+  const {launchTools}=await import('../src/mcp.js');
+  const {readDraft}=await import('../src/draft.js');
+  const {config,pin}=world(true);
+  assert.ok(!LV.creationVenues(world().pin).includes(5));
+  assert.ok(LV.creationVenues(pin).includes(5));
+  const tools=launchTools({pins:{[cluster]:config},verify:{[cluster]:['https://fixture.invalid']},
+    fetchFn:async()=>new Response(JSON.stringify({result:{value:[null]}}))});
+  const args={venue:'meteora_dlmm',dlmm_bin_step:50,meteora_fee_pct:0.35,token:{name:'Sample',symbol:'SMP',supply:'1000000000'},min_sol:3,max_sol:12};
+  const result=await tools.call('plan_presale',args);
+  assert.ok(!result.isError,result.content[0].text);
+  const plan=JSON.parse(result.content[0].text);
+  assert.equal(plan.ok,true,JSON.stringify(plan.problems));
+  const draft=readDraft(new URL(plan.review_and_sign_link).hash,cluster);
+  assert.equal(draft.venue,5);
+  assert.equal(draft.walletCapBps,200);
+  assert.equal(draft.dlmmStep,50);
+  assert.equal(draft.dlmmFee,'0.35');
+  const conflict=await tools.call('plan_presale',{...args,anti_sniper:{start_pct:4,minutes:20}});
+  assert.ok(conflict.isError || !JSON.parse(conflict.content[0].text).ok);
+});

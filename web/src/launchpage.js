@@ -1,3 +1,4 @@
+import {dlmmSourceFor} from "./dlmmEvidence.js";
 import {previewGroup,indexAddresses} from "./launchIndex.js";
 import {verificationRows,liquidityState} from "./presaleVerification.js";
 import { capSourceFor } from "./walletCapEvidence.js";
@@ -114,17 +115,18 @@ const PHASE = { notice: ["Starting soon", "warn"], open: ["Live", "good"], fille
 const KIND = { 1: ["Contributors", "var(--accent)"], 2: ["Pool", "var(--ok)"], 3: ["Team", "var(--warn)"], 4: ["Protocol", "var(--model)"] };
 const HANDOVER_WARNING = "If the sale fails or you cancel, you can reclaim the remaining tokens. Mint authority stays with the launch address permanently.";
 const AMM_WARNING = "Lean AMM v2 can be upgraded. A code change can block settlement or alter how locks work later. If the pool fails to open, contributors can request a refund at the deadline.";
-const VENUE_NOTE = { 4: "Lean AMM v2 opens a constant-product pool with the allocated tokens and quote funds. The position NFT carries trading fee rights.", 1: "A frozen copy of the Lean AMM (build c4f6e7e8): a new pool with a 1% fee.", 2: "Raydium CPMM: a new pool of the fee tier the launch recorded.", 3: "Meteora DAMM v2: a new customizable pool over the whole price range, with the fees the launch recorded." };
+const VENUE_NOTE = { 5: "Meteora DLMM splits liquidity across 19 price bins. The launch authority owns the position. Trading can exhaust one side of this range. A Meteora upgrade before settlement blocks this release. Refunds open at the deadline if it cannot settle.", 4: "Lean AMM v2 opens a constant-product pool with the allocated tokens and quote funds. The position NFT carries trading fee rights.", 1: "A frozen copy of the Lean AMM (build c4f6e7e8): a new pool with a 1% fee.", 2: "Raydium CPMM: a new pool of the fee tier the launch recorded.", 3: "Meteora DAMM v2: a new customizable pool over the whole price range, with the fees the launch recorded." };
 // the venues for someone choosing one: what it is in a line, and why one would pick it
 const VENUE_PICK = { 2: ["Raydium", "A Raydium CPMM pool. Choose a trading fee from the available tiers."],
-  3: ["Meteora", "Set a custom fee for a DAMM v2 pool. You can also start higher and reduce it over time."],
+  5: ["Meteora DLMM", "Choose a base fee and the price gap between 19 liquidity bins."],
+  3: ["Meteora DAMM v2", "Set a custom fee for a DAMM v2 pool. You can also start higher and reduce it over time."],
   4: ["Lean AMM v2", "Constant product with a fixed 1% swap fee on the current Fair Launch program."],
   1: ["Lean AMM v1", "Frozen Lean AMM v1 pool with a fixed 1% trading fee."] };
 
 // A draft can arrive with a wallet limit before its token exists. Check the
 // exact venue before uploading metadata or asking the wallet to create a mint.
 export async function gateCappedDraft({ read, pin, venue, limited, scheduled = false, quote = LV.SOL }) {
-  if (venue === LV.AMM_V2) scheduled = true;
+  if (venue === LV.AMM_V2 || venue === LV.DLMM) scheduled = true;
   if (venue === LV.AMM && !LV.creationVenues(pin).includes(venue))
     throw Error("New Fair Launches on Lean AMM use v2. Review the pool and NFT recipient in step 3.");
   if (!limited && !scheduled) return;
@@ -212,6 +214,11 @@ export function launchPage(x) {
   /** What happens to the LP, from the launch's recorded terms: a short label, a trust-strip item, a sentence. */
   const lpFate = (l) => {
     const t = l.terms, who = t.lpDest ? whoOf(l) : "";
+    if (l.venue === LV.DLMM) {
+      const unlocked = t.lpLock === 1;
+      const line = unlocked ? `${who} can withdraw liquidity and collect fees` : `${who} can collect fees only. The Fair Launch program cannot withdraw this position`;
+      return {short:unlocked ? "unlocked" : "locked at launch", trust:["i",unlocked?"bad":"warn",line],line};
+    }
     if (l.venue === LV.AMM_V2) {
       const unlocked = t.lpLock === 1;
       return { short:unlocked ? "LP unlocked" : "LP locked", bad:unlocked, who,
@@ -234,10 +241,11 @@ export function launchPage(x) {
     ...(tokenWarnings(r.creatorMint,r.l.mintMode) ? [["Token controls",tokenWarnings(r.creatorMint,r.l.mintMode)]] : [])
   ];
   const nativeRows = l => l.venue === LV.AMM_V2 ? nativePoolRows(l.terms.ammV2Fees, qsym(l), l.terms.lpLock === 0) : [];
-  const differentPrice = l => !!(l.terms.ammV2Fees?.virtualA || l.terms.ammV2Fees?.virtualB || l.transferFee || l.customToken);
+  const differentPrice = l => l.venue === LV.DLMM || !!(l.terms.ammV2Fees?.virtualA || l.terms.ammV2Fees?.virtualB || l.transferFee || l.customToken);
   /** Use the launch record for native fee terms and the verified tier for Raydium. */
   const feeWords = (l, tier) => {
     const t = l.terms;
+    if (l.venue === LV.DLMM) return `${t.baseFeeBps / 100}% base fee · ${t.binStep / 100}% bin step`;
     if (l.venue === LV.AMM_V2) return nativeFeeSummary(t.ammV2Fees);
     if (l.venue === LV.AMM) return "1% trading fee";
     if (l.venue === LV.CPMM) return tier ? `${pctOf(tier.fee, 1_000_000)} trading fee (Raydium's tier ${tier.index})` : "Raydium's fee tier (not read yet)";
@@ -755,7 +763,7 @@ export function launchPage(x) {
       const links = scheduled ? ` <a href="${creatorSource.guide}">Creator release</a> ·${nativeSource && group.some(({p}) => p.venue === LV.AMM_V2 && !p.configurableFees) ? ` <a href="${nativeSource.guide}">Original Lean AMM v2 release</a> ·` : ""} <a href="${scheduledSource.guide}#mainnet-releases">Program addresses</a> · <a href="${scheduledSource.guide}#reproduce-and-review">Replay instructions</a>` : "";
       return `<section class="launch-releases"><h4>${heading}</h4><p class="note">${detail}${links}</p>
         ${group.map(({ c, p, i }) => `<div class="lprog">
-          <b>${esc(VENUE_PICK[p.venue]?.[0] || LV.VENUES[p.venue])}<small>${p.venue === LV.AMM_V2 ? (p.configurableFees ? "Creator settings" : "Fixed 1%") + " · " : ""}${p.walletCaps ? "Wallet limit" : "No wallet limit"}</small></b>
+          <b>${esc(VENUE_PICK[p.venue]?.[0] || LV.VENUES[p.venue])}<small>${p.venue === LV.AMM_V2 ? (p.configurableFees ? "Creator settings" : "Fixed 1%") + " · " : ""}${p.venue === LV.DLMM ? "Optional wallet limit" : p.walletCaps ? "Wallet limit" : "No wallet limit"}</small></b>
           ${clusterChip(c)}${acct(p.program, c)}
           ${!fs ? '<span class="note">Checking…</span>' : factChip(fs[i])}
           ${dirLink(p.program, c, "Proofs →")}
@@ -966,6 +974,7 @@ export function launchPage(x) {
   /** What a visitor wants checked before sending money, each a fact this page read. */
   function matchedSource(r) {
     const p=pinOf(r.cluster).programs.find(x=>x.program===r.program);
+    if (p?.venue===LV.DLMM) return dlmmSourceFor(r.cluster,p,r.facts);
     if (p?.configurableFees) return null;
     if (p?.venue === LV.AMM_V2) return nativeSourceFor(r.cluster,p,r.facts);
     return p?.scheduled ? scheduledSourceFor(r.cluster,p,r.facts) : v5SourceFor(r.cluster,p,r.facts)||capSourceFor(r.cluster,p,r.facts);
@@ -1045,13 +1054,13 @@ export function launchPage(x) {
   }
   function venueCard(r) {
     const l = r.l, c = r.cluster, t = l.terms, f = lpFate(l);
-    const lp = l.venue === LV.AMM_V2 ? `${t.lpLock ? "Unlocked" : "Locked under current AMM code"} · NFT to ${acct(t.lpDest,c)}` : t.lpLock === 2 ? "burned in Finalize (no one holds it)" : t.lpLock === 1 ? `sent unlocked to ${acct(t.lpDest, c)}: it can withdraw the liquidity` : `locked for ever${l.venue === LV.CPMM ? " in Raydium's locking program" : " (a permanently locked position)"}; its fee rights to ${acct(t.lpDest, c)}`;
+    const lp = l.venue === LV.DLMM ? `${t.lpLock ? "Withdrawal and fee rights" : "Fee rights only"} · ${acct(t.lpDest,c)}` : l.venue === LV.AMM_V2 ? `${t.lpLock ? "Unlocked" : "Locked under current AMM code"} · NFT to ${acct(t.lpDest,c)}` : t.lpLock === 2 ? "burned in Finalize (no one holds it)" : t.lpLock === 1 ? `sent unlocked to ${acct(t.lpDest, c)}: it can withdraw the liquidity` : `locked for ever${l.venue === LV.CPMM ? " in Raydium's locking program" : " (a permanently locked position)"}; its fee rights to ${acct(t.lpDest, c)}`;
     return `<p class="note" style="font-size:14px;color:var(--ink-2)">${esc(VENUE_NOTE[l.venue])}</p>
       <div class="facts"><div><span>Pool</span><b>${l.pool ? acct(l.pool, c) : "made at Finalize"}</b></div><div><span>Trading fee</span><b>${esc(feeWords(l, r.tier))}</b></div>
         ${nativeRows(l).map(([k,v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}
         <div><span>LP</span><b>${lp}</b></div>
         ${l.venue === LV.AMM_V2 ? `<div><span>AMM program</span><b>${acct(LV.NATIVE_AMM,c)}</b></div>${l.position ? `<div><span>Position</span><b>${acct(l.position,c)}</b></div>` : ""}` : ""}
-        ${l.lpKey ? `<div><span>${l.venue === LV.DAMM || l.venue === LV.AMM_V2 ? "Position NFT" : t.lpLock === 0 ? "Fee key NFT" : "LP mint"}</span><b>${acct(l.lpKey, c)}</b></div>` : ""}
+        ${l.lpKey ? `<div><span>${l.venue === LV.DLMM ? "DLMM position" : l.venue === LV.DAMM || l.venue === LV.AMM_V2 ? "Position NFT" : t.lpLock === 0 ? "Fee key NFT" : "LP mint"}</span><b>${acct(l.lpKey, c)}</b></div>` : ""}
         ${l.venue === LV.CPMM && l.state === L.FINALIZED && !l.raw.lpDone ? `<div><span>LP</span><b class="warn">still with the launch: not yet locked or sent (anyone can do it below)</b></div>` : ""}
         <div><span>Opening price</span><b>${differentPrice(l) ? "May differ from the sale price" : "The sale price, subject to rounding"}</b></div><div><span>Pool's tokens</span><b class="num">${fmt(l.tPool, l.decimals)}</b></div></div>
       ${f.bad ? `<div class="msg bad">${esc(f.line[0].toUpperCase() + f.line.slice(1))}.</div>` : ""}
@@ -1070,6 +1079,13 @@ export function launchPage(x) {
     const prog = pinOf(c).programs.find(p => p.program === r.program);
     // A scheduled deployment has a separate dispatcher. Legacy theorem names
     // and references must not appear as evidence for this program.
+    if (prog?.venue === LV.DLMM) {
+      const source = dlmmSourceFor(c,prog,f);
+      return `<div class="kindband"><div><b>DLMM settlement · ${factChip(f)}</b>
+        ${source ? `<p>${esc(source.status)} ${esc(source.assumptions)} ${esc(source.limits)}</p><a href="${source.guide}">Replay the DLMM checks</a> · ` :
+          "<p>The source checks require a matching frozen deployment.</p>"}
+        ${dirLink(r.program,c,"View program evidence →")}</div></div>`;
+    }
     if (prog?.venue === LV.AMM_V2) {
       const source = prog.configurableFees ? creatorSourceFor(c,prog,f) : nativeSourceFor(c,prog,f);
       return `<div class="kindband"><div><b>Lean AMM v2 settlement · ${factChip(f)}</b>
@@ -1233,6 +1249,8 @@ export function launchPage(x) {
           ${step(amm ? 2 : 1, "Finalize", false, `<button class="go" id="lFinalize" type="button"${altOk && (!amm || r.prepDone) ? "" : " disabled"}>Finalize</button>`)}</ol>`);
     }
     if (l.venue === LV.CPMM && l.state === L.FINALIZED && !l.raw.lpDone) out.push(`<div class="msg warn">The pool is open, but its LP still waits with the launch: it has to be ${l.terms.lpLock === 0 ? "locked" : "sent to its destination"}, as recorded. Anyone can do it (about 0.03 SOL of rent).</div><button class="go" id="lLock" type="button">${l.terms.lpLock === 0 ? "Lock the LP" : "Send the LP"}</button>`);
+    if (r.fee?.kind === "dlmm") out.push(`<h3>DLMM position</h3><p class="note">${acct(r.fee.holder,c)} can collect fees${l.terms.lpLock ? " and withdraw liquidity" : " only"}. SOL is returned as wrapped SOL.</p>
+      ${r.fee.held ? `<button class="go" id="lFees" type="button">Claim trading fees</button>${l.terms.lpLock ? '<button class="btn" id="lWithdrawDlmm" type="button">Withdraw all liquidity</button>' : ""}` : ""}`);
     if (r.fee?.kind === "nativePosition") out.push(`<p class="note">The holder of the ${acct(r.fee.mint,c,"position NFT")} can collect trading fees.${r.fee.held ? ' <a href="https://leanclient.app/#pools">Manage your position →</a>' : ""}</p>`);
     if (r.fee?.kind === "feeKey" || r.fee?.kind === "position") out.push(r.fee.held ? `<h3 style="margin-top:6px">Trading fees</h3><p class="note">This wallet holds the launch's ${r.fee.kind === "feeKey" ? "fee key" : "position NFT"}: it collects the ${r.fee.kind === "feeKey" ? "locked LP's share of the pool's fees" : "position's fees"}.</p><button class="go" id="lFees" type="button">Claim trading fees</button>`
       : `<p class="note">Trading fees go to whoever holds this launch's ${r.fee.kind === "feeKey" ? "fee key" : "position NFT"} (${acct(r.fee.mint, c, "its mint")}): at launch, ${esc(whoOf(l))}.</p>`);
@@ -1470,10 +1488,17 @@ export function launchPage(x) {
         "It does only what the launch recorded at Announce, and only once."))) return;
       await send(l.terms.lpLock === 0 ? "Lock the LP" : "Send the LP", t.ixs, t.signers, c, true, r.alt); await after();
     });
+    if ($("lWithdrawDlmm")) $("lWithdrawDlmm").onclick = e => runButton(e.target, async () => {
+      if (!w) return askWallet();
+      const t = await build(LV.feesTx({read:read(c),pin,address:r.address,wallet:w,remove:true}));
+      if (!await x.confirmTx("Withdraw all DLMM liquidity", [...facts,["Position",t.read.l.lpKey],["Recipient",w]],
+          "This removes 100% of the launch position from all 19 bins. Trading may stop. SOL is returned as wrapped SOL.")) return;
+      await send("Withdraw DLMM liquidity",t.ixs,[],c,true); await after();
+    });
     if ($("lFees")) $("lFees").onclick = (e) => runButton(e.target, async () => {
       if (!w) return askWallet();
       const t = await build(LV.feesTx({ read: read(c), pin, address: r.address, wallet: w }));
-      if (!(await x.confirmTx("Claim trading fees", [...facts, ["From", t.kind === "feeKey" ? "Raydium's locking program (your fee key)" : "the Meteora position (your NFT)"], ["To", "your own token accounts of the two mints (made if missing)"]],
+      if (!(await x.confirmTx("Claim trading fees", [...facts, ["From", t.kind === "dlmm" ? "Your DLMM fee rights" : t.kind === "feeKey" ? "Raydium's locking program (your fee key)" : "the Meteora position (your NFT)"], ["To", "your own token accounts of the two mints (made if missing)"]],
         "The liquidity itself does not move."))) return;
       await send("Claim trading fees", t.ixs, [], c, true); await after();
     });
@@ -1524,13 +1549,13 @@ export function launchPage(x) {
     if (solved && solved.presale < L.MIN_PRESALE) P[1].push(`Contributors must get at least ${L.MIN_PRESALE.toLocaleString("en-US")} base units of the token (the program's floor).`);
     if (solved && solved.pool < L.MIN_POOL) P[1].push(`The pool must get at least ${L.MIN_POOL.toLocaleString("en-US")} base units of the token (the program's floor).`);
     const soft = quoteInput(W.soft, qd), hard = quoteInput(W.hard, qd);
-    const dynamicReady = W.venue === LV.AMM_V2 && !!LV.scheduledProgram(pin, W.venue, true)?.configurableFees;
+    const dynamicReady = W.venue === LV.DLMM ? !!LV.scheduledProgram(pin, W.venue) : W.venue === LV.AMM_V2 && !!LV.scheduledProgram(pin, W.venue, true)?.configurableFees;
     const capPolicy = walletPolicy(W,soft,dynamicReady);
     const {limited, bps:walletCapBps} = capPolicy;
     const walletCap = capPolicy.mode === "dynamic" ? capPolicy.opening : limited ? quoteInput(W.walletCap, qd) : 0n;
     // Never fall back to the original mainnet programs for scheduled fills
     // or for USDC. Both need an exact pin for this venue and wallet mode.
-    const scheduled = !isTest(W.cluster) && (W.venue === LV.AMM_V2 || W.fill === 1 || W.quote === LV.USDC);
+    const scheduled = !isTest(W.cluster) && (W.venue === LV.DLMM || W.venue === LV.AMM_V2 || W.fill === 1 || W.quote === LV.USDC);
     const release = !isTest(W.cluster) && LV.scheduledProgram(pin, W.venue, limited);
     const native = W.venue === LV.AMM_V2 ? nativeFeePlan(W.nativeFees, release, solved?.pool, hard, validPoolShare ? bps : null, W.handover) : null;
     const token = tokenPlan(W, creating(), native?.configurable);
@@ -1612,6 +1637,13 @@ export function launchPage(x) {
     }
     const terms = { fill: W.fill, lpLock, lpDest: M.isKey(lpDest) ? lpDest : null };
     if (native?.fees) terms.ammV2Fees = native.fees;
+    if (venue === LV.DLMM) {
+      terms.binStep = W.dlmmStep ?? 100;
+      terms.baseFeeBps = Number(parse(W.dlmmFee ?? "1", 2) ?? 0n);
+      if (!L.validDlmmTerms(terms)) P[4].push("Use a base fee between 0.01% and 10% in 0.01% increments.");
+      if ((solved && solved.pool < 1000000n) || (soft && validPoolShare && soft * BigInt(bps) < 9000000000n))
+        P[4].push("DLMM needs 1,000,000 token base units and 900,000 quote base units at the soft cap.");
+    }
     if (venue === LV.CPMM) { terms.config = W.tier; if (W.tier && !W.tiers?.some(t => t.address === W.tier)) P[4].push(W.tiers ? "Select an available Raydium fee tier." : "Reading Raydium’s fee tiers…"); if (!W.tier) P[4].push(W.tiers ? "Choose a fee tier." : "Reading Raydium's fee tiers…"); }
     if (venue === LV.DAMM) {
       const base = parse(W.dfee, 7), start = W.anti ? parse(W.aStart, 7) : null, mins = Math.floor(Number(W.aMin));
@@ -1879,7 +1911,7 @@ export function launchPage(x) {
       resetWizard(c);
       try {
         const { tm, ammV2Fees, walletCapBps, ...terms } = readDraft(hash, c);
-        W.capMode = walletCapBps ? "dynamic" : terms.walletCap || terms.venue !== LV.AMM_V2 ? "fixed" : "off";
+        W.capMode = walletCapBps ? "dynamic" : terms.walletCap || ![LV.AMM_V2,LV.DLMM].includes(terms.venue) ? "fixed" : "off";
         if (walletCapBps) W.walletCapPct = capRate(walletCapBps);
         if (ammV2Fees) {
           W.nativeFees = nativeFeeForm(ammV2Fees);
@@ -2035,6 +2067,11 @@ export function launchPage(x) {
   function poolHtml(pl) {
     const v = W.venue, lp = pl.terms.lpLock, fee = v === LV.CPMM
       ? (W.tiers ? (W.tiers.length ? `<div class="lquick">${W.tiers.map((t) => `<button type="button" data-tier="${esc(t.address)}" aria-pressed="${W.tier === t.address}">${esc(pctOf(t.fee, 1_000_000))}</button>`).join("")}</div><small class="hint">Raydium's fee tiers, read from the chain. Most launches use 0.25% or 1%. The liquidity's share of these fees goes to whoever holds the LP's fee rights.</small>` : `<div class="msg warn">No Raydium fee tier open to new pools was found on this network.</div>`) : `<div class="msg"><span class="spin"></span>Reading Raydium's fee tiers…</div>`)
+      : v === LV.DLMM ? `<div class="field"><label for="wDLFee">Base trading fee (%)</label>
+        <input id="wDLFee" inputmode="decimal" value="${esc(W.dlmmFee ?? "1")}"><small class="hint">0.01% to 10%. This fee applies to swaps. The Fair Launch fee stays at 5% of accepted funds.</small></div>
+        <div class="field"><label>Price change per bin</label><div class="lquick">${L.DLMM_STEPS.map(step=>`<button type="button" data-bin="${step}" aria-pressed="${step===pl.terms.binStep}">${step/100}%</button>`).join("")}</div>
+        <small class="hint">19 bins span ${((1-(1+pl.terms.binStep/10000)**-9)*100).toFixed(1)}% below to ${(((1+pl.terms.binStep/10000)**9-1)*100).toFixed(1)}% above the opening price.</small></div>
+        <p class="note">The pool opens at the nearest bin at or below the ratio of its quote and token reserves. Each side puts 10% in that bin and divides the rest equally across nine bins. Trading can exhaust one side. A Meteora upgrade before settlement blocks this release. Refunds open at the deadline if it cannot settle.</p>`
       : v === LV.DAMM ? `<div class="field"><label for="wDFee">Trading fee, %</label><input id="wDFee" inputmode="decimal" value="${esc(W.dfee)}">${pick("data-dfee", W.dfee, [["0.25", "0.25%"], ["1", "1%"], ["2", "2%"], ["5", "5%"]])}<small class="hint">From 0.01% to 10%.</small></div>
         <label class="check"><input type="checkbox" id="wAnti"${W.anti ? " checked" : ""}> <span><b>Anti-sniper fee:</b> start higher, then fall to the trading fee minute by minute. Bots buying in the first moments pay more.</span></label>
         ${W.anti ? `<div class="frow"><div class="field"><label for="wAStart">Starting fee, % (at most 50)</label><input id="wAStart" inputmode="decimal" value="${esc(W.aStart)}"></div><div class="field"><label for="wAMin">Falls over, minutes (at most 1,440)</label><input id="wAMin" inputmode="numeric" value="${esc(W.aMin)}"></div></div>` : ""}
@@ -2043,10 +2080,11 @@ export function launchPage(x) {
       : v === LV.AMM_V2 ? `${nativeFeeEditor(pl.native, W.nativeFees, W.quote ? "USDC" : "SOL", lp === 0, esc)}<div class="msg warn">${AMM_WARNING}</div>`
       : `<p class="note">This sale opens a pool on the frozen Lean AMM v1 program with a fixed 1% trading fee.</p>`;
     const lpOpts = (v === LV.AMM ? [[2, "Burned", "The LP tokens are destroyed. No holder can use them to withdraw liquidity. Fees stay in the pool."], [1, "Unlocked, to a wallet", "Whoever you name can withdraw the liquidity at any time. Buyers see this in red."]]
+      : v === LV.DLMM ? [[0,"Locked at launch","The launch program holds the position. The recipient can only collect fees."],[1,"Unlocked","The recipient can collect fees and withdraw the entire position."]]
       : [[0, v === LV.AMM_V2 ? "Locked at launch" : "Permanently locked", "The venue locks the liquidity. You choose who collects its share of trading fees. Venue programs can change."], [1, "Unlocked, to a wallet", "Whoever you name can withdraw the liquidity at any time. Buyers see this in red."]]);
     const to = lp === 2 ? "" : `<div class="field"><label>${lp === 0 ? "Its trading fees go to" : "The LP goes to"}</label><div class="lquick">${[...(W.handover ? [["proto", "Your protocol program"]] : []), ["me", "Your wallet"], ["other", "Another wallet"]].map(([k, n]) => `<button type="button" data-lpto="${k}" aria-pressed="${W.lpTo === k}">${n}</button>`).join("")}</div>
         ${W.lpTo === "other" ? `<label for="wLpOther">${lp === 0 ? "Trading fee recipient" : "Liquidity recipient"}</label><input id="wLpOther" spellcheck="false" value="${esc(W.lpOther)}" placeholder="a wallet address">` : ""}
-        <small class="hint">${W.lpTo === "proto" ? `Recommended when your program is built to ${lp === 0 ? `claim fees with the ${v === LV.DAMM || v === LV.AMM_V2 ? "position NFT" : "fee key NFT"}` : "hold the LP"}: this page cannot check that it is. It goes to your program's destination ${pl.protocol ? esc(short(pl.protocol.destination)) : "(choose the program below)"}.` : W.lpTo === "me" ? `${me() ? esc(short(me())) : "Connect your wallet"}: ${lp === 0 ? `it receives ${v === LV.DAMM || v === LV.AMM_V2 ? "the position's NFT" : "Raydium's fee key NFT"}, which collects the fees (it can be passed on).` : v === LV.AMM_V2 ? "it receives the unlocked position NFT." : "it receives the LP tokens."}` : "Any wallet."}</small></div>`;
+        <small class="hint">${v === LV.DLMM ? "These rights stay with this address. A protocol must be able to sign for its destination." : W.lpTo === "proto" ? `Recommended when your program is built to ${lp === 0 ? `claim fees with the ${v === LV.DAMM || v === LV.AMM_V2 ? "position NFT" : "fee key NFT"}` : "hold the LP"}: this page cannot check that it is. It goes to your program's destination ${pl.protocol ? esc(short(pl.protocol.destination)) : "(choose the program below)"}.` : W.lpTo === "me" ? `${me() ? esc(short(me())) : "Connect your wallet"}: ${lp === 0 ? `it receives ${v === LV.DAMM || v === LV.AMM_V2 ? "the position's NFT" : "Raydium's fee key NFT"}, which collects the fees (it can be passed on).` : v === LV.AMM_V2 ? "it receives the unlocked position NFT." : "it receives the LP tokens."}` : "Any wallet."}</small></div>`;
     return `<h3 class="sub">Trading fee</h3>${fee}
       <h3 class="sub">Liquidity</h3>
       <div class="wg-pool">
@@ -2111,7 +2149,7 @@ export function launchPage(x) {
         <button class="go" id="tGo" type="button"${P.length ? " disabled" : ""}>${me() ? hasProject(W.newProject) ? "Review project & token" : "Review token creation" : "Connect wallet to create token"}</button>
       </div>`;
   }
-  const draftCaps = () => [W.venue, W.quote, W.fill, W.walletCap, W.capMode, W.walletCapPct, W.soft, W.hard, W.start, W.end, W.nativeFees, W.tokenOptions, W.mintMode, W.customToken];
+  const draftCaps = () => [W.venue, W.quote, W.fill, W.walletCap, W.capMode, W.walletCapPct, W.dlmmStep, W.dlmmFee, W.soft, W.hard, W.start, W.end, W.nativeFees, W.tokenOptions, W.mintMode, W.customToken];
   async function createTok() {
     const pl = plan();
     if (pl.previewOnly || pl.native?.error || pl.token.problems.length) return;
@@ -2271,7 +2309,7 @@ export function launchPage(x) {
       if (W.capMode === "off") W.walletCap = "";
       rerender();
     };
-    if ($("wNoLimit")) $("wNoLimit").onclick = () => { W.walletCap = ""; W.capMode = W.venue === LV.AMM_V2 ? "off" : "fixed"; rerender(); $("wWalletCap")?.focus(); };
+    if ($("wNoLimit")) $("wNoLimit").onclick = () => { W.walletCap = ""; W.capMode = [LV.AMM_V2,LV.DLMM].includes(W.venue) ? "off" : "fixed"; rerender(); $("wWalletCap")?.focus(); };
     if ($("wStart")) $("wStart").onchange = () => { W.start = $("wStart").value; W.openPick = null; if (toUnix(W.start)) W.end = localInput(toUnix(W.start) + W.len); rerender(); };
     if ($("wEnd")) $("wEnd").onchange = () => { W.end = $("wEnd").value; W.lenPick = null; if (toUnix(W.end) && toUnix(W.start)) W.len = toUnix(W.end) - toUnix(W.start); rerender(); };
     for (const b of document.querySelectorAll("[data-open]")) b.onclick = () => { setOpen(b.dataset.open); rerender(); };
@@ -2341,6 +2379,8 @@ export function launchPage(x) {
       else if (delay === 0) rerender();
     });
     for (const b of document.querySelectorAll("[data-dfee]")) b.onclick = () => { W.dfee = b.dataset.dfee; rerender(); };
+    for (const b of document.querySelectorAll("[data-bin]")) b.onclick = () => { W.dlmmStep = Number(b.dataset.bin); rerender(); };
+    soft("wDLFee", "dlmmFee", 400);
     soft("wLpOther", "lpOther", 400); soft("wDFee", "dfee", 300); soft("wAStart", "aStart", 300); soft("wAMin", "aMin", 300);
     for (const [id, k] of [["wAnti", "anti"], ["wDyn", "dyn"], ["wQOnly", "qOnly"]]) if ($(id)) $(id).onchange = () => { W[k] = $(id).checked; rerender(); };
     if ($("wAck")) $("wAck").onchange = () => {
@@ -2360,7 +2400,7 @@ export function launchPage(x) {
       clearScenario("draft");
       rerender();
     };
-    for (const b of document.querySelectorAll("[data-venue]")) b.onclick = () => { W.venue = Number(b.dataset.venue); if (W.capMode === "off" && W.venue !== LV.AMM_V2) W.capMode = "fixed"; W.lp = null; rerender(); };
+    for (const b of document.querySelectorAll("[data-venue]")) b.onclick = () => { W.venue = Number(b.dataset.venue); if (W.capMode === "off" && ![LV.AMM_V2,LV.DLMM].includes(W.venue)) W.capMode = "fixed"; W.lp = null; rerender(); };
     if ($("wGo")) $("wGo").onclick = (e) => runButton(e.currentTarget, announce);
     for (const b of document.querySelectorAll("[data-tmode]")) b.onclick = () => {
       const mode = b.dataset.tmode;

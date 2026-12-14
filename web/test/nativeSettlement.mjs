@@ -26,8 +26,8 @@ const sign = async bytes => ed25519.sign(bytes, me.secretKey.slice(0,32));
 const identity = {program:LV.scheduledProgram(pin,4)?.program,launch:addr("fixture sale"),payer};
 test("native pins replace creation, retain v1 sales and never downgrade partial releases",async()=>{
   assert.ok(identity.program);
-  assert.deepEqual(LV.creationVenues(pin),[4,2,3]);
-  assert.equal(pin.programs.length,16);
+  assert.deepEqual(LV.creationVenues(pin),[4,2,3,5]);
+  assert.equal(pin.programs.length,17);
   assert.equal(pin.programs.filter(p=>p.configurableFees).length,2);
   assert.equal(LV.scheduledProgram(pin,4,true).configurableFees,true);
   assert.equal(LV.scheduledProgram(pin,4,false).configurableFees,true);

@@ -1,3 +1,4 @@
+import {dlmmSource,dlmmBuildFor} from "./dlmmEvidence.js";
 import checkedResponse from "./policyResponse.cjs";
 import {ammEvidence as amm} from "./ammEvidence.js";
 import {nativeSource,nativeBuildFor,creatorBuildFor,creatorSource} from "./ammV2Evidence.js";
@@ -17,6 +18,11 @@ const targets=[
 // receipts and from the live program checks returned by the Launch MCP.
 export function scheduledLaunchInfo(p,pins) {
   if(p.cluster!=="mainnet-beta" || !p.address || !pins?.scheduled)return null;
+  const dlmm = pins.scheduled.dlmm;
+  if(dlmm?.program === p.address && dlmmBuildFor(p.cluster,{...dlmm,venue:5,scheduled:true})) {
+    return {name:"Meteora DLMM · optional wallet limit",native:false,release:{
+      link:dlmmSource.guide,title:"DLMM settlement replay",detail:dlmmSource.status+" "+dlmmSource.limits}};
+  }
   const venues=[["amm","Lean AMM v1"],["cpmm","Raydium CPMM"],["damm","Meteora DAMM v2"],["ammV2","Lean AMM v2"]];
   for(const walletCaps of [false,true]) {
     const group=walletCaps?pins.scheduled.capped:pins.scheduled;

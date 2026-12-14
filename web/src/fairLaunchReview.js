@@ -139,7 +139,7 @@ const earlyPins={
 };
 export function replayPlan(prog,evidence,token,presale,percentage){
   if(!evidence)return null;
-  const family=prog.configurableFees?"creator":prog.venue===LV.AMM_V2?"amm-v2":prog.scheduled?"scheduled":prog.walletCaps?"wallet_caps":"v5";
+  const family=prog.venue===LV.DLMM?"dlmm":prog.configurableFees?"creator":prog.venue===LV.AMM_V2?"amm-v2":prog.scheduled?"scheduled":prog.walletCaps?"wallet_caps":"v5";
   if(!prog.scheduled) {
     const row=earlyPins[prog.program];
     if(!row || row[0]!==family || row[1]!==prog.build || row[2]!==prog.size)return null;
@@ -152,9 +152,9 @@ export function replayPlan(prog,evidence,token,presale,percentage){
       applicable?evidence.status:"This uncapped creator release has a reproducible build and runtime tests. The wallet-limit theorems do not apply.",
     assumptions:applicable?evidence.assumptions:null,limits:evidence.limits,
     instructions:{tool:"replay_proofs",arguments:{family,cluster}},
-    local:{repository:"https://github.com/Lean-Client/lean-launch",runner_revision:"d00a71017449bee752fa5fe7c59142220e95872c",
+    local:{repository:"https://github.com/Lean-Client/lean-launch",runner_revision:family==="dlmm"?"d54a2f26ebf8f2936d602c8dfce3c6c95e9826d7":"d00a71017449bee752fa5fe7c59142220e95872c",
       command:"node scripts/replay-fair-launch.mjs "+presale+" "+prog.program+" "+token.mint,
-      guide:"https://github.com/Lean-Client/lean-launch/blob/d00a71017449bee752fa5fe7c59142220e95872c/REVIEW.md",
+      guide:family==="dlmm"?evidence.guide:"https://github.com/Lean-Client/lean-launch/blob/d00a71017449bee752fa5fe7c59142220e95872c/REVIEW.md",
       rule:"Review the pinned runner and use an isolated local checkout. Compare the result with this sale, mint, program, revision and hash. Only report completed proofs after a successful run and inspection of the axiom output."}};
 }
 
@@ -168,7 +168,7 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   const native=l.venue===LV.AMM_V2;
   const locked=l.terms.lpLock===0 || l.terms.lpLock===2;
   const fee=native?f.pool.trade_fee_ppb:l.venue===LV.AMM?10000000:
-    l.venue===LV.CPMM?(tier?Number(tier.fee)*1000:null):Number(l.terms.cliff);
+    l.venue===LV.DLMM?l.terms.baseFeeBps*100000:l.venue===LV.CPMM?(tier?Number(tier.fee)*1000:null):Number(l.terms.cliff);
   const knownFee=Number.isSafeInteger(fee) && fee>=0 && fee<=1e9;
   const matched=b.frozen===true && b.match===true && !b.authority && !b.problem && liveHash===prog.build;
   const replay=matched?replayPlan(prog,evidence,f.token,a.presale,l.walletCapBps):null;

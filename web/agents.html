@@ -44,6 +44,12 @@
         <div class="agent-copy"><blockquote id="example">Use review_fair_launch on [Fair Launch address]. Who can mint, freeze transfers, withdraw liquidity or change the rules? Check vault backing, fees, limits and refund dates. Use check_presale to confirm the sale terms and settlement state. Review the pinned replay tool, then reproduce the applicable proofs locally in isolation. Report any risks, what you checked yourself and what remains unknown. Stop before any transaction.</blockquote>
           <button class="go ghost" type="button" data-copy="example">Copy prompt</button></div>
       </section>
+      <section id="meteora-dlmm">
+        <h2>Launch into Meteora DLMM</h2>
+        <p>Set <code>venue</code> to <code>meteora_dlmm</code> in <code>plan_presale</code>. Choose SOL or USDC, set <code>dlmm_bin_step</code> to 25, 50, 100 or 200 basis points and enter <code>meteora_fee_pct</code> as a percentage. The defaults are a 1% step and a 1% base fee.</p>
+        <p>The opening bin is rounded down from the price implied by the pool reserves. Nineteen bins hold the liquidity. Trading can exhaust either side. Locked positions grant the named address fee rights only. A Meteora upgrade can block settlement and leave the sale refundable at its deadline.</p>
+        <p>Use <code>replay_proofs</code> with family <code>dlmm</code> to check the release. <a href="https://github.com/Lean-Client/lean-launch/blob/751e9230c81adf9f8b72f05765c2d04fd34be96e/DLMM.md">Read the settlement rules and proof scope</a>.</p>
+      </section>
       <section id="lean-amm-v2">
         <h2>Plan a Lean AMM v2 launch</h2>
         <p>Read <code>about.default_venue</code>. New configurable mainnet sales default to <code>lean_amm_v2</code>. You can also set <code>venue</code> to <code>raydium</code> or <code>meteora</code>. Older releases default to Raydium. Existing sales keep their original venue and terms. Check <code>launch_program</code> and <code>pool_program</code> in the plan.</p>

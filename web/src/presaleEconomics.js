@@ -30,7 +30,7 @@ function terms(l) {
   // Drafts model gross deposits in the chosen currency's base units.
   const walletCapBps = l.walletCapBps ?? 0;
   if (!Number.isInteger(walletCapBps) || walletCapBps < 0 || walletCapBps > 10000 ||
-      (walletCapBps && (l.venue !== 4 || !L.openingCap(soft,walletCapBps)))) return null;
+      (walletCapBps && (![4,5].includes(l.venue) || !L.openingCap(soft,walletCapBps)))) return null;
   const walletCap = walletCapBps ? L.walletCapAt({walletCapBps,raised,soft}) : uint(l.walletCap ?? l.raw?.walletCap ?? 0n);
   if (walletCap === null || (walletCap && ((quote && l.state != null && !l.scheduled) ||
       (!walletCapBps && (walletCap < (quote ? L.MIN_USDC : L.MIN_SOL) || walletCap > hard))))) return null;
@@ -59,7 +59,8 @@ function terms(l) {
   if (l.state === L.FINALIZED && (raised < soft || uint(l.used) !== min(raised, hard))) return null;
   const valuationSupply = uint(l.grossSupply ?? l.m?.supply ?? supply + burn);
   if (valuationSupply == null || valuationSupply < burn) return null;
-  return { soft, hard, raised, fill, protocol, quote, walletCap, walletCapBps, poolBps, supply, burn, tPresale, tPool, tTeam, tProtocol,
+  if (l.venue === 5 && (!L.validDlmmTerms(l.terms) || netPool < 1000000n || soft*poolBps < 9000000000n)) return null;
+  return { binStep:l.venue === 5 ? l.terms.binStep : null, soft, hard, raised, fill, protocol, quote, walletCap, walletCapBps, poolBps, supply, burn, tPresale, tPool, tTeam, tProtocol,
     virtualA, virtualB, netPool, tax, epoch, valuationSupply:valuationSupply-burn,
     tokenUnit: 10n ** d, quoteUnit: 10n ** qd, decimals: Number(d), quoteDecimals: Number(qd) };
 }
@@ -88,7 +89,7 @@ export function quoteValuations(l) {
 // are funded. Virtual balances change the ratio, and the transfer tax can
 // change the number of real tokens deposited. Reprice at the current epoch.
 export function openingValuations(l) {
-  if (l?.venue !== 4 || !l.terms?.ammV2Fees) return launchValuations(l);
+  if (l?.venue !== 5 && (l?.venue !== 4 || !l.terms?.ammV2Fees)) return launchValuations(l);
   const t=terms(l);
   if (!t?.netPool) return null;
   const at=used=>scenario(t,used,0n).poolFdv;
@@ -97,7 +98,7 @@ export function openingValuations(l) {
 }
 
 export function quotePoolValuations(l) {
-  if (l?.venue !== 4 || !l.terms?.ammV2Fees) return null;
+  if (l?.venue !== 5 && (l?.venue !== 4 || !l.terms?.ammV2Fees)) return null;
   const v=openingValuations(l);
   return v && {soft:quoteAmount(v.soft),hard:quoteAmount(v.hard),current:quoteAmount(v.current)};
 }
@@ -134,7 +135,9 @@ function scenario(t, demand, contribution, phase = 'draft') {
   const sold = settles ? t.tPresale : 0n;
   const poolQuote = L.poolQuote(t, used);
   const poolFunded = !!(poolQuote && t.netPool);
-  const poolPrice = poolFunded ? spot(t, poolQuote + t.virtualB, t.netPool + t.virtualA) : null;
+  let poolPrice = poolFunded ? spot(t, poolQuote + t.virtualB, t.netPool + t.virtualA) : null;
+  if (t.binStep) poolPrice = poolQuote >= 900000n
+    ? spot(t, L.dlmmPrice(t.binStep,L.dlmmBin(t.binStep,t.netPool,poolQuote)),1n<<64n) : null;
   // At least this many distinct wallets must have contributed to reach the
   // gross total. It is a lower bound, independent of receipt count or owners.
   // A pro-rata sale can accept more than hard. A strict sale clips first.
@@ -227,6 +230,7 @@ export function poolCurve(l, raise, { steps = 24, maxQuoteIn, now } = {}) {
   if (!t || uint(raise ?? t.raised) === null || (now != null && uint(now) === null)) {
     return unsupported('Complete the allocation and both caps.');
   }
+  if (l.venue === 5) return unsupported('DLMM execution depends on liquidity in each price bin.');
   if (l.venue === L.VENUE.damm) return unsupported('Meteora DAMM v2 uses a bounded range and a price set at finalization.');
   if (![L.VENUE.amm, L.VENUE.cpmm, 4].includes(l.venue)) return unsupported('Choose a constant-product pool to preview trades.');
   const { poolQuote, netPoolTokens:poolTokens } = scenario(t, uint(raise ?? t.raised), 0n, raise == null ? livePhase(l, t, uint(now)) : 'draft');

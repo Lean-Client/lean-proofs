@@ -36,6 +36,7 @@ window.LPM = {
       cpmm: { program: "Hg6wmthzWZcsZAK2iq4kRSxYxVKLpyCgQGsfhbd3XLgd", build: "be58b16362b15034f0a4074f912dc78ea515f6b10da5941ce5bcb5a7f761f4cd", size: 66944 },
       damm: { program: "C6ajA8V37cYSuDwxaiegExSAZ5CZNghs2ToXQwDLYFsj", build: "e3b35b3a75470bad4724b370adc174881e33608768071b57c24c6e1085ef3028", size: 64224 },
       scheduled: {
+        dlmm: { program: "67zSVtU5rhNDFMgDqFxuUeLHsdKMmLW5hbTZoPVi9jwt", build: "6d3cb26869fc27d7d7daca7e596ea0df5aca7175260b3eb3ec2511aa37f3608e", size: 101144 },
         ammV2: { program: "GCck9xGUuG2ywejB7KAcP6uxtosDe5rnJKw6vJyS8JaF", build: "1f11983aca1dd5f5f9d6f37895419a503fbc12471bc2a3bd6c1ad9d36f618de8", size: 72304 },
         ammV2Fees: { program: "9B4bhHEJaPpV1YQNfuR7SrXN3TweugAso1t95wR8TXKH", build: "51942d54e228dd26d8830c1903dcfc020640e790e160e7f380a2d62233c2ea61", size: 71192, configurableFees: true },
         amm: { program: "AAkKydMUJ2yYQ2dp2Tog4rjFzFVUokvDeZCBgZC2XHBM", build: "6a4b47d2820abeea3ad229e418f13f42ee68df11d352df5f53a3d73c788869a1", size: 68184 },
