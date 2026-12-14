@@ -11,6 +11,9 @@ export const DEV = Object.freeze({
   environment:"lean-4.36.0-kit-0.2.0",
   digest:"sha256:2b3627611d0984189b16cce3d4f8d73b5dab4292b07a54ca729686cb32330c85"
 });
+// Only the isolated devnet publication path uses this identity. It has
+// no sponsor, post transaction or instant-award capability.
+export const DEV_FREE = Object.freeze({...DEV,envHash:DEV.digest.slice(7)});
 export const devMarket = Object.freeze({program:DEV.market,config:DEV.config,mint:DEV.mint});
 export function devnetDeployment(c) {
   return !!c && c.cluster===DEV.cluster && c.market_program===DEV.market && c.config===DEV.config &&

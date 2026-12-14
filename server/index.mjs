@@ -41,7 +41,7 @@ import http from "node:http";
 import { workerAccess, workerRoute } from "./roles.mjs";
 import { FIRST } from "../web/src/firstVault.js";
 import * as Vault from "./vault.mjs";
-import { DEV } from "../web/src/devnet.js";
+import { DEV, DEV_FREE } from "../web/src/devnet.js";
 import * as Directory from "./directory-vault.mjs";
 import * as Free from "./free-proofs.mjs";
 // Data-only readers. The server never invokes a checker or runs uploaded files.
@@ -539,7 +539,7 @@ function configView() {
     ...(approved ? {instant:Vault.publicStatus(approved,vaultReady(),vaultReady(true))} : {}),
     ...(directory && { directory:{ version:1, minimum_sol:String(Directory.MINIMUM),
       free_version:1, free_enabled:freeAvailable(), posting_enabled:acceptingStatements(), submission_enabled:online(), reveal_enabled:online(true) } }),
-    ...(access.devnet && {devnet:{version:1,submission_enabled:!!devReady(),posting_enabled:!!devReady(),reveal_enabled:true}}),
+    ...(access.devnet && {devnet:{version:1,free_version:1,free_enabled:freeAvailable(),submission_enabled:!!devReady(),posting_enabled:!!devReady(),reveal_enabled:true}}),
     ...(access.archived ? {archived:true} : {}),
     checking: S.allow === null ? "open" : "allow-list", waiting_note: access.archived ? "Devnet archive. Submissions are paused." : S.allow === null ? null : WAITING,
     farm: FARMS.config(), receipt_key: receiptKey.publicKey, checker_commit: S.records.at(-1)?.checker_commit ?? null, indexed_through: S.indexedAt, records: S.records.length };
@@ -569,11 +569,12 @@ const STANDARD = (() => {
 })();
 const DIR = createDirectory({
   cluster: CLUSTER, isKey: M.isKey, now, record: (e) => record(e), standard: STANDARD,
-  rpcs: directory ? { [CLUSTER]:{ call(method,[arg,opts]) {
+  onlyCluster: access.devnet ? DEV.cluster : null,
+  rpcs: (directory || access.devnet) ? { [CLUSTER]:{ call(method,[arg,opts]) {
     if (method === "getSlot") return RPC.call(method,[{commitment:"finalized"}]);
     return indexRPC.call(method,[arg,opts]);
   } } } : Object.fromEntries(CLUSTERS.map((c) => [c, c === CLUSTER ? RPC : OTHER_RPC])),
-  freeProofs: directory ? address=>free.accepted(address) : null,
+  freeProofs: (directory || access.devnet) ? address=>free.accepted(address) : null,
   records: () => S.records, recordBy: S.recordBy, statements: S.statements, bounties: () => [...S.bounties.values()].filter(b => visibleVault(b) ||
     (directory && b.reposted && b.post?.stake && S.statements.get(b.post.statementHash)?.directory)).map(b => bountyView(b)),
   fileBytes: (h) => (hasFile(h) ? readFileSync(fileOf(h)) : null), refreshMs: Number(env.PROGRAMS_REFRESH || 600) * 1000, maxPrograms: Number(env.PROGRAMS_MAX || 2000),
@@ -619,12 +620,15 @@ const vouchers = (st) => Object.entries(st?.auth || {}).filter(([w]) => allowed(
 const statementAllowed = (st) => !access.archived && !!st && (!approved || Vault.approvedStatement(approved,st) || (directory && !!Directory.metadata(approved,st))) && (S.allow === null || vouchers(st).length > 0);
 const submissionAllowed = (s) => allowed(s.prover) && statementAllowed(S.statements.get(statementOf(s.bounty))) &&
   validSubmission(S.bounties.get(s.bounty),s);
-const freeHealth = directory ? Directory.health(env.LPM_OPEN_SUBMISSIONS, now) : null;
+const freePins = access.devnet ? DEV_FREE : approved;
+const freeHealth = access.devnet ? Directory.health("1",now) :
+  directory ? Directory.health(env.LPM_OPEN_SUBMISSIONS, now) : null;
 function freeAvailable() {
+  if (access.devnet) return !!(devReady() && freeHealth.available(DEV.checker) && freeHealth.acceptsPreflight());
   return !!(directory && acceptingStatements() && freeHealth.available(M.checkerAt(S.config,now())));
 }
-const free = directory ? Free.publicProofs({
-  S, pins:approved, now, recordView, allowed, available:freeAvailable, attempt, store:putFile,
+const free = (directory || access.devnet) ? Free.publicProofs({
+  S, pins:freePins, now, recordView, allowed, available:freeAvailable, attempt, store:putFile,
   validate(bytes) {
     // Only parse archive metadata on the API. Compilation stays off-host.
     try {
@@ -733,6 +737,10 @@ async function postStatement(bytes, wallet = null, signature = null) {
         const target=await indexRPC.call("getAccountInfo",[pkg.meta.program,{encoding:"base64",dataSlice:{offset:0,length:0}}]);
         if (!target?.value?.executable) throw refuse(400,"Use a deployed devnet program address.");
       }
+    }
+    if (pkg.meta.program && !DIR.get(pkg.meta.program,CLUSTER)) {
+      await DIR.post({address:pkg.meta.program,cluster:CLUSTER});
+      dirCache.at=0;
     }
   }
   if (custom && !S.statements.has(pkg.statementHash)) {
@@ -873,7 +881,7 @@ function takeJobs(role, limit, supportsDirectory = false, supportsFree = false) 
     export_sha256: j.export_sha256 ?? null, log_sha256: j.log_sha256 ?? null, exit_code: j.exit_code ?? null, lapsed: !!j.lapsed, refuse: !!j.refuse,
     ...(directory && j.statement_hash !== FIRST.statementHash && {
       directory:Directory.metadata(approved,S.statements.get(j.statement_hash),j.bounty ? S.bounties.get(j.bounty) : null) }),
-    ...(j.type==="proof" && {proof:j.proof}),
+    ...(j.type==="proof" && {proof:j.proof,...(access.devnet && {directory:Free.metadata(freePins,S.statements.get(j.statement_hash))})}),
     statement_auth: vouchers(S.statements.get(j.statement_hash)) }));
 }
 
@@ -929,7 +937,7 @@ function matchesLeasedResult(job,r,st) {
   // immutable, previously leased job and Submit, never current availability.
   if (job.role !== "sign" || !["taken","done"].includes(job.state)) return false;
   if (r.kind !== job.type) return false;
-  if (r.kind === "proof") return !!free && Free.matches(job,st,r,approved);
+  if (r.kind === "proof") return !!free && Free.matches(job,st,r,freePins);
   if (r.kind === "preflight") return job.package_sha256 === st.packageSha256;
   const expected = st?.directory ? Directory.target(approved,st) : approved;
   const sub = S.subs.get(job.bounty+":"+job.index);
@@ -943,6 +951,9 @@ function postResult(job, body) {
   let r; try { r = JSON.parse(text); } catch { throw refuse(400, "the record is not JSON"); }
   if (!r || typeof r !== "object") throw refuse(400, "the record is not an object");
   if ((r.kind==="proof" || job.type==="proof") && (!free || job.type!=="proof" || r.kind!=="proof" || !job.proof)) throw refuse(403,"Wrong proof channel.");
+  if (access.devnet && job.type==="proof" &&
+      !Free.matches(job,S.statements.get(job.statement_hash),r,freePins))
+    throw refuse(403,"Result does not match the signed devnet proof.");
   if (directory && job.statement_hash !== FIRST.statementHash) {
     const st = S.statements.get(job.statement_hash);
     if (!st?.directory || r.cluster !== CLUSTER || r.statement_hash !== job.statement_hash ||
@@ -974,7 +985,7 @@ function postResult(job, body) {
     {state:"queued",attempts:job.attempts+1,not_before:now()+300} : {state:"done",finished:now()};
   if (job.type==="proof") next.verdict = hash;
   recordBatch([result,{t:"job",job:{...job,...next}}]);
-  if (directory) dirCache.at = 0;
+  if (free) dirCache.at = 0;
   return { ok: true, hash };
 }
 
@@ -1224,7 +1235,7 @@ async function route(req, res, url, ip) {
     if (!b || !visibleVault(b)) return send(res, 404, { error: "no such bounty" });
     return send(res, 200, bountyView(b, true), "application/json", "public, max-age=5");
   }
-  if (directory && (m = /^\/api\/proofs\/([0-9a-f]{64})(\/archive)?$/.exec(p))) {
+  if (free && (m = /^\/api\/proofs\/([0-9a-f]{64})(\/archive)?$/.exec(p))) {
     if (get) {
       const proof=free.get(m[1]);
       if (!proof) return send(res,404,{error:"No such proof receipt."});

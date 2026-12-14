@@ -1,6 +1,9 @@
 // Off-host admission for voluntary publications. Both roles authenticate the
 // author, the exact solution and statement, and the active checker's signed
 // preflight. Only the signer has access to its journal and cached export.
+import { DEV_FREE } from '../web/src/devnet.js';
+import { checkerAt, decodeConfig } from '../web/src/market.js';
+import { verifyDevnetRelease } from './release.mjs';
 import * as C from './common.mjs';
 import * as D from './directory.mjs';
 import { checkService, marketSnapshot } from './instant.mjs';
@@ -11,12 +14,12 @@ const accepted = tools => ['leanchecker','nanoda','compare'].every(k => tools?.[
 
 // Treat even the public verdict endpoint as untrusted. The deployment's
 // finalized configuration establishes the key. Verify the exact record bytes.
-function verifyPreflight(copy, checker, hash, v) {
+function verifyPreflight(copy, checker, hash, v, cluster) {
   try {
     if (copy?.signed !== true || copy.hash !== hash || typeof copy.record !== 'string' ||
         copy.record.length > (1 << 20) || typeof copy.signature !== 'string' || copy.signature.length > 88) return false;
     const r = JSON.parse(copy.record);
-    return r?.v === 1 && r.kind === 'preflight' && r.cluster === 'mainnet-beta' && r.result === 'ok' &&
+    return r?.v === 1 && r.kind === 'preflight' && r.cluster === cluster && r.result === 'ok' &&
       r.program === v.programId && r.statement_hash === v.statementHash && r.env_hash === v.envHash &&
       r.build_hash === (v.buildHash ?? '') && r.chain_match === (v.buildHash ? 'match' : 'none') &&
       digest(r.x_s_sha256) && D.admissibleFlags(r.flags) && r.tools?.lint === 'accept' &&
@@ -35,11 +38,17 @@ async function file(api, hash, maxBytes) {
 export async function inputs(ctx, job) {
   const {api,pins,rpc} = ctx;
   const v = D.validateProof(job,pins);
-  const remote = await checkService(ctx);
+  const remote = pins === DEV_FREE ? await api.config() : await checkService(ctx);
   requireThat(D.freeEnabled(pins,remote), 'free publications disabled');
-  await marketSnapshot({pins,rpc,key:{pub:C.b58dec(remote.checker)}});
+  if (pins === DEV_FREE) {
+    await verifyDevnetRelease(rpc);
+    const {value} = await rpc('getAccountInfo',[pins.config,{commitment:'finalized',encoding:'base64'}]);
+    const config = value?.owner === pins.market && decodeConfig(Buffer.from(value.data[0],'base64'));
+    requireThat(config && config.delay === 60 && config.leanMint === pins.mint &&
+      checkerAt(config, Math.floor(Date.now()/1000)) === pins.checker, 'devnet checker mismatch');
+  } else await marketSnapshot({pins,rpc,key:{pub:C.b58dec(remote.checker)}});
   const hash = job.proof.preflight_hash;
-  requireThat(verifyPreflight(await api.verdict(hash),remote.checker,hash,v), 'invalid signed preflight');
+  requireThat(verifyPreflight(await api.verdict(hash),remote.checker,hash,v,pins.cluster), 'invalid signed preflight');
   const pkg = await file(api,v.packageHash,5 << 20);
   const arc = await file(api,job.archive_sha256,2 << 20);
   let so;

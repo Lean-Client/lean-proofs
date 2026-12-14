@@ -39,7 +39,7 @@ import * as D from './directory.mjs';
 import * as Proof from './proof.mjs';
 import * as Off from './offhost.mjs';
 import { verifyDevnetRelease } from './release.mjs';
-import { DEV } from '../web/src/devnet.js';
+import { DEV, DEV_FREE } from '../web/src/devnet.js';
 import { runKernels } from './kernels.mjs';
 import { signerAvailability } from './availability.mjs';
 import * as Std from './standards.mjs';
@@ -249,12 +249,12 @@ function standardOf(files, out, xs, pinsBuild) {
 
 // A voluntary publication has no Submit, payment binding, refusal timer or
 // award. It requires the signer's own journal and cached preflight export.
-async function proof(job, dir) {
+async function proof(job, dir, ctx) {
   const started = now();
-  await Proof.inputs(service,job);
+  await Proof.inputs(ctx,job);
   const xs = join(cfg.state,'xs',job.statement_hash + '.ndjson');
-  D.pinnedExport(job,pins,records(),C.b58enc(service.key.pub),readFileSync(xs));
-  const bytes = await Proof.buildOutput(service.api,job);
+  D.pinnedExport(job,ctx.pins,records(),C.b58enc(ctx.key.pub),readFileSync(xs));
+  const bytes = await Proof.buildOutput(ctx.api,job);
   const sol = join(dir,'solution.ndjson');
   if (bytes) writeFileSync(sol,bytes);
   const {result,reason,tools} = Proof.verdict(bytes ? kernels(xs,sol) : null);
@@ -464,6 +464,9 @@ async function serve() {
   const A = profile ? await Off.connect(profile, E) : C.api(E.LPM_API ?? C.fail('LPM_API'), C.apiToken());
   C.allowList(); // (stops here when LPM_ALLOW is not set)
   service = pins ? instantContext(A) : null;
+  const devProof = E.LPM_PROFILE==='offhost-devnet' && profile ?
+    {...instantContext(A),pins:DEV_FREE,send:false} : null;
+  if (devProof && C.b58enc(devProof.key.pub)!==DEV.checker) C.fail('devnet checker mismatch');
   const queue = service && I.payoutQueue(service, (bounty, a) => {
     console.log(`payout ${bounty}: ${a.status}${a.index != null ? ' index ' + a.index : ''}${a.status === 'paid' ? ' ' + a.signature : ''}${a.reason ? ' (' + a.reason + ')' : ''}`);
   });
@@ -496,11 +499,15 @@ async function serve() {
         health.preflight = D.roomForPreflight(cfg.state);
         health.free = free;
       }
+      if (devProof) {
+        free = D.freeEnabled(DEV_FREE,await A.config());
+        health = {directory:free,free,checker:DEV.checker,preflight:D.roomForPreflight(cfg.state)};
+      }
       jobs = await A.jobs('sign', 1, health);
     } catch (e) { console.error(profile ? 'external signer awaiting backend or finalized state' : e.message); }
     for (const job of jobs) {
       if (job.type === 'proof') {
-        if (!profile || !service || !free) continue;
+        if (!profile || !(devProof || service) || !free) continue;
       } else if (job.proof != null) continue;
       else if (service) {
         try {
@@ -521,7 +528,7 @@ async function serve() {
         head = (await A.last()) ?? ZERO;
         let out;
         if (job.type === 'proof') {
-          await I.publishResult(service, {id:job.id, signed:await proof(job,dir)});
+          await post(await proof(job,dir,devProof ?? service));
         } else if (job.type === 'preflight') {
           writeFileSync(join(dir, 'package.tar.gz'), await A.file(job.statement_file));
           await post(await preflight(join(dir, 'package.tar.gz'), job));

@@ -301,7 +301,7 @@ export function createDirectory(ctx) {
     });
   }
 
-  const shown = () => [...programs.values()].filter((p) => !sets.get(keyOf(p.cluster, p.address))?.hidden);
+  const shown = () => [...programs.values()].filter((p) => (!ctx.onlyCluster || p.cluster===ctx.onlyCluster) && !sets.get(keyOf(p.cluster, p.address))?.hidden);
   const meta = () => ({ cluster: ctx.cluster, clusters: CLUSTERS.filter((c) => ctx.rpcs[c]), standard: ctx.standard, read_every: Math.round(refreshMs / 1000) });
   function list() {
     const all = ctx.bounties();
@@ -338,7 +338,7 @@ export function createDirectory(ctx) {
   async function addMint(address, body) {
     const refuse = (status, message) => Object.assign(new Error(message), { status, visitor: true });
     const { cluster, mint } = body || {}, key = keyOf(cluster, address);
-    if (!programs.has(key) || sets.get(key)?.hidden) throw refuse(404, "not listed");
+    if ((ctx.onlyCluster && cluster!==ctx.onlyCluster) || !programs.has(key) || sets.get(key)?.hidden) throw refuse(404, "not listed");
     if (!ctx.isKey(mint)) throw refuse(400, "mint: a token mint's base58 address");
     const have = mints.get(key) || [];
     if (have.includes(mint)) return { ...get(address, cluster), already: true };

@@ -822,6 +822,31 @@ function proofJob(pre, archive, preflight, prover) {
     version:1,prover:C.b58enc(prover.pub),signature:C.b58enc(prover.sign(message)),preflight_hash:preflight}};
 }
 
+test("devnet publication requires two devnet authorizations and cannot become a paid job", async t=>{
+  const {DEV_FREE:p}=await import('../../web/src/devnet.js');
+  const F=await import('../../server/free-proofs.mjs');
+  const {pre,ctx}=directoryCase(t,{});
+  const prover=key(), author=key(), archive='b'.repeat(64);
+  const job=proofJob(pre,archive,'d'.repeat(64),prover);
+  job.env_hash=p.envHash;
+  const h=job.statement_hash, program=job.directory.program_id;
+  const main=job.proof.signature;
+  assert.throws(()=>D.validateProof(job,p));
+  job.statement_auth=[voucher(author,h,p.cluster)];
+  assert.throws(()=>D.validateProof(job,p));
+  job.proof.signature=C.b58enc(prover.sign(C.proofMessage(program,h,archive,p.cluster)));
+  const addr=job.proof.prover;
+  assert.equal(D.validateProof(job,p).programId,program);
+  assert.throws(()=>D.validateProof(job,{...p}));
+  assert.throws(()=>D.validateProof(job,ctx.pins));
+  assert.throws(()=>D.validateProof({...job,bounty:p.market},p));
+  assert.throws(()=>D.validateJob({...pre,statement_auth:job.statement_auth},p));
+  const id=F.consent(program,h,archive,addr,job.proof.signature,p.cluster);
+  assert.notEqual(id,F.consent(program,h,archive,addr,main));
+  assert.throws(()=>F.consent(program,h,archive,addr,main,p.cluster));
+  assert.throws(()=>F.consent(program,h,archive,addr,job.proof.signature));
+});
+
 function proofCase(t, so = null) {
   const f = directoryCase(t,{so}), {ctx,api,pre,service,entries,seen} = f;
   service.directory.free_version = 1;

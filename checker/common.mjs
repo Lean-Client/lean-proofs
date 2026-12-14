@@ -322,8 +322,8 @@ export function allowList() {
 }
 export const uploadMessage = (cluster, statementHash) =>
   Buffer.from(`Lean Proof Market (${cluster})\nI am uploading this statement package for the checker's preflight.\nstatement: ${statementHash}\n`);
-export const proofMessage = (program, statementHash, archiveHash) =>
-  Buffer.from(`Lean Proofs (mainnet-beta)\nPublish this proof for free. No transaction or reward.\nprogram: ${program}\nstatement: ${statementHash}\narchive: ${archiveHash}\n`);
+export const proofMessage = (program, statementHash, archiveHash, cluster='mainnet-beta') =>
+  Buffer.from(`Lean Proofs (${cluster})\nPublish this proof for free. No transaction or reward.\nprogram: ${program}\nstatement: ${statementHash}\narchive: ${archiveHash}\n`);
 
 // OpenSSL verifies the Ed25519 signature. Also reject noncanonical and
 // small-order points explicitly. The encoded y drops the sign bit of x.
@@ -337,7 +337,7 @@ function proofPoint(bytes) {
   return (121666n*(2n*y2 - 1n) - 121665n*y2*y2) % p !== 0n;
 }
 
-export function proofConsent(prover, signature, program, statementHash, archiveHash) {
+export function proofConsent(prover, signature, program, statementHash, archiveHash, cluster='mainnet-beta') {
   try {
     if (![prover,program].every(k => typeof k === 'string' && k.length <= 44) ||
         typeof signature !== 'string' || signature.length > 88 ||
@@ -345,7 +345,7 @@ export function proofConsent(prover, signature, program, statementHash, archiveH
         !b58dec(program).some(Boolean)) return false;
     const pub = b58dec(prover), sig = b58dec(signature,64);
     return proofPoint(pub) && proofPoint(sig.subarray(0,32)) &&
-      edVerifyRaw(pub,proofMessage(program,statementHash,archiveHash),sig);
+      edVerifyRaw(pub,proofMessage(program,statementHash,archiveHash,cluster),sig);
   } catch { return false; }
 }
 

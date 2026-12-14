@@ -1,6 +1,7 @@
 // Admission for public, wallet-authored statements. The inaugural vault retains
 // its independent release pins. No API input can enroll another environment,
 // market, payment policy or uncommitted proof.
+import { DEV_FREE } from "../web/src/devnet.js";
 import * as M from "../web/src/market.js";
 import { FIRST } from "../web/src/firstVault.js";
 import { instructionsOf } from "./chain.mjs";
@@ -54,7 +55,7 @@ export function preflightOK(p, st, record) {
       record.statement_hash !== st.statementHash) return false;
   const r = JSON.parse(record.text);
   return !r.flags?.some(flag=>/^(TRIVIAL|REFUTED|CHAIN_DIFFERS|CHAIN_NOT_CHECKED)/.test(flag)) &&
-    r.cluster === "mainnet-beta" && r.env_hash === p.envHash && r.program === st.meta.program &&
+    r.cluster === (p===DEV_FREE ? DEV_FREE.cluster : "mainnet-beta") && r.env_hash === p.envHash && r.program === st.meta.program &&
     r.build_hash === (st.buildHash ?? "") && (!st.buildHash || r.chain_match === "match");
 }
 export function matches(spec, a, addr) {

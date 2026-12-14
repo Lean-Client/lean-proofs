@@ -6,6 +6,7 @@ import { statfsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as C from './common.mjs';
 import * as M from '../web/src/market.js';
+import { DEV_FREE, devnetDeployment } from '../web/src/devnet.js';
 import { FIRST } from '../web/src/firstVault.js';
 import { UPGRADEABLE, PROGRAMDATA_HEADER, V4_HEADER, factsOf, bytesMatch } from '../server/programdata.mjs';
 
@@ -25,11 +26,13 @@ export function enabled(pins, service) {
 }
 
 export function freeEnabled(pins, service) {
+  if (pins === DEV_FREE) return devnetDeployment(service) && service.devnet.free_version === 1;
   return enabled(pins, service) && service.directory.free_version === 1;
 }
 
-function statement(pins, d, statementHash) {
-  requireThat(pins?.directory === true && pins.cluster === 'mainnet-beta' && signature(pins.post) &&
+function statement(pins, d, statementHash, publication = false) {
+  requireThat(((publication && pins === DEV_FREE) ||
+    (pins?.directory === true && pins.cluster === 'mainnet-beta' && signature(pins.post))) &&
     d?.version === 1 && key(d.program_id) && digest(d.package_sha256) && digest(statementHash) &&
     digest(pins.envHash) && statementHash !== FIRST.statementHash && d.package_sha256 !== FIRST.archiveSha256 &&
     (d.build_hash === null || digest(d.build_hash)), 'invalid public statement');
@@ -52,8 +55,8 @@ export function derive(pins, d, statementHash, preflight = false) {
     stake:preflight ? null : BigInt(d.stake), packageHash:d.package_sha256 });
 }
 
-export function signedUpload(auth, statementHash, sponsor = null) {
-  const message = C.uploadMessage('mainnet-beta',statementHash);
+export function signedUpload(auth, statementHash, sponsor = null, cluster = 'mainnet-beta') {
+  const message = C.uploadMessage(cluster,statementHash);
   return Array.isArray(auth) && auth.length <= 32 && auth.some(v => {
     try { return (!sponsor || v?.wallet === sponsor) && key(v?.wallet) && signature(v.signature) &&
       C.edVerifyRaw(C.b58dec(v.wallet),message,C.b58dec(v.signature,64)); }
@@ -61,17 +64,17 @@ export function signedUpload(auth, statementHash, sponsor = null) {
   });
 }
 
-function authorizeStatement(job, v) {
+function authorizeStatement(job, v, cluster) {
   requireThat(job.statement_file === v.packageHash && job.env_hash === v.envHash && !job.refuse &&
-    signedUpload(job.statement_auth,v.statementHash), 'missing or invalid statement authorization');
+    signedUpload(job.statement_auth,v.statementHash,null,cluster), 'missing or invalid statement authorization');
 }
 
 // A publication has its own wallet signature. It is never a submission to
 // the market and never derives a vault address, even for a funded statement.
 export function validateProof(job, pins) {
   const d = job?.directory, proof = job?.proof;
-  const v = { ...statement(pins,d,job?.statement_hash), packageHash:d.package_sha256 };
-  authorizeStatement(job,v);
+  const v = { ...statement(pins,d,job?.statement_hash,true), packageHash:d.package_sha256 };
+  authorizeStatement(job,v,pins.cluster);
   requireThat(job.type === 'proof' && typeof job.id === 'string' && /^[0-9a-f]{16}$/.test(job.id) &&
     (job.env == null || job.env === FIRST.environment) && !job.lapsed &&
     d.post_signature === null && d.stake === null && digest(job.archive_sha256) &&
@@ -79,7 +82,7 @@ export function validateProof(job, pins) {
       .every(k => job[k] == null) &&
     Object.keys(d).every(k => ['version','program_id','build_hash','package_sha256','post_signature','stake'].includes(k)) &&
     proof?.version === 1 && Object.keys(proof).length === 4 && digest(proof.preflight_hash), 'invalid free proof job');
-  requireThat(C.proofConsent(proof.prover,proof.signature,v.programId,v.statementHash,job.archive_sha256),
+  requireThat(C.proofConsent(proof.prover,proof.signature,v.programId,v.statementHash,job.archive_sha256,pins.cluster),
     'invalid free proof authorization');
   return Object.freeze(v);
 }
@@ -106,7 +109,7 @@ export function validatePackage(job, pins, bytes) {
   const files = C.packageFiles(bytes), meta = C.bountyJson(files);
   const so = files.find(f => f.path === 'program.so')?.data;
   requireThat(C.manifestHash(files) === v.statementHash && meta.program === v.programId &&
-    meta.cluster === 'mainnet-beta' && meta.env === FIRST.environment &&
+    meta.cluster === pins.cluster && meta.env === FIRST.environment &&
     (so ? hash(so) : null) === v.buildHash, 'metadata or program digest mismatch');
   return { files, meta, so };
 }

@@ -17,6 +17,7 @@ import * as C from './common.mjs';
 import * as Off from './offhost.mjs';
 import { authorizeBuild, revealWindow, checkService } from './instant.mjs';
 import * as D from './directory.mjs';
+import { DEV_FREE } from '../web/src/devnet.js';
 import * as Proof from './proof.mjs';
 
 const E = process.env;
@@ -29,15 +30,17 @@ const a = E.LPM_PROFILE==='offhost-mainnet' && profile?.approval;
 const pins = a ? { cluster:E.LPM_CLUSTER, market:a.market, config:a.config,
   envHash:a.digest.slice(7), post:a.post||null, receipt:a.receipt, reveal:revealWindow(E.LPM_CLUSTER,E.LPM_REVEAL),
   directory:a.public_bounties === true, refuseAfter:Number(E.LPM_REFUSE_AFTER || 86400) } : null;
+const devProof = E.LPM_PROFILE==='offhost-devnet' && profile ?
+  {api:A,pins:DEV_FREE,rpc:(m,p)=>C.rpc(E.LPM_RPC,m,p)} : null;
 const service = pins && {api:A,pins,rpc:(m,p)=>C.rpc(E.LPM_RPC,m,p)};
 for (;;) {
   let jobs = [], free = false;
   try {
     await C.syncAllow(A);
-    const remote = pins?.directory && await checkService(service);
+    const remote = devProof ? await A.config() : pins?.directory && await checkService(service);
     const directory = D.enabled(pins,remote);
-    free = D.freeEnabled(pins,remote);
-    jobs = await A.jobs('build', 1, pins ? {post:pins.post,directory,free} : null);
+    free = D.freeEnabled(devProof?.pins ?? pins,remote);
+    jobs = await A.jobs('build', 1, pins ? {post:pins.post,directory,free} : devProof && {directory:free,free});
   } catch (e) { console.error(profile ? 'builder awaiting scoped API' : e.message); }
   for (const job of jobs) {
     const publication = job.type === 'proof' && free;
@@ -46,7 +49,7 @@ for (;;) {
     try {
       let arc, pkg;
       if (publication) {
-        ({arc,pkg} = await Proof.inputs(service,job));
+        ({arc,pkg} = await Proof.inputs(devProof ?? service,job));
       } else {
         if (service) await authorizeBuild(service,job);
         arc = await A.file(job.archive_sha256);
