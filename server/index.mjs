@@ -656,6 +656,12 @@ function jobAllowed(j) {
       if (b?.account?.statementHash !== j.statement_hash || !validSubmission(b, S.subs.get(j.bounty+":"+j.index))) return false;
     }
   }
+  if (access.devnet && j.type==="check") {
+    const b=S.bounties.get(j.bounty), a=b?.account;
+    if (!b?.live || b.closed || b.market!==MARKET || a?.state!==M.OPEN ||
+        a.statementHash!==j.statement_hash || a.envHash!==j.env_hash ||
+        now() >= a.expiry+a.grace) return false;
+  }
   if (j.lapsed) return true;
   if (j.refuse) { const s = S.subs.get(`${j.bounty}:${j.index}`); return !!s && !allowed(s.prover); } // (builds nothing; pointless once the wallet is listed)
   if (j.type === "preflight") return statementAllowed(S.statements.get(j.statement_hash));
@@ -992,6 +998,7 @@ export function pageTransaction(base64, open, cluster = CLUSTER) {
       (!vaultReady() || ix.keys[1]!==approved.address || ix.data.length!==45))) return false;
   // on the other cluster the page sends the reference farm's transactions and nothing else
   if (cluster === CLUSTER && marketTransaction(ixs, open)) return true;
+  if (access.devnet) return false;
   return farmTransaction(ixs, { farm: FARMS.programOn(cluster), system: M.SYSTEM, tokens: [M.TOKEN, M.TOKEN_2022], ata: M.ATA, walletPrograms: WALLET_PROGRAMS });
 }
 /** The top-level instructions of a transaction (base64, legacy or v0) as [{ program, keys, data }], or null. */
@@ -1063,9 +1070,15 @@ async function relay(body, ip, cluster = CLUSTER) {
   if (!body || Array.isArray(body) || typeof body.method !== "string") return fail(null, "one JSON-RPC request at a time");
   const { method, params = [], id } = body;
   if (!Array.isArray(params)) return fail(id, "params: an array", -32602);
-  if (access.devnet && method==="sendTransaction" && cluster!==DEV.cluster) return fail(id,"Devnet only.");
+  if (access.devnet && cluster!==DEV.cluster) return fail(id,"Devnet only.");
   if (access.archived && method==="sendTransaction") return fail(id,"The devnet archive is read-only.");
-  if (!ALLOWED.has(method)) return fail(id, `${String(method).slice(0, 40)} is not passed on here`);
+  const simulate = access.devnet && method==="simulateTransaction";
+  if (simulate) {
+    if (params[1]?.encoding!=="base64" || !pageTransaction(params[0],openSets(),cluster))
+      return fail(id,"Only devnet bounty transactions can be simulated.");
+    params.splice(1,params.length,{encoding:"base64",sigVerify:false,commitment:"confirmed"});
+  }
+  if (!ALLOWED.has(method) && !simulate && !(access.devnet && method==="getGenesisHash")) return fail(id, `${String(method).slice(0, 40)} is not passed on here`);
   // the other cluster is relayed only for the reference farm deployed there (its page's reads and transactions)
   const other = cluster !== CLUSTER;
   if (other && !(cluster === OTHER && FARMS.programOn(cluster))) return fail(id, `nothing is passed on to ${String(cluster).slice(0, 20)} from here`);

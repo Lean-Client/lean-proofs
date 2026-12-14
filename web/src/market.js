@@ -14,6 +14,8 @@ export const TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 export const ATA = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
 export const NATIVE_MINT = 'So11111111111111111111111111111111111111112';
 export const CONFIG_SIZE = 296, BOUNTY_SIZE = 464, RECEIPT_SIZE = 80, TREASURY_SIZE = 336;
+import { DEV } from './devnet.js';
+const devnetMarket = (market,config) => market===DEV.market && config===DEV.config;
 export const OPEN = 1, AWARDED = 2, REFUNDING = 3, PAID = 4, SOL = 0, LEAN = 1;
 export const STATES = { 1: 'open', 2: 'awarded', 3: 'refunding', 4: 'paid' };
 export const rent = (len) => BigInt((128 + len) * 6960);
@@ -132,6 +134,12 @@ export const canonBase = (config, market) => findProgramAddress([ascii('cbs1'), 
  * with a seed from `base`, the config's canonical base. Hashes as hex or base58; null is 32 zeros. */
 export function canonicalBounty({ market, config, kind, programId, buildHash, statementHash, envHash }) {
   const k32 = (h) => (h == null ? new Uint8Array(32) : key(h));
+  // The deployed devnet v2 account is a PDA with a bump in Post.
+  if (devnetMarket(market,config)) {
+    const hash = sha256(concat(key(config),[Number(kind)],k32(programId),k32(buildHash),k32(statementHash),k32(envHash)));
+    const [address,bump]=findProgramAddress([ascii('cbt1'),hash],market);
+    return {address,bump};
+  }
   const [base, baseBump] = canonBase(config, market);
   const seed = sha256(concat([Number(kind)], k32(programId), k32(buildHash), k32(statementHash), k32(envHash))).map((x) => x & 0x7f);
   return { address: b58encode(sha256(concat(key(base), seed, key(market)))), base, baseBump };
@@ -172,11 +180,19 @@ export const setConfig = ({ market, admin, config, newAdmin, checker, feeVault, 
  * and is made by the program from the config's canonical base; the expiry is the program's (`now + term`): 0 is sent. */
 export function post({ market, sponsor, bounty, config, kind, expiry = 0, programId, buildHash, statementHash, envHash,
   refundOwner, vault, vaultAuth: auth, bump = 0, canonical = false }) {
-  const keys = [[sponsor, true, false], [bounty, !canonical, true], [config, false, false], [SYSTEM, false, false], [canonBase(config, market)[0], false, false]];
+  const dev=devnetMarket(market,config);
+  const keys = [[sponsor, true, false], [bounty, !canonical, true], [config, false, false], [SYSTEM, false, false]];
+  if (!dev) keys.push([canonBase(config, market)[0], false, false]);
+  let postBump=0;
+  if (dev && canonical) {
+    const p=canonicalBounty({market,config,kind,programId,buildHash,statementHash,envHash});
+    if(p.address!==bounty) throw Error('Wrong devnet bounty address');
+    postBump=p.bump;
+  }
   if (Number(kind) === LEAN) keys.push([refundOwner ?? sponsor, false, false], [vault, false, false], [auth, false, true]);
   const k32 = (h) => (h == null ? new Uint8Array(32) : key(h));
   return ix(market, keys, u8(2), u8(kind), u8(Number(kind) === LEAN ? bump : 0), u64(canonical ? 0 : expiry), k32(programId),
-    k32(buildHash), k32(statementHash), k32(envHash));
+    k32(buildHash), k32(statementHash), k32(envHash), ...(dev ? [u8(postBump)] : []));
 }
 /** What a wallet signs (signMessage) when it uploads a statement package: these bytes. The backend and the checker
  * each verify the signature, and build the package only for a wallet on the allow-list (DESIGN.md §3.11). */

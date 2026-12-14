@@ -359,8 +359,14 @@ put(fake, { sponsor: attacker, ...T });
   const nan = V.rpcReader(["n1", "down"], nodes((u, ks) => { if (u === "down") throw new Error("offline"); return honestNode(ks); }), { min: Number("x"), retryMs: 1 });
   await refused("a least that is not a number (a config.js typo) counts as two, not as none", fund(canonX, apiView(canonX, X), { read: nan }), /only 1 of the 2 nodes/);
   const cfgJs = readFileSync(new URL("../config.js", import.meta.url), "utf8"), app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
-  const lists = [...cfgJs.matchAll(/(devnet|"mainnet-beta"): \[([^\]]*)\]/g)].map((m) => m[2].split(",").filter((x) => /https:|__MAINNET_RPC__/.test(x)).length);
-  check("config.js names two nodes for each cluster and pins a program, a config and a mint for devnet; the page never lets mainnet build on one answer", lists.length === 2 && lists.every((n) => n >= 2) && /devnet: \{ program: "[1-9A-HJ-NP-Za-km-z]{32,44}", config: "[1-9A-HJ-NP-Za-km-z]{32,44}", mint: "[1-9A-HJ-NP-Za-km-z]{32,44}" \}/.test(cfgJs)
+  const w={};
+  new Function("window",cfgJs)(w);
+  const {devMarket,DEV}=await import("../src/devnet.js");
+  const isolated=V.pinnedMarket({devnet:devMarket},DEV.cluster,{});
+  check("Each network has two nodes, devnet uses separate deployment pins, and mainnet needs two answers",
+    ["devnet","mainnet-beta"].every(k=>new Set(w.LPM.verify[k]).size>=2)
+    && [isolated.market,isolated.config,isolated.mint].every(M.isKey)
+    && isolated.market===DEV.market && isolated.config===DEV.config && isolated.mint===DEV.mint
     && /C\.cluster === "mainnet-beta" \? 2 :/.test(app));
 }
 // ---------------------------------------------------------------- 9. standard slots: the label only if the statement hash on chain is the descriptor's

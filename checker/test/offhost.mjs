@@ -281,7 +281,7 @@ test("Devnet enrollment requires a separate cluster, image and role",()=>{
       assert.throws(()=>O.validateEnrollment(role,{...e,...bad},a,host));
     const remote={role,cluster:DEV.cluster,market_program:a.market,config:a.config};
     const c={...remote,checker:DEV.checker,lean_mint:DEV.mint,receipt_key:a.receipt,checking:'open',delay:60,
-      reveal_window:300,refuse_after:600,devnet:{version:1},environments:[{name:DEV.environment,digest:DEV.digest}]};
+      reveal_window:300,refuse_after:600,devnet:{version:1},environments:[{name:DEV.environment,digest:DEV.digest,env_hash:DEV.digest.slice(7)}]};
     const check=(patch,g=DEV.genesis)=>O.validateRole({role,approval:a},remote,{...c,...patch},g);
     check({});
     for(const bad of [{archived:true},{checker:key(1)},{cluster:'mainnet-beta'},{devnet:null},{delay:0}])assert.throws(()=>check(bad));

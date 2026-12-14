@@ -17,5 +17,5 @@ export function devnetDeployment(c) {
     c.checker===DEV.checker && c.lean_mint===DEV.mint && c.receipt_key===DEV.receipt &&
     c.checking==="open" && !c.archived && c.devnet?.version===1 &&
     c.delay===60 && c.reveal_window===300 && c.refuse_after===600 &&
-    c.environments?.some(v=>v.name===DEV.environment && v.digest===DEV.digest);
+    Array.isArray(c.environments) && c.environments.some(v=>v?.name===DEV.environment && v.digest===DEV.digest && v.env_hash===DEV.digest.slice(7));
 }

@@ -14,6 +14,7 @@
 // and fetch are parameters (web/test/verify.mjs).
 import { ed25519 } from '@noble/curves/ed25519';
 import * as M from './market.js';
+import { DEV } from './devnet.js';
 import { descriptorHash, descriptor } from './standard.js';
 
 const b64 = (s) => (typeof atob === 'function' ? Uint8Array.from(atob(s), (c) => c.charCodeAt(0)) : Uint8Array.from(Buffer.from(s, 'base64')));
@@ -113,6 +114,12 @@ export function checkConfig(pin, account) {
   if (!account) fail('the market\'s config is not on chain');
   if (account.owner !== pin.market) fail(`the config account belongs to ${account.owner}, not to the pinned market program`);
   const c = M.decodeConfig(account.data);
+  if (pin.market===DEV.market) {
+    if (pin.config!==DEV.config || pin.mint!==DEV.mint || !c?.v2 || c.leanMint!==DEV.mint ||
+        c.checker!==DEV.checker || c.nextChecker || c.delay!==60 || c.grace!==900)
+      fail('Devnet market settings changed. Refresh before signing.');
+    return c;
+  }
   if (!c || c.old) fail('the config account is not a config of the pinned market program');
   if (c.leanMint !== pin.mint) fail(`the config on chain names the $LEAN mint ${c.leanMint}; this site is pinned to ${pin.mint}`);
   if (c.canonBase !== M.canonBase(pin.config, pin.market)[0]) fail('the config on chain does not record its own canonical base');
