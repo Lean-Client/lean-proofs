@@ -569,6 +569,10 @@ try {
     await go("/new#draft="+Buffer.from(JSON.stringify(nativeDraft)).toString("base64url"));
     await tab.click('[data-step="2"] button');
     assert.equal(await tab.locator('[data-venue="1"]').count(),0);
+    const marks=await tab.locator("[data-venue] .pool-mark").evaluateAll(nodes=>nodes.map(img=>[img.getAttribute("alt"),img.getAttribute("src")]));
+    assert.equal(marks.length,4);
+    assert.equal(new Set(marks.map(([,src])=>src)).size,3);
+    assert.ok(marks.every(([alt,src])=>alt==="" && src && src!=="undefined"));
     assert.equal(await tab.getAttribute('[data-venue="4"]',"aria-pressed"),"true");
     assert.match(await tab.innerText("#wPanel"),/Lean AMM v2 can be upgraded/);
     assert.equal(await tab.locator('[data-lp="2"]').count(),0);

@@ -3,6 +3,7 @@ import {previewGroup,indexAddresses} from "./launchIndex.js";
 import {verificationRows,liquidityState} from "./presaleVerification.js";
 import { capSourceFor } from "./walletCapEvidence.js";
 import { icon } from "./ui.js";
+import { poolMark } from "./poolMarks.js";
 import { presaleGuide,evidenceLinks } from "./presaleGuide.js";
 import { valuationText } from "./launchUsd.js";
 import { openingValuations } from "./presaleEconomics.js";
@@ -117,9 +118,9 @@ const HANDOVER_WARNING = "If the sale fails or you cancel, you can reclaim the r
 const AMM_WARNING = "Lean AMM v2 can be upgraded. A code change can block settlement or alter how locks work later. If the pool fails to open, contributors can request a refund at the deadline.";
 const VENUE_NOTE = { 5: "Meteora DLMM splits liquidity across 19 price bins. The launch authority owns the position. Trading can exhaust one side of this range. A Meteora upgrade before settlement blocks this release. Refunds open at the deadline if it cannot settle.", 4: "Lean AMM v2 opens a constant-product pool with the allocated tokens and quote funds. The position NFT carries trading fee rights.", 1: "A frozen copy of the Lean AMM (build c4f6e7e8): a new pool with a 1% fee.", 2: "Raydium CPMM: a new pool of the fee tier the launch recorded.", 3: "Meteora DAMM v2: a new customizable pool over the whole price range, with the fees the launch recorded." };
 // the venues for someone choosing one: what it is in a line, and why one would pick it
-const VENUE_PICK = { 2: ["Raydium", "A Raydium CPMM pool. Choose a trading fee from the available tiers."],
-  5: ["Meteora DLMM", "Choose a base fee and the price gap between 19 liquidity bins."],
-  3: ["Meteora DAMM v2", "Set a custom fee for a DAMM v2 pool. You can also start higher and reduce it over time."],
+const VENUE_PICK = { 2: ["Raydium CPMM", "Choose a trading fee from Raydium’s available tiers."],
+  5: ["Meteora DLMM", "Set the base fee and price spacing across 19 bins."],
+  3: ["Meteora DAMM v2", "Set a fixed fee or let it decrease over time."],
   4: ["Lean AMM v2", "Constant product with a fixed 1% swap fee on the current Fair Launch program."],
   1: ["Lean AMM v1", "Frozen Lean AMM v1 pool with a fixed 1% trading fee."] };
 
@@ -2040,7 +2041,18 @@ export function launchPage(x) {
         ${pl.start && pl.end ? `<ol class="track">${[["Announce", nowOn(c)], ["Opens", pl.start], [W.fill && pl.scheduled ? "Launch from" : "Closes", pl.end], ["Last day to launch", pl.end + pin.window]].map(([n, tt], i) => `<li class="${i ? "" : "done now"}"><b>${n}</b><span class="num">${date(tt)}</span></li>`).join("")}</ol>` : ""}
         <p class="note">Times are local to you. The notice is at least <b>${span(pin.notice)}</b> on ${esc(clusterName(c))}. Open within 30 days and run for up to 30 days. Anyone can finalize for ${span(pin.window)} after closing. After that, an unfinished sale opens for refunds. ${pl.walletCapBps ? "A small opening allowance can lower the minimum contribution." : `The minimum contribution is ${W.quote ? "1 USDC" : "0.01 SOL"}.`}</p>`,
       () => `<h3>Choose a liquidity pool</h3>
-        <p class="fl-guide">This is where trading opens if the sale succeeds. Check who can withdraw liquidity and collect trading fees.</p><div class="opts">${LV.creationVenues(pin).map((v) => { const on = pin.programs.some((p) => p.venue === v); return `<button type="button" class="opt" data-venue="${v}" aria-pressed="${W.venue === v}"${on ? "" : " disabled"}><b>${VENUE_PICK[v][0]}${v === LV.creationVenues(pin)[0] ? ' <span class="rec">Recommended</span>' : ""}</b><span>${v === LV.AMM_V2 && LV.scheduledProgram(pin, v, pl.limited)?.configurableFees ? "Choose a fee schedule, virtual reserves and position settings." : VENUE_PICK[v][1]}${on ? "" : " Not deployed on this network."}</span></button>`; }).join("")}</div>
+        <p class="fl-guide">Choose where trading opens if the sale succeeds. Review who can withdraw liquidity and collect trading fees.</p>
+        <div class="opts pool-options">${LV.creationVenues(pin).map((v, i) => {
+          const on = pin.programs.some((p) => p.venue === v);
+          const description = v === LV.AMM_V2 && LV.scheduledProgram(pin, v, pl.limited)?.configurableFees
+            ? "Set fees, virtual reserves and position settings." : VENUE_PICK[v][1];
+          return `<button type="button" class="opt" data-venue="${v}" aria-pressed="${W.venue === v}"${on ? "" : " disabled"}>
+            <img class="pool-mark" width="34" height="34" alt="" src="${poolMark[v]}">
+            <b>${VENUE_PICK[v][0]}${i === 0 ? '<span class="rec">Recommended</span>' : ""}</b>
+            <span class="pool-desc">${description}${on ? "" : " Not deployed on this network."}</span>
+            <i class="pool-chosen" aria-hidden="true">${icon("check")}</i>
+          </button>`;
+        }).join("")}</div>
         ${W.venue && LV.creationVenues(pin).includes(W.venue) ? poolHtml(pl) : ""}
         <h3 class="sub">Team share <small>optional</small></h3>
         <p class="note">Set aside up to 10% of the token supply. Team tokens vest over 182.5 days after launch. <b>You receive none of the money raised directly.</b> ${pl.validPoolShare ? `The pool gets ${pl.bps / 100}% of the funds used.` : "Check the pool share."} Lean takes 5% of the accepted ${qn}. No sale tokens go to Lean.${W.handover && pl.validPoolShare ? " The remaining share goes to your protocol." : ""}</p>
