@@ -1,3 +1,4 @@
+import { proofNetwork } from "./devnetPage.js";
 import { DEV_FREE, devnetDeployment } from "./devnet.js";
 import { directoryHome } from "./routes.js";
 // Free publications are wallet messages only. Keep the record, program,
@@ -288,7 +289,8 @@ function editor(key,name,description,placeholder) {
   </div>`;
 }
 
-const markup = release => `<a class="back" href="${home(release)}">← Directory</a>
+const markup = release => `<div class="proof-heading"><a class="back" href="${home(release)}">← Directory</a>
+    ${proofNetwork(release===DEV_FREE,"submit")}</div>
   <div class="vhead"><div><h1>Submit a proof</h1>
     <p>Prove a property of any ${release===DEV_FREE?"devnet":"mainnet"} program in Lean. Publish it for free, with no bounty, SOL or transaction.</p></div>
   </div>
@@ -298,7 +300,7 @@ const markup = release => `<a class="back" href="${home(release)}">← Directory
         <div class="sb-heading"><span>1</span><h2>Choose a program</h2></div>
         <div class="field"><label for="fpProgram">${release===DEV_FREE?"Devnet":"Mainnet"} program address</label>
           <input id="fpProgram" maxlength="44" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Paste a Solana program ID"></div>
-        <p class="sb-note">Open to everyone. <a id="fpProgramLink" class="sb-link" href="${home(release)}">Find a program →</a></p>
+        <p class="sb-note">Open to everyone. <a id="fpProgramLink" class="sb-link" href="${home(release)}">Find a program →</a> · <a class="sb-link" href="${home(release)}#list">List a program</a></p>
         <hr>
         <div class="sb-heading"><span>2</span><h2>State the claim</h2></div>
         <p class="sb-note">Define <code>Bounty.Target</code> as a proposition. The checker uses <code>${FIRST.environment}</code>.</p>

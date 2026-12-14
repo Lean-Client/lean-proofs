@@ -37,6 +37,10 @@ for(const wrong of ["https://leanclient.app/devnet/bounties","https://proofs.lea
 assert.equal(marketLink("/bounties/post"),"/devnet/bounties/post");
 assert.equal(marketLink("/devnet/bounties/post"),"/devnet/bounties/post");
 assert.equal(marketLink("/proofs"),"/proofs");
+for (const section of ["list","read","assumptions"]) {
+  assert.equal(marketLink("/#"+section),"/devnet/directory#"+section);
+  assert.equal(marketLink("/devnet/directory#"+section),"/devnet/directory#"+section);
+}
 assert.throws(()=>devnetWallet({chains:["solana:mainnet"]}));
 devnetWallet({chains:["solana:devnet"]});
 assert.throws(()=>checkDevnetConfig(api,"posting_enabled"));

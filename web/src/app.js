@@ -30,15 +30,16 @@ import { mountFreeProof, renderFreeProofs } from "./freeProof.js";
 import { vaultActions } from "./vaultClient.js";
 import { mountVault } from "./vaultPanel.js";
 import * as LV from "./launchverify.js";
-import { pathOfHash, viewOfPath, TITLES, LAUNCH_TITLE, clientSite, directoryHome, presalesHome, ownsPath } from "./routes.js";
+import { pathOfHash, viewOfPath, TITLES, LAUNCH_TITLE, clientSite, directoryHome as mainDirectory, presalesHome, ownsPath } from "./routes.js";
 
 globalThis.Buffer = globalThis.Buffer || Buffer;
 import { DEV, DEV_FREE, devMarket } from "./devnet.js";
-import { devnetPath, devnetPage, devnetChrome, marketLink, devnetWallet, checkDevnetConfig } from "./devnetPage.js";
+import { devnetPath, devnetPage, devnetChrome, marketLink, proofNetwork, devnetWallet, checkDevnetConfig } from "./devnetPage.js";
 
 // Only an explicit path on the proofs host can enter the devnet market.
 // Switching networks always reloads, dropping all transient wallet and market state.
 const devSite = devnetPage(location);
+const directoryHome = devSite ? "/devnet/directory" : mainDirectory;
 const prefix = devSite ? "/devnet" : "";
 const cfg = devSite ? { ...window.LPM, api:DEV.api, cluster:DEV.cluster, markets:{devnet:devMarket} } : window.LPM || {};
 // launch.leanclient.app: the launch app on its own, mainnet only, every page a launch page; it asks no backend
@@ -1106,7 +1107,7 @@ const evidence = {
 function renderDir() {
   const focus = document.activeElement?.closest(".dlist a.drow")?.href;
   const all = dir.programs, query = dfilters.q.trim(), q = query.toLowerCase(), exactAddress = M.isKey(query);
-  const hasFeature=featured(dfilters,exactAddress) && dfilters.group==="all";
+  const hasFeature=!devSite && featured(dfilters,exactAddress) && dfilters.group==="all";
   if(!hasFeature)$("ammFeature").hidden=true;
   const ranked=mainnetDirectory ? rankPrograms(all,dfilters.sort,Date.now()/1000,aheadOfIndex) : all.map(p=>({p}));
   const meta=new Map(ranked.map(r=>[r.p,r]));
@@ -1661,7 +1662,7 @@ function syncPaidView(view,arg,selected=null) {
 const viewOf = () => {
   const view = viewOfPath(location.pathname.slice(prefix.length), location.hash.slice(1), LAUNCH_HOST);
   if (devSite) {
-    if (/^\/devnet\/directory\/?$/.test(location.pathname)) return ["dir",null];
+    if (/^\/devnet(?:\/directory)?\/?$/.test(location.pathname)) return view;
     return isMarketView(view[0]) || ["program","free"].includes(view[0]) ? view : ["browse",null];
   }
   if (!release && ["free","invariants"].includes(view[0])) return ["dir",null];
@@ -1881,6 +1882,13 @@ function launchChrome() {
     if (!release && location.pathname === "/bounties/post") history.replaceState(null, "", "/bounties");
   }
   if (devSite) devnetChrome($,selectPackage,resetPackage);
+  if (mainnetDirectory || devSite) {
+    $("view-dir").insertAdjacentHTML("afterbegin",proofNetwork(devSite));
+    // The disabled, single-network select stays the source for the POST.
+    const field=$("lpCluster").closest(".field");
+    field.hidden=true;
+    field.insertAdjacentHTML("afterend",proofNetwork(devSite,"list"));
+  }
   oldLink();
   if (!release) await loadDirectoryConfig();
   route();

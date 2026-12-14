@@ -4,7 +4,23 @@ import {DEV,devnetDeployment} from "./devnet.js";
 
 export const devnetPath=path=>/^\/devnet(?:\/|$)/.test(path);
 export const devnetPage=where=>where.hostname==="proofs.leanclient.app" && devnetPath(where.pathname);
-export const marketLink=href=>/^\/(bounties|checker|treasury|directory|proofs\/[0-9a-f]{64}|p)(?:[/?#]|$)/.test(href)?"/devnet"+href:href;
+export function marketLink(href) {
+  if (/^\/#(?:list|read|assumptions)$/.test(href)) return "/devnet/directory"+href.slice(1);
+  return /^\/(bounties|checker|treasury|directory|proofs\/[0-9a-f]{64}|p)(?:[/?#]|$)/.test(href)?"/devnet"+href:href;
+}
+// Switch the entire document. Wallet, API, proof signer and forms are specific
+// to each deployment. Never carry program IDs, files or URL parameters across.
+export function proofNetwork(devnet, action="directory") {
+  const main="https://leanclient.app", test="https://proofs.leanclient.app/devnet";
+  const submit=action==="submit", hash=action==="list"?"#list":"";
+  const other=devnet ? main+(submit?"/directory/submit":"/proofs"+hash)
+                     : test+"/directory"+(submit?"/submit":hash);
+  const item=(active,label)=>active ? `<span aria-current="page">${label}</span>` :
+    `<a href="${other}" referrerpolicy="no-referrer">${label}</a>`;
+  return `<nav class="proof-network" aria-label="Proof network">
+    <strong>Network</strong><div>${item(!devnet,"Mainnet")}${item(devnet,"Devnet")}</div>
+  </nav>`;
+}
 export function checkDevnetConfig(c,action) {
   if (!devnetDeployment(c)) throw Error("Could not verify the devnet deployment. Refresh the page.");
   if (action && c.devnet[action]!==true) throw Error("Devnet checking is temporarily unavailable. Existing commitments can still be revealed.");
@@ -41,13 +57,17 @@ export function devnetChrome($,selectPackage,resetPackage) {
   const more=document.querySelector(".tabs .more-nav > div");
   for(const a of document.querySelectorAll('.tabs > a[href^="https:"]')) more.append(a);
   const main=document.createElement("a");
-  main.href="/";main.textContent="Mainnet directory";
+  main.href="https://leanclient.app/proofs";main.textContent="Mainnet directory";
   more.prepend(main);
   document.querySelector(".brand").href="/devnet/directory";
   $("lpCluster").replaceChildren(new Option("Devnet",DEV.cluster));
   $("lpCluster").disabled=true;
   $("dCluster").hidden=true;
   $("sbDirectoryLinks").hidden=false;
+  const list=document.createElement("a");
+  list.href="/devnet/directory#list";
+  list.textContent="List a program";
+  $("sbDirectoryLinks").firstElementChild.after(list);
   $("sbDirectoryLinks").querySelector('a[href="/invariants"]')?.remove();
   document.querySelector("#view-dir h1").textContent="Devnet proof directory";
   document.querySelector("#view-dir h1 + p").textContent="List a Solana devnet program or publish a Lean proof for free. Only bounties use test funds.";

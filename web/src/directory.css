@@ -174,3 +174,23 @@ a.drow:hover { background: color-mix(in srgb, var(--accent) 4%, var(--paper)); }
   .prop .links > * { min-height: 34px; }
   .prop .slot { width: 34px; }
 }
+
+/* Proof publication and listings always switch networks via full navigation. */
+.proof-network, .proof-heading { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
+#view-dir > .proof-network, .proof-heading { margin-bottom: 16px; }
+.proof-heading { justify-content: space-between; }
+.proof-heading .back { margin: 0; }
+.proof-network strong { font: 600 14px var(--sans); color: var(--ink-2); }
+.proof-network > div {
+  display: inline-flex; padding: 3px; border-radius: 12px;
+  border: 1px solid var(--paper-3); background: var(--paper-2);
+}
+.proof-network :is(a,span) {
+  display: grid; place-items: center; min-height: 36px; min-width: 82px;
+  border-radius: 9px; color: var(--ink-2); font: 600 14px var(--sans); text-decoration: none;
+}
+.proof-network a:hover { color: var(--accent); text-decoration: underline; }
+.proof-network [aria-current] { color: var(--accent); background: var(--paper); box-shadow: 0 1px 4px #0817451a; }
+.devnet-page .proof-network [aria-current] { color: var(--ink); background: color-mix(in srgb, #f59e0b 23%, var(--paper)); }
+#list .proof-network { display: grid; justify-items: start; gap: 6px; }
+#list, #read, #assumptions { scroll-margin-top: calc(var(--nav-height, 64px) + 28px); }
