@@ -23,6 +23,10 @@
     { "source": "/farms/(.*)", "destination": "/bounties/mine", "permanent": false }
   ],
   "rewrites": [
+    { "source": "/bounty-cards/:card([1-9A-HJ-NP-Za-km-z]{32,44}).png", "has": [{ "type": "host", "value": "proofs.leanclient.app" }], "destination": "/api/bounty-card?card=:card&view=main-image" },
+    { "source": "/devnet/bounty-cards/:card([1-9A-HJ-NP-Za-km-z]{32,44}).png", "has": [{ "type": "host", "value": "proofs.leanclient.app" }], "destination": "/api/bounty-card?card=:card&view=devnet-image" },
+    { "source": "/bounties/:card([1-9A-HJ-NP-Za-km-z]{32,44})", "has": [{ "type": "host", "value": "proofs.leanclient.app" }], "destination": "/api/bounty-card?card=:card&view=proofs" },
+    { "source": "/devnet/bounties/:card([1-9A-HJ-NP-Za-km-z]{32,44})", "has": [{ "type": "host", "value": "proofs.leanclient.app" }], "destination": "/api/bounty-card?card=:card&view=devnet" },
     { "source": "/devnet/mcp", "has": [{ "type": "host", "value": "proofs.leanclient.app" }], "destination": "/api/devnet-mcp" },
     { "source": "/devnet", "has": [{ "type": "host", "value": "proofs.leanclient.app" }], "destination": "/index.html" },
     { "source": "/devnet/(.*)", "has": [{ "type": "host", "value": "proofs.leanclient.app" }], "destination": "/index.html" },
