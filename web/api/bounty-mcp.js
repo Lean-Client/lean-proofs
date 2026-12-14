@@ -16,7 +16,10 @@ const main = release && bountyTools({api:release.api,cluster:release.cluster,rem
   fetchFn:(...args)=>fetch(...args)});
 const tools = routeTools(archive,release,main);
 const origin = "https://proofs.leanclient.app";
-export default async function handler(req,res) {
+export default function handler(req,res) {
+  return serveBountyMcp(tools,req,res);
+}
+export async function serveBountyMcp(tools,req,res) {
   res.setHeader("Cache-Control","no-store");
   res.setHeader("X-Content-Type-Options","nosniff");
   const fail = (status,code,message) => res.status(status).json({jsonrpc:"2.0",id:null,error:{code,message}});

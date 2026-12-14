@@ -14,6 +14,7 @@
 // and fetch are parameters (web/test/verify.mjs).
 import { ed25519 } from '@noble/curves/ed25519';
 import * as M from './market.js';
+import { DEV } from './devnet.js';
 import { descriptorHash, descriptor } from './standard.js';
 
 const b64 = (s) => (typeof atob === 'function' ? Uint8Array.from(atob(s), (c) => c.charCodeAt(0)) : Uint8Array.from(Buffer.from(s, 'base64')));
@@ -113,6 +114,12 @@ export function checkConfig(pin, account) {
   if (!account) fail('the market\'s config is not on chain');
   if (account.owner !== pin.market) fail(`the config account belongs to ${account.owner}, not to the pinned market program`);
   const c = M.decodeConfig(account.data);
+  if (pin.market===DEV.market) {
+    if (pin.config!==DEV.config || pin.mint!==DEV.mint || !c?.v2 || c.leanMint!==DEV.mint ||
+        c.checker!==DEV.checker || c.nextChecker || c.delay!==60 || c.grace!==900)
+      fail('Devnet market settings changed. Refresh before signing.');
+    return c;
+  }
   if (!c || c.old) fail('the config account is not a config of the pinned market program');
   if (c.leanMint !== pin.mint) fail(`the config on chain names the $LEAN mint ${c.leanMint}; this site is pinned to ${pin.mint}`);
   if (c.canonBase !== M.canonBase(pin.config, pin.market)[0]) fail('the config on chain does not record its own canonical base');
@@ -368,4 +375,17 @@ export async function postTx({ read, pin, sponsor, kind, statement, canonical, b
   ixs.push(M.post({ market: pin.market, sponsor, bounty: address, config: pin.config, kind, expiry: canonical ? 0 : expiry, ...st, vault, vaultAuth: auth, bump, canonical: !!canonical }));
   if (amt > 0n) ixs.push(lean ? M.transferChecked({ source: mine, mint: pin.mint, dest: vault, owner: sponsor, amount: amt, decimals: cfg.leanDecimals }) : M.transfer({ from: sponsor, to: address, lamports: amt }));
   return { ixs, bounty: address, vault, canonical: !!canonical, config: cfg };
+}
+
+/** Check the exact bytes signed by the market's receipt authority. */
+export function verifyUploadReceipt(reply, signer, bounty, index, digest, deadline) {
+  try {
+    const uploaded=reply.receipt?.uploaded;
+    const expected=JSON.stringify({v:1,kind:"receipt",bounty,index,archive_sha256:digest,uploaded});
+    if (reply.signer!==signer || !Number.isSafeInteger(uploaded) || uploaded<=0 || uploaded>deadline ||
+        JSON.stringify(reply.receipt)!==expected) return false;
+    const enc=new TextEncoder();
+    const message=Uint8Array.of(255,...enc.encode("lean-proof-market receipt v1\n"),...M.sha256(enc.encode(expected)));
+    return ed25519.verify(M.b58decode(reply.signature),message,M.key(signer));
+  } catch { return false; }
 }

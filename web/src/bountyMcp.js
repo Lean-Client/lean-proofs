@@ -10,6 +10,8 @@ import { FIRST, firstVault } from "./firstVault.js";
 import { directoryConfig, publicRelease, vaultTerms, matchesTerms } from "./vaultRelease.js";
 import { checkArchive, checkPackage, isGzip, LIMITS, readTar } from "./pkg.js";
 
+import {DEV,devnetDeployment} from "./devnet.js";
+const DEV_SITE = "https://proofs.leanclient.app/devnet";
 const SITE = "https://leanclient.app";
 const MAX = 2 << 20, MAX_B64 = Math.ceil(MAX / 3) * 4;
 const TIMEOUT = 8500;
@@ -77,7 +79,7 @@ function rewardOf(b, c, value = b.reward) {
   return { token: sol ? "SOL" : "LEAN", gross: fmt(gross,d), fee: fmt(fee,d), winner: fmt(gross-fee,d), decimals: d, gross_base_units: String(gross) };
 }
 function summary(b,c) {
-  return { bounty: b.address, page: SITE + "/bounties/" + b.address, title_untrusted: clean(b.statement?.title),
+  return { bounty: b.address, page: (c.cluster===DEV.cluster ? DEV_SITE : SITE) + "/bounties/" + b.address, title_untrusted: clean(b.statement?.title),
     state: b.state, canonical: b.canonical === true, program: b.program_id, build_hash: b.build_hash,
     statement_hash: b.statement_hash, env_hash: b.env_hash, preflight: b.statement?.preflight_result === "ok" ? "ok" : "unverified",
     subject: ["model","source","bytecode"].includes(b.statement?.subject) ? b.statement.subject : "unknown",
@@ -229,7 +231,8 @@ function archiveBytes(base64, sha) {
 }
 
 export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
-  clock = () => Math.floor(Date.now()/1000), cluster = "devnet", remote = null }) {
+  clock = () => Math.floor(Date.now()/1000), cluster = "devnet", remote = null, devnet = false }) {
+  const sandbox = devnet===true && cluster===DEV.cluster && api===DEV.api && !remote;
   const defs = [];
   const tool = (name, description, properties, required, run) => defs.push({ name, description,
     inputSchema: { type:"object", properties, required, additionalProperties:false },
@@ -268,6 +271,7 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
       pin.market === c.market_program && pin.config === c.config && pin.mint === c.lean_mint &&
       !pin.problem && ["allow-list","open"].includes(c.checking) && Number.isSafeInteger(c.reveal_window) && c.reveal_window > 0,
       "No matching market is configured for this network.");
+    if (sandbox) requireThat(devnetDeployment(c),"Devnet checker pins do not match. Do not submit.");
     let allowed = null;
     if (wallet) {
       const eligibility = await get("allowed?wallet=" + wallet);
@@ -283,6 +287,22 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
   }
   function policy(ctx,b=null) {
     const {c,pin,release,directory,wallet,allowed} = ctx;
+    if (sandbox) {
+      const scope=!b || b.env_hash===DEV.digest.slice(7) && b.delay===60 && b.grace===900 &&
+        b.statement?.cluster===DEV.cluster && b.statement?.preflight_result==="ok";
+      const ready=scope && c.devnet.submission_enabled===true && (!b || active(b,clock()));
+      const writeEnabled=ready && allowed===true;
+      const revealEnabled=scope && c.devnet.reveal_enabled===true && allowed===true && (!b || b.state==="open" && !b.closed);
+      return {...ctx,writeEnabled,revealEnabled,status:{
+        cluster,test_funds:true,market:pin.market,config:pin.config,checking:c.checking,
+        wallet:wallet||null,eligible:allowed,posting_enabled:c.devnet.posting_enabled===true,
+        post_page:DEV_SITE+"/bounties/post",reveal_seconds:c.reveal_window,
+        submission_enabled:writeEnabled,remote_checker_enabled:ready,reveal_enabled:revealEnabled,
+        access:!ready?"No new commitment for this selection. Check get_submission for an existing commitment.":
+          !wallet?"Check eligibility with your devnet public wallet.":writeEnabled?
+          "Test funds only. Verify get_bounty, then get_statement.":"This wallet cannot submit."
+      }};
+    }
     const selected = b ? select(ctx,b) : release;
     const vault = selected && vaultTerms(selected);
     const community = !!selected?.directory;
@@ -343,7 +363,7 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
     if (archived?.id === pin.config && archived.until > clock()) return archived.value;
     const [a] = await read([pin.config]);
     const cfg = a?.owner === pin.market && M.decodeConfig(a.data);
-    const value = cluster === "devnet" && cfg?.v2 && cfg.leanMint === pin.mint ? cfg : V.checkConfig(pin,a);
+    const value = !sandbox && cluster === "devnet" && cfg?.v2 && cfg.leanMint === pin.mint ? cfg : V.checkConfig(pin,a);
     archived = { id:pin.config, until:clock()+20, value };
     return value;
   };
@@ -364,6 +384,7 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
   };
   async function checkedPackage(ctx,b, requireOpen = true, submitSlot = 0) {
     const {pin} = ctx;
+    if (sandbox) await checkGenesis();
     const open = active(b,clock());
     requireThat(!requireOpen || open,"A funded open bounty with a successful preflight is required.");
     const [s, current] = await Promise.all([get("statements/" + b.statement_hash), open ? checkLive(pin,b) :
@@ -383,6 +404,9 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
       "Preflight signature or statement binding did not verify.");
     const env = ctx.c.environments?.find(e => e.env_hash === bound.envHash && e.name === files.meta.env);
     requireThat(env, "This statement’s checker environment is unavailable.");
+    if (sandbox && open) requireThat(env.name===DEV.environment && bound.envHash===DEV.digest.slice(7) &&
+      bound.delay===60 && bound.grace===900 && hash(Buffer.from(pf.record))===b.statement.preflight &&
+      M.checkerAt(current.cfg,clock())===DEV.checker,"Devnet checker or statement changed.");
     let title;
     if (ctx.community) {
       requireThat(env.name === FIRST.environment && M.checkerAt(current.cfg,clock()) === remote.checker &&
@@ -405,14 +429,14 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
   }
   tool("check_eligibility","Check a public wallet and the live checker policy before starting any work.", { wallet:key },["wallet"],
     async a => (await context(a.wallet)).status);
-  tool("list_bounties","Find funded, active bounties. Read directory_status for mainnet service availability. Top-level submission_enabled requires a public wallet. Verify the selected vault with get_bounty.",{
+  tool("list_bounties",sandbox ? "Find active devnet bounties for test funds. Check get_bounty with your public wallet before submitting." : "Find funded, active bounties. Read directory_status for mainnet service availability. Top-level submission_enabled requires a public wallet. Verify the selected vault with get_bounty.",{
     wallet:key, program:key, kind:{ type:"string",enum:["sol","lean"] },limit:{type:"integer",minimum:1,maximum:25},offset
   },[],async a => {
     const ctx = await context(a.wallet), { c,pin,status } = ctx;
     const {bounties,indexed_through} = await get("bounties?state=open");
     requireThat(Array.isArray(bounties),"No market index available.");
     const now = clock(), start = a.offset || 0;
-    const matches = bounties.filter(b => onMarket(b,pin) && b.listed === true && active(b,now) &&
+    const matches = bounties.filter(b => onMarket(b,pin) && (sandbox || b.listed === true) && active(b,now) &&
       (cluster === "devnet" || funded(ctx,b)) &&
       (!a.kind || b.kind === a.kind) && (!a.program || b.program_id === a.program)).sort((x,y) => x.expiry - y.expiry || x.address.localeCompare(y.address));
     const rows = matches.slice(start,start+(a.limit ?? 10)).map(b => {
@@ -441,7 +465,7 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
       return true;
     });
     const rows = examples.slice(start,start+(a.limit ?? 10)).map(b => ({bounty:b.address,statement_hash:b.statement_hash,
-      env_hash:b.env_hash,program:b.program_id,title_untrusted:clean(b.statement.title),page:SITE + "/bounties/" + b.address}));
+      env_hash:b.env_hash,program:b.program_id,title_untrusted:clean(b.statement.title),page:(sandbox?DEV_SITE:SITE) + "/bounties/" + b.address}));
     return { ...status,practice_only:true,can_submit:false,examples:rows,total:examples.length,
       next_offset:start+rows.length < examples.length ? start+rows.length : null,warning:untrusted };
   });
@@ -450,9 +474,9 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
       const {ctx,b} = await selected(a.wallet,a.bounty);
       const {facts,current} = await checkedPackage(ctx,b,false);
       const acceptedPayee = !a.wallet || b.kind !== "sol" || ![b.address,current.b.sponsor,current.b.feeVault].includes(a.wallet);
-      const approved = ctx.writeEnabled && matchesTerms(ctx.vault,current.b) &&
-        facts.checker === remote.checker && !facts.practice_only;
-      if (approved && !ctx.community) await checkAssets(ctx,b);
+      const approved = ctx.writeEnabled && !facts.practice_only && (sandbox ? facts.checker===DEV.checker :
+        matchesTerms(ctx.vault,current.b) && facts.checker === remote.checker);
+      if (approved && !sandbox && !ctx.community) await checkAssets(ctx,b);
       return { ...ctx.status,...facts,can_submit:approved && acceptedPayee,
         next:facts.practice_only ? "Practice only. No commitment or reward is available." :
           !acceptedPayee ? "This wallet cannot receive this bounty." : !ctx.writeEnabled ? ctx.status.access :
@@ -525,16 +549,21 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
     const {pin,status} = ctx;
     requireThat(b.statement_hash === a.statement_hash && b.env_hash === a.env_hash,"Statement or environment differs. Read get_statement again.");
     requireThat(!matching(b,a).rows.length, "Already committed. Use get_submission for the actual index.");
-    requireThat(ctx.vault, "Choose an enrolled instant SOL bounty.");
-    const [{facts}] = await Promise.all([checkedPackage(ctx,b),!ctx.community && checkAssets(ctx,b)]);
-    requireThat(facts.checker === remote.checker,"Remote checker differs from the active signer.");
+    requireThat(sandbox || ctx.vault, "Choose an enrolled instant SOL bounty.");
+    const [{facts}] = await Promise.all([checkedPackage(ctx,b),!sandbox && !ctx.community && checkAssets(ctx,b)]);
+    requireThat(facts.checker === (sandbox?DEV.checker:remote.checker),"Remote checker differs from the active signer.");
     requireThat(b.kind !== "sol" || ![b.sponsor,b.address,b.fee_vault].includes(a.prover),"The prover cannot receive this bounty.");
     const { ixs,commitment,onchain,cfg,expectedIndex,expectedExpiry } = await V.submitTx({read,pin,address:b.address,claim:claimOf(b),prover:a.prover,
       payee:a.prover,archiveSha256:a.archive_sha256,now:clock()});
-    requireThat(matchesTerms(ctx.vault,onchain) && M.checkerAt(cfg,clock()) === remote.checker &&
-      expectedExpiry === b.expiry && expectedIndex === onchain.submissions &&
-      BigInt(b.reward)>=ctx.vault.gross && M.solPayout(onchain.lamports,onchain).reward === BigInt(b.reward), "The vault changed. Refresh its terms.");
-    requireThat(expectedIndex === b.submissions,INDEX_RETRY);
+    if (sandbox) {
+      requireThat(M.checkerAt(cfg,clock())===DEV.checker && onchain.submissions===b.submissions &&
+        expectedIndex==null && expectedExpiry==null && ixs[0].data.length===33,"Devnet terms changed. Refresh the bounty.");
+    } else {
+      requireThat(matchesTerms(ctx.vault,onchain) && M.checkerAt(cfg,clock()) === remote.checker &&
+        expectedExpiry === b.expiry && expectedIndex === onchain.submissions &&
+        BigInt(b.reward)>=ctx.vault.gross && M.solPayout(onchain.lamports,onchain).reward === BigInt(b.reward), "The vault changed. Refresh its terms.");
+      requireThat(expectedIndex === b.submissions,INDEX_RETRY);
+    }
     const { value:bh } = await rpc("getLatestBlockhash",[{commitment:"confirmed"}]);
     const prover = new PublicKey(a.prover);
     const instructions = ixs.map(i => new TransactionInstruction({programId:new PublicKey(i.programId),
@@ -544,14 +573,14 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
     const sim = await rpc("simulateTransaction",[tx,{encoding:"base64", commitment:"confirmed",replaceRecentBlockhash:true,sigVerify:false}]);
     if (sim?.value?.err !== null) {
       const {b:again} = await V.readBounty({ read,pin,address:b.address,claim:claimOf(b) });
-      requireThat(again.submissions === expectedIndex, INDEX_RETRY);
+      requireThat(again.submissions === (sandbox?b.submissions:expectedIndex), INDEX_RETRY);
       throw new Problem("Submit simulation failed. Check the fee balance and refresh the bounty.");
     }
     return { ...status, bounty:b.address, statement_hash:facts.statement_hash, env_hash:facts.env_hash, payer:a.prover,
       payee:a.prover, reward:facts.reward, commitment, archive_sha256:a.archive_sha256, transaction_base64:tx, signed:false, sent:false,
-      expected_index:expectedIndex, expected_expiry:expectedExpiry,
+      ...(sandbox?{index_assigned_on_chain:true}:{expected_index:expectedIndex, expected_expiry:expectedExpiry}),
       last_valid_block_height: bh.lastValidBlockHeight, simulation:"passed",
-      review:"Decode locally. Check the pinned market and one Submit (tag 3) with accounts [prover, bounty, prover], this commitment, expected_index and expected_expiry. Review the network fee.",
+      review:sandbox?"Devnet only. Check one Submit (tag 3) with [prover, bounty, prover] and the exact commitment. The program assigns the index at execution.": "Decode locally. Check the pinned market and one Submit (tag 3) with accounts [prover, bounty, prover], this commitment, expected_index and expected_expiry. Review the network fee.",
       next:"Sign and send through your wallet. Confirm the finalized index with get_submission. If another submission took this index, check for a matching commitment before preparing again." };
   });
   async function submitted(a, upload) {
@@ -560,7 +589,7 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
     const {pin,c,status} = ctx;
     const instant = ctx.vault?.address === b.address ||
       (cluster === "mainnet-beta" && b.kind === "sol" && b.canonical === true && b.delay === 0);
-    if (upload) requireThat(instant && ctx.vault, "Select an enrolled instant SOL vault.");
+    if (upload) requireThat(sandbox || instant && ctx.vault, "Select an enrolled instant SOL vault.");
     const { commitment, rows } = matching(b,a);
     const info = { ...status,bounty:b.address,prover:a.prover,payee:a.prover,commitment,archive_sha256:a.archive_sha256 };
     if (!upload && !rows.length) return { ...info, found:false, next:instant ?
@@ -585,12 +614,12 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
     if (canReveal || upload) {
       requireThat(canReveal || (ctx.revealEnabled && s.archive_sha256 === a.archive_sha256),
         "This submission is no longer eligible for upload.");
-      if (ctx.community) await checkedPackage(ctx,b,false,tx.slot);
+      if (sandbox || ctx.community) await checkedPackage(ctx,b,false,tx.slot);
       else await checkAssets(ctx,b,tx.slot);
       // A winning proof may be revealed during grace. Check the current
       // posting immediately before disclosing either bytes or an upload URL.
       const { b:live,cfg } = await V.readBounty({ read,pin,address:b.address,claim:claimOf(b) });
-      requireThat(matchesTerms(ctx.vault,live) && M.checkerAt(cfg,clock()) === remote.checker &&
+      requireThat((sandbox ? M.checkerAt(cfg,clock())===DEV.checker : matchesTerms(ctx.vault,live) && M.checkerAt(cfg,clock()) === remote.checker) &&
         live.expiry === b.expiry && live.submissions > s.index && live.state === M.OPEN &&
         clock() < live.expiry + live.grace && (s.archive_sha256 || clock() < deadline), "The vault, signer or reveal window changed.");
     }
@@ -624,6 +653,7 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
     { ...reference,archive_base64:{type:"string",minLength:24,maxLength:MAX_B64} },[...Object.keys(reference),"archive_base64"],a => submitted(a,true));
 
   return {
+    devnet:sandbox,
     list: () => defs.map(({ run,...d }) => d),
     async call(name,a = {}) {
       try {
@@ -644,8 +674,8 @@ export async function handleBountyMcp(tools,msg) {
   const ok = result => ({jsonrpc:"2.0",id,result});
   switch (method) {
     case "initialize": return ok({ protocolVersion:protocols.includes(params?.protocolVersion) ? params.protocolVersion : protocols[0],
-      capabilities:{tools:{}},serverInfo:{name:"lean-proofs",version:"1.0.0"},
-      instructions:"Use list_bounties with your public wallet and verify each target with get_bounty. Do not submit unless submission_enabled and can_submit are true for that specific vault. " + untrusted + " " + workflow + " This server never signs or sends transactions. Revealing uploads code to the checker and can publish it." });
+      capabilities:{tools:{}},serverInfo:{name:tools.devnet?"lean-proofs-devnet":"lean-proofs",version:"1.0.0"},
+      instructions:(tools.devnet?"Solana devnet test funds only. ":"")+"Use list_bounties with your public wallet and verify each target with get_bounty. Do not submit unless submission_enabled and can_submit are true for that specific vault. " + untrusted + " " + workflow + " This server never signs or sends transactions. Revealing uploads code to the checker and can publish it." });
     case "ping": return ok({});
     case "tools/list": return ok({tools:tools.list()});
     case "tools/call": return ok(await tools.call(params?.name,params?.arguments));

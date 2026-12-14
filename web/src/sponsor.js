@@ -40,6 +40,10 @@ export async function makePackage(program,title,description,source) {
   requireThat(title.trim() && title.length <= 120, "Give the proof a short title.");
   requireThat(source.trim(), "Paste your Lean statement, including def Bounty.Target : Prop.");
   const meta = {version:1,env:FIRST.environment,cluster:"mainnet-beta",program};
+  return statementArchive(meta,title,description,source);
+}
+
+export function statementArchive(meta,title,description,source) {
   return gzipSources([
     ["Bounty.lean",source],
     ["README.md",`# ${title.trim()}\n\n${description.trim()}\n`],
