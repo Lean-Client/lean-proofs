@@ -1,3 +1,4 @@
+import { instantSource, instantBuildFor, instantSourceFor } from "./instantEvidence.js";
 import { splitSource, splitBuildFor, splitSourceFor } from "./splitEvidence.js";
 import {dlmmBuildFor,dlmmSource,dlmmSourceFor} from "./dlmmEvidence.js";
 import {buildLaunchIndex} from "./launchIndex.js";
@@ -187,7 +188,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
         seed_hex:Buffer.from(l.protocol.seed).toString("hex"), bump:l.protocol.destBump, pool_bps:Number(l.poolBps),
         mint_authority:l.mintMode===1, lp_rights:l.lpToProtocol, tokens:tok(l.tProtocol,d),
         ["quote_if_finalized_"+q.toLowerCase()]:tok(s.protocol,qd) }} : {}),
-      window: { announced: iso(l.announced), opens: iso(l.start), closes: iso(l.end), refunds_from_if_not_finalized: iso(l.deadline), now: iso(now) },
+      window: { announced: iso(l.announced), opens_immediately:!!l.instant && l.start === l.announced, duration_seconds:l.end-l.start, opens: iso(l.start), closes: iso(l.end), refunds_from_if_not_finalized: iso(l.deadline), now: iso(now) },
       raise: { currency: q, raised: tok(l.raised, qd), minimum: tok(l.soft, qd), maximum: tok(l.hard, qd), ...walletLimit(l),
         ...(l.walletCap ? { wallet_cap_rule: l.walletCapBps ? variableCapRule : capRule } : {}), early_finalization: !!l.terms.fill && !l.scheduled,
         at_maximum: !l.terms.fill ? "Deposits continue and excess contributions are returned proportionally." :
@@ -274,22 +275,36 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     const hard = usdc ? quoteUnits(a.max_usdc, true) : units(a.max_sol, 9);
     const walletCap = usdc ? (supplied("wallet_cap_usdc") ? walletCapUsdc(a.wallet_cap_usdc, hard) : 0n)
       : (supplied("wallet_cap_sol") ? walletCapLamports(a.wallet_cap_sol, hard) : 0n);
+    const mainnet = c === "mainnet-beta", immediate = a.opens_immediately === true;
+    need(!immediate || mainnet, "Immediate opening is available only on mainnet.");
+    need(!immediate || !supplied("opens_at"), "Choose opens_immediately or opens_at, never both.");
+    const chainTime = async () => LV.clockTime((await read([LV.CLOCK]))[0]) ?? Math.floor(Date.now()/1000);
+    // Only a specific date needs the clock to select a program. Check
+    // preview-only and unsupported terms before making other RPC reads.
+    const requested = supplied("opens_at") ? (/^\d+$/.test(String(a.opens_at)) ? Number(a.opens_at) : Math.floor(Date.parse(a.opens_at)/1000)) : null;
+    need(requested === null || (Number.isSafeInteger(requested) && requested > 0 && requested < 4102444800), "opens_at must be an ISO time or positive Unix seconds.");
+    const selectionClock = requested === null ? null : await chainTime();
+    const instant = immediate || (mainnet && requested !== null && requested < selectionClock + net.notice + 120);
+    if (instant) need(LV.scheduledProgram(pin,venue,false,false,true), "No verified program for instant or short-notice openings on this venue.");
+    const duration = a.duration_days ?? 3;
+    need(Number.isFinite(duration) && duration > 0 && duration <= 30 && (!mainnet || duration >= 1),
+      "duration_days must be 1 to 30 days on mainnet.");
     const customSplit = supplied("contributor_bps"), contributorBps = customSplit ? a.contributor_bps : null;
     if (customSplit) {
       need(Number.isInteger(contributorBps) && contributorBps > 0 && contributorBps < 10000,
         "contributor_bps must be an integer from 1 to 9999, after team and protocol allocations.");
-      need(c === "mainnet-beta" && !!LV.scheduledProgram(pin,venue,false,true),
+      need(c === "mainnet-beta" && !!LV.scheduledProgram(pin,venue,false,true,instant),
         "Custom token splits are unavailable on this network or venue. No transaction was prepared.");
     }
-    const scheduledFamily = native || dlmm || usdc || scheduled || customSplit;
+    const scheduledFamily = instant || native || dlmm || usdc || scheduled || customSplit;
     need(dlmm || !supplied("dlmm_bin_step"),"Use meteora_dlmm to select bin spacing.");
-    need(!dlmm || LV.scheduledProgram(pin,venue),"DLMM is unavailable on this cluster.");
+    need(!dlmm || LV.scheduledProgram(pin,venue,false,customSplit,instant),"DLMM is unavailable on this cluster.");
     need(!supplied("wallet_cap_bps") || dlmm || (native && pin.custom), "Wallet percentages require DLMM or a configurable Lean AMM v2 program.");
     need(!walletCap || !supplied("wallet_cap_bps"), "Use either a wallet percentage or a fixed wallet cap.");
     const walletCapBps = a.wallet_cap_bps ?? ((dlmm || native && pin.custom) && !walletCap ? 200 : 0);
     const initialLimit = walletCapBps ? L.openingCap(soft,walletCapBps) : walletCap;
     const limited = !!(walletCap || walletCapBps);
-    const release = scheduledFamily ? LV.scheduledProgram(pin, venue, limited, customSplit) : null;
+    const release = scheduledFamily ? LV.scheduledProgram(pin, venue, limited, customSplit, instant) : null;
     const configurable = native && release?.configurableFees === true;
     need(!supplied("amm_v2_fees") || native, "Set venue to lean_amm_v2 for amm_v2_fees." + (pin.custom ? "" : " Omitting venue selects Raydium."));
     if (supplied("amm_v2_fees")) need(configurable,
@@ -306,7 +321,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     need(!(supplied("mint") && supplied("token")), "Supply either an existing mint or a new token, never both.");
     const ammV2Fees = configurable ? parsePool(a.amm_v2_fees) : null;
     const swap = native ? describePool(ammV2Fees) : null;
-    const capReady = scheduledFamily && !!LV.scheduledProgram(pin, venue, true, customSplit);
+    const capReady = scheduledFamily && !!LV.scheduledProgram(pin, venue, true, customSplit, instant);
     const availability = scheduledFamily ? { wallet_cap_available: capReady,
       wallet_cap_reason: capReady ? null : "No matching scheduled wallet-limit program is active for this venue." } : capStatus(pin, venue);
     const restrictions = [];
@@ -328,6 +343,13 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       if (!native || building) throw Error(reason);
       problems.push(reason);
     }
+    const clock = selectionClock ?? await chainTime();
+    const start = immediate ? 0 : requested ?? Math.ceil((clock + net.notice + 1800)/3600)*3600;
+    const end = start + Math.round(duration*86400);
+    if (end <= start) problems.push("The duration is less than a second.");
+    if (!immediate && start < clock + (instant ? 0 : net.notice) + 120)
+      problems.push(mainnet ? "Use opens_immediately or schedule at least two minutes ahead to allow signing." : "Allow time for devnet notice and signing.");
+    if (start > clock + Number(L.MAX_DELAY)) problems.push("Choose an opening within 30 days.");
     // the token
     let mint = a.mint || null, supply, decimals, create = null, controls = null, epoch = null;
     let fixes = [];
@@ -370,14 +392,6 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     if (solved && solved.pool < L.MIN_POOL) problems.push("The pool needs at least 10,000 token base units.");
     const table = solved ? [[LV.PRESALE, solved.presale], [LV.POOL, solved.pool], ...(solved.team ? [[LV.TEAM, solved.team]] : []),
       ...(solved.protocol ? [[LV.PROTOCOL, solved.protocol]] : [])] : [];
-    // the window (the cluster's clock)
-    const clock = LV.clockTime((await read([LV.CLOCK]))[0]) ?? Math.floor(Date.now() / 1000);
-    const start = a.opens_at ? Math.floor((/^\d+$/.test(String(a.opens_at)) ? Number(a.opens_at) * 1000 : Date.parse(a.opens_at)) / 1000) : Math.ceil((clock + net.notice + 1800) / 3600) * 3600;
-    need(Number.isFinite(start), "opens_at: an ISO time or unix seconds");
-    const end = start + Math.round(Number(a.duration_days ?? 3) * 86400);
-    if (start < clock + net.notice + 120) problems.push(`opens_at: at least ${net.notice >= 3600 ? `${net.notice / 3600} hours` : `${net.notice} seconds`} after it is announced, plus two minutes' margin.`);
-    if (start > clock + Number(L.MAX_DELAY) - 300) problems.push("opens_at: within 30 days.");
-    if (!(end > start) || end - start > Number(L.MAX_LEN)) problems.push("duration_days: more than 0, at most 30.");
     // the pool and the LP
     const lpLock = venue === LV.AMM ? (a.lp_locked === false ? 1 : 2) : a.lp_locked === false ? 1 : 0;
     const lpDest = lpLock === 2 ? null : a.lp_to==="protocol" ? protocol.destination :
@@ -423,7 +437,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
         warnings.push("At min_sol the protocol share is below the current rent minimum. An empty protocol destination can block Finalize.");
     }
     const draft = { ...(dlmm ? {dlmmStep:terms.binStep,walletCapBps} : {}), ...(configurable ? { ammV2Fees:Buffer.from(encodeV2Fees(ammV2Fees)).toString("base64url"),mintMode,customToken,walletCapBps } : {}),
-      ...(scheduledFamily ? { v: customSplit ? 7 : dlmm ? 6 : configurable ? 5 : native ? 4 : 3, ...(customSplit ? {contributorBps} : {}), quote: usdc ? LV.USDC : LV.SOL } : { v: walletCap ? 2 : 1 }),
+      ...(scheduledFamily ? { v: instant ? 8 : customSplit ? 7 : dlmm ? 6 : configurable ? 5 : native ? 4 : 3, ...(instant ? {opensImmediately:immediate} : {}), ...(customSplit ? {contributorBps} : {}), quote: usdc ? LV.USDC : LV.SOL } : { v: walletCap ? 2 : 1 }),
       ...(walletCap ? { walletCap: fmtQuote(walletCap) } : {}), cluster: c, ...(create ? { tm: { mode: "new", name: create.name, symbol: create.symbol, uri: create.uri, decimals: String(decimals), supply: tok(supply, decimals), ...(create.extensions ? {extensions:create.extensions} : {}) } } : { mint }),
       teamPct: String(teamPct), team: a.team_wallet || "", soft: fmtQuote(soft), hard: fmtQuote(hard), venue, start, end, fill: terms.fill, lp: lpLock,
       lpTo: lpLock === 2 ? "me" : a.lp_to && a.lp_to !== "launcher" ? "other" : "me", lpOther: a.lp_to && a.lp_to !== "launcher" ? a.lp_to : "",
@@ -441,7 +455,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       `Buyers get ${tok(solved.presale, decimals)} tokens, the pool ${tok(solved.pool, decimals)}${solved.team ? `, the team ${tok(solved.team, decimals)} vested over six months to ${a.team_wallet}` : ""}.`,
       ...(customSplit ? [`${contributorBps/100}% of tokens after team and protocol allocations goes to contributors. The pool receives the rest. Its opening price can differ from the sale price.`] : []),
       ...(solved.burn ? [`To split the supply exactly, Announce first burns one base unit (${tok(solved.burn, decimals)} tokens). No recipient receives it.`] : []),
-      `Open from ${iso(start)} to ${iso(end)}, minimum ${fmtQuote(soft)} ${currency}, maximum ${fmtQuote(hard)} ${currency}. Below the minimum, everyone is eligible for a full refund.`,
+      `${immediate ? `Open immediately on announcement for ${end} seconds (${duration} days), with no pre-opening cancellation period` : `Open from ${iso(start)} to ${iso(end)}`}, minimum ${fmtQuote(soft)} ${currency}, maximum ${fmtQuote(hard)} ${currency}. Below the minimum, everyone is eligible for a full refund.`,
       scheduled ? "At the hard cap deposits stop. Finalization must wait for the scheduled close." :
         terms.fill ? "At the hard cap deposits stop and anyone can finalize early." : "Above the hard cap, everyone is scaled down and the excess is returned.",
       ...(walletCapBps ? ["The wallet cap starts at " + fmtQuote(initialLimit) + " " + currency +
@@ -463,6 +477,8 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     const econ = customSplit && solved && {customSplit, solved, decimals, grossSupply:supply, transferFee:controls?.transferFee, epoch,
       quote:usdc?1:0, qd:decimalsQuote, soft, hard, venue, terms, protocol, bps, scheduled:true, walletCap, walletCapBps};
     return { ok: !problems.length, problems, warnings, cluster: c, summary, split, ...availability,
+      opens_immediately:immediate, duration_seconds:end-start,
+      ...(instant ? {launch_program:release.program,scheduled:true} : {}),
       ...(econ ? {starting_fdv:quoteValuations(econ),opening_pool_fdv:quotePoolValuations(econ),launch_program:release.program} : {}),
       ...(create ? {token_program:create.program==="spl"?"spl":"token-2022",lock_metadata:create.lock} : {}),
       ...(dlmm ? {venue:VENUE_NAME[venue],launch_program:release?.program,pool_program:String(L.DLMM_PROGRAM),
@@ -479,7 +495,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       preview_only: previewOnly, review_and_sign_link: wrongFee || (native && problems.length && (!previewOnly || pin.custom)) ? null : link,
       link_note: protocol ? "Handovers require direct review. No importable draft." :
         directReview ? "This draft version cannot preserve these metadata choices. Use build_create_token and plan with the resulting mint." : previewOnly ? restrictions.join(" ") : native && problems.length ? "Resolve the plan problems before opening a draft." : "Open the filled-in launch wizard and check each step before signing.",
-      _built: { venue, pin, read, release, customSplit, bps, protocol, quote: usdc ? LV.USDC : LV.SOL, wallet, mint, mintMode, customToken, create, decimals, supply, solved, table, soft, hard, walletCap, walletCapBps, start, end, terms, team: solved?.team ? a.team_wallet : LV.NO_TEAM, burn: solved?.burn || 0n } };
+      _built: { venue, pin, read, release, customSplit, instant, immediate, bps, protocol, quote: usdc ? LV.USDC : LV.SOL, wallet, mint, mintMode, customToken, create, decimals, supply, solved, table, soft, hard, walletCap, walletCapBps, start, end, terms, team: solved?.team ? a.team_wallet : LV.NO_TEAM, burn: solved?.burn || 0n } };
   }
 
   // ------------------------------------------------------------------ the tools
@@ -502,7 +518,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       default_venue:defaultVenue(pin),
       review: "Before contributing, call review_fair_launch on mainnet. Compare independent creator and mint addresses. Reproduce eligible proofs locally.",
       wallet_caps: "Custom token split and DLMM releases support optional wallet limits. Other capped sales use a separate program. Check wallet_cap_available and preview_only in plan_presale. Use check_programs to verify the frozen build before signing.",
-      ...(c === "mainnet-beta" ? { creation: "USDC and scheduled first-come terms require a matching program for the venue and wallet limit. Check preview_only in plan_presale. Older first-come sales can finalize early when full." } : {}),
+      ...(c === "mainnet-beta" ? { creation: "Set opens_immediately to true for contributions at announcement, or schedule a date. Allow 1 to 30 days for contributions. USDC and scheduled first-come terms require a matching program for the venue and wallet limit. Check preview_only in plan_presale. Older first-come sales can finalize early when full." } : {}),
       ...(LV.creationVenues(pin).includes(LV.AMM_V2) ? {
         lean_amm: { new_launches:"lean_amm_v2", pool_program:LV.NATIVE_AMM, quotes:["SOL","USDC"],
           venue_note:(pin.custom ? "The default is Lean AMM v2." : "The agent default when venue is omitted is Raydium.") + " For new launches lean_amm selects lean_amm_v2. Existing sales keep their recorded venue. A missing variant blocks creation.",
@@ -522,7 +538,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
         launch_program:LV.scheduledProgram(pin,LV.DLMM).program,pool_program:String(L.DLMM_PROGRAM),
         quotes:["SOL","USDC"],bin_steps_bps:L.DLMM_STEPS,bin_count:19,default_wallet_cap_bps:200,
         guide:dlmmSource.guide,limits:"Metadata-only or SPL tokens. The external DLMM program is upgradeable. Upgrades before settlement block this release."}} : {}),
-      site: SITE, docs: "https://leanclient.app/agents/presales", programs: pin.programs.map((p) => ({ venue: VENUE_NAME[p.venue], program: p.program, build_sha256: p.build, size: p.size, ...(p.customSplit ? {custom_split:true} : {}), wallet_caps: !!p.customSplit || p.venue===LV.DLMM || !!p.walletCaps, ...(p.scheduled ? { scheduled:true } : {}) })), lookup_table: pin.alt,
+      site: SITE, docs: "https://leanclient.app/agents/presales", programs: pin.programs.map((p) => ({ venue: VENUE_NAME[p.venue], program: p.program, build_sha256: p.build, size: p.size, ...(p.instant ? {instant_opening:true} : {}), ...(p.customSplit ? {custom_split:true} : {}), wallet_caps: !!p.customSplit || p.venue===LV.DLMM || !!p.walletCaps, ...(p.scheduled ? { scheduled:true } : {}) })), lookup_table: pin.alt,
       server_rules: "This server holds no wallet key, signs only with fresh one-use account keys it made for that transaction, and sends nothing. You sign as the wallet after your own checks.",
       check_before_signing: CHECKLIST, not_covered: NOT_COVERED };
   });
@@ -569,7 +585,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       .map(({ presale, launcher, token, program, phase, window, raise, starting_fdv, opening_pool_fdv, pool, split }) => ({
         program, creatorStats:stats.get(launcher),
         presale, launcher, mint: token.mint, name: token.name, symbol: token.symbol, phase,
-        opens: window.opens, closes: window.closes, raised: raise.raised, maximum: raise.maximum,
+        opens: window.opens, opens_immediately:window.opens_immediately, closes: window.closes, raised: raise.raised, maximum: raise.maximum,
         currency: raise.currency, full: raise.full, starting_fdv, opening_pool_fdv, custom_split:split.custom_split,
         token_supply:token.supply, custom_token:!!token.custom_token, mint_mode:token.mint_mode,
         wallet_cap_bps:raise.wallet_cap_bps || 0, wallet_cap:raise.wallet_cap_sol ?? raise.wallet_cap_usdc ?? null,
@@ -636,7 +652,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       const tier=await tierOf(c,read,r.l);
       const f=facts(r,c,{tier});
       const native=await nativeCheck(read,pin,prog,b);
-      const evidence=prog.customSplit ? splitSourceFor(c,prog,b) : prog.venue===LV.AMM_V2 ? native.creator_evidence || native.amm_v2_evidence :
+      const evidence=prog.instant ? instantSourceFor(c,prog,b) : prog.customSplit ? splitSourceFor(c,prog,b) : prog.venue===LV.AMM_V2 ? native.creator_evidence || native.amm_v2_evidence :
         prog.venue===LV.DLMM ? dlmmSourceFor(c,prog,b) : prog.scheduled ? scheduledSourceFor(c,prog,b) :
         prog.walletCaps ? capSourceFor(c,prog,b) : v5SourceFor(c,prog,b);
       const protocol=f.protocol ? await verifiedProtocol(read,f.protocol,r.l.mintMode).catch(()=>null) : null;
@@ -656,7 +672,8 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       { check: "the vault covers all announced allocations before Finalize", ok: r.l.state === L.FINALIZED || BigInt(r.vault.amount) >= r.l.tPresale + r.l.tPool + r.l.tTeam + r.l.tProtocol },
       { check: prog.venue === LV.AMM_V2 ? "Announced permanent initial liquidity lock" : "LP locked or burned", ok: r.l.terms.lpLock !== 1 },
       { check: "no protocol program receives part of it", ok: !r.l.protocol },
-      { check: "at least a day's notice before it opened", ok: r.l.start - r.l.announced >= LV.netOf(c).notice },
+      r.l.instant ? {check:"Opening at or after announcement and a 24-hour to 30-day window",ok:L.validInstantWindow(r.l.announced,r.l.start,r.l.end)} :
+        {check:"Opening satisfies the original program notice",ok:r.l.start - r.l.announced >= LV.netOf(c).notice},
     ];
     if (f.protocol) {
       const verified = await verifiedProtocol(read,f.protocol,r.l.mintMode).catch(()=>null);
@@ -685,8 +702,8 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     }
     return { ...f, checks, source_evidence, wallet_cap_evidence, scheduled_evidence, ...native,
       ...(prog.venue===LV.DLMM ? {dlmm_evidence} : {}),
-      ...(prog.customSplit ? {split_evidence:splitSourceFor(c,prog,b)} : {}),
-      proofs: prog.customSplit ? (splitSourceFor(c,prog,b) ? "Use replay_proofs with family split for the allocation checks." : "No matching frozen allocation build confirmed.") : dlmm_evidence ? "Use replay_proofs with family dlmm for the price, fee and distribution checks." : native.creator_evidence ? "Use replay_proofs with family creator for current builds and the scope of the wallet-cap arithmetic proofs." :
+      ...(prog.instant ? {instant_evidence:instantSourceFor(c,prog,b)} : prog.customSplit ? {split_evidence:splitSourceFor(c,prog,b)} : {}),
+      proofs: prog.instant ? (instantSourceFor(c,prog,b) ? "Use replay_proofs with family instant for the timing and allocation checks." : "No matching frozen timing build confirmed.") : prog.customSplit ? (splitSourceFor(c,prog,b) ? "Use replay_proofs with family split for the allocation checks." : "No matching frozen allocation build confirmed.") : dlmm_evidence ? "Use replay_proofs with family dlmm for the price, fee and distribution checks." : native.creator_evidence ? "Use replay_proofs with family creator for current builds and the scope of the wallet-cap arithmetic proofs." :
       native.amm_v2_evidence ? "Use replay_proofs with family amm-v2 to check the settlement source." :
       prog.venue === LV.AMM_V2 ? "No frozen match to the native Lean AMM v2 Fair Launch proof release was confirmed." :
       scheduled_evidence ? "Use replay_proofs with family scheduled for the source timing and deposit checks." :
@@ -700,14 +717,14 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     const c = cl(a), read = readerOf(c, a.rpc), pin = pinOf(c);
     return { cluster: c, programs: await Promise.all(pin.programs.map(async p => {
       const b = await LV.checkBuild({ read, prog:p });
-      return { venue:VENUE_NAME[p.venue], program:p.program, ...(p.customSplit ? {custom_split:true} : {}), wallet_caps:!!p.customSplit || p.venue===LV.DLMM || !!p.walletCaps,
+      return { venue:VENUE_NAME[p.venue], program:p.program, ...(p.instant ? {instant_opening:true} : {}), ...(p.customSplit ? {custom_split:true} : {}), wallet_caps:!!p.customSplit || p.venue===LV.DLMM || !!p.walletCaps,
         frozen:!!b.frozen, upgrade_authority:b.authority || null, published_build_sha256:p.build,
         ...(p.venue === LV.AMM_V2 ? {configurable_fees:!!p.configurableFees,custom_tokens:!!p.configurableFees} : {}),
         size:p.size, bytes_match_build:b.match, ...(p.scheduled ? { scheduled:true } : {}),
         source_evidence:p.scheduled ? null : v5SourceFor(c,p,b),
         wallet_cap_evidence:p.scheduled ? null : capSourceFor(c,p,b),
         scheduled_evidence:scheduledSourceFor(c,p,b),
-        ...(p.customSplit ? {split_evidence:splitSourceFor(c,p,b)} : {}),
+        ...(p.instant ? {instant_evidence:instantSourceFor(c,p,b)} : p.customSplit ? {split_evidence:splitSourceFor(c,p,b)} : {}),
         ...(p.venue===LV.DLMM ? {dlmm_evidence:dlmmSourceFor(c,p,b)} : {}),
         ...await nativeCheck(read,pin,p,b),
         proofs_page:`${PROOFS}/p/${p.program}${c === "devnet" ? "/devnet" : ""}` };
@@ -716,43 +733,43 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
   tool("proof_status", "The Fair Presale Standard's rules (slots), the Lean theorem behind each, and what is proven today and what is not.", {}, [], async () => ({
     standard: "Fair Presale Standard v1 (lean-launch standard/FairPresale/Standard.lean)",
     ...V5,
-    wallet_caps: CAP_SOURCE, split:splitSource, dlmm:dlmmSource, scheduled: scheduledSource, "amm-v2": nativeSource, creator:creatorSource,
+    wallet_caps: CAP_SOURCE, instant:instantSource, split:splitSource, dlmm:dlmmSource, scheduled: scheduledSource, "amm-v2": nativeSource, creator:creatorSource,
     applies_to: "Use review_fair_launch for a single mainnet sale. Source scope only. Use check_programs or check_presale for a matching frozen build. The original v5 proof uses source_evidence. The original wallet-cap proof uses wallet_cap_evidence. The six original scheduled programs use scheduled_evidence. Native Lean AMM v2 Fair Launch uses amm_v2_evidence. Review settlement_dependency separately. Null means there is no verified match to that replay.",
     slots: SLOTS.map(([id, name, statement]) => ({ id, name, statement, ...v5Slot(id) })),
     checked_records: `At https://leanclient.app/proofs a checked badge requires a signed checker record for the same slot and build. This tool does not read checker records.`,
   }));
-  tool("replay_proofs", "Rebuild, compare pinned deployments and replay Lean source proofs. Use split for custom token splits on any venue, dlmm for the earlier Meteora DLMM release, creator for the original configurable releases, amm-v2 for original native settlement, scheduled for earlier scheduled releases.", {
-    cluster: P.cluster, family: { type: "string", enum: ["v5", "wallet_caps", "scheduled", "amm-v2", "creator", "dlmm", "split"], description: "Match split_evidence to split, creator_evidence to creator, amm_v2_evidence to amm-v2, scheduled_evidence to scheduled, wallet_cap_evidence to wallet_caps or source_evidence to v5 (default)." },
+  tool("replay_proofs", "Rebuild, compare pinned deployments and replay Lean source proofs. Use instant for flexible opening times, split for the earlier custom token split release, dlmm for the earlier Meteora DLMM release, creator for the original configurable releases, amm-v2 for original native settlement, scheduled for earlier scheduled releases.", {
+    cluster: P.cluster, family: { type: "string", enum: ["v5", "wallet_caps", "scheduled", "amm-v2", "creator", "dlmm", "split", "instant"], description: "Match instant_evidence to instant, split_evidence to split, creator_evidence to creator, amm_v2_evidence to amm-v2, scheduled_evidence to scheduled, wallet_cap_evidence to wallet_caps or source_evidence to v5 (default)." },
   }, [], async (a) => {
     const c = cl(a), capped = a.family === "wallet_caps";
     const creator = a.family === "creator";
     const dlmm = a.family === "dlmm";
-    const split = a.family === "split";
-    if (split || dlmm || creator || a.family === "scheduled" || a.family === "amm-v2") {
+    const instant = a.family === "instant", split = a.family === "split";
+    if (instant || split || dlmm || creator || a.family === "scheduled" || a.family === "amm-v2") {
       const native = a.family === "amm-v2";
-      const source = split ? splitSource : dlmm ? dlmmSource : creator ? creatorSource : native ? nativeSource : scheduledSource;
-      const buildFor = split ? splitBuildFor : dlmm ? dlmmBuildFor : creator ? creatorBuildFor : native ? nativeBuildFor : scheduledBuildFor;
+      const source = instant ? instantSource : split ? splitSource : dlmm ? dlmmSource : creator ? creatorSource : native ? nativeSource : scheduledSource;
+      const buildFor = instant ? instantBuildFor : split ? splitBuildFor : dlmm ? dlmmBuildFor : creator ? creatorBuildFor : native ? nativeBuildFor : scheduledBuildFor;
       const matches = pinOf(c).programs.map(p => buildFor(c,p)).filter(Boolean);
       const {revision, guide, manifest, status, assumptions, limits} = source;
       return {family:a.family, revision, guide, manifest, steps:[
         { do:`Check out the published ${a.family} release`, run:[
           `git -C . clone https://github.com/Lean-Client/lean-launch.git && cd lean-launch && git -C . checkout --detach ${revision}`
         ] },
-        { do:split ? "Rebuild the four token split adapters and compare their hashes" : dlmm ? "Rebuild the DLMM adapter and compare its manifest" : creator ? "Rebuild both creator adapters and check build/CREATOR-SHA256SUMS" : native ? "Rebuild the native Fair Launch settlement adapters and check build/AMM-V2-SHA256SUMS" :
+        { do:instant ? "Rebuild the four flexible opening programs and compare their hashes" : split ? "Rebuild the four token split adapters and compare their hashes" : dlmm ? "Rebuild the DLMM adapter and compare its manifest" : creator ? "Rebuild both creator adapters and check build/CREATOR-SHA256SUMS" : native ? "Rebuild the native Fair Launch settlement adapters and check build/AMM-V2-SHA256SUMS" :
             "Rebuild all six scheduled programs, check build/SCHEDULED-SHA256SUMS and derive the USDC accounts",
-          run:[split ? "make -j1 check-split-built" : dlmm ? "make -j1 check-dlmm-built" : creator ? "make -j1 check-creator-built" : native ? "make -j1 check-amm-v2-built" : "make -j1 check-scheduled"],
+          run:[instant ? "make -j1 check-instant-built" : split ? "make -j1 check-split-built" : dlmm ? "make -j1 check-dlmm-built" : creator ? "make -j1 check-creator-built" : native ? "make -j1 check-amm-v2-built" : "make -j1 check-scheduled"],
           published:matches.map(p=>({program:p.program, venue:VENUE_NAME[p.venue], wallet_caps:p.walletCaps, size:p.size, sha256:p.build, file:p.file})) },
         { do:matches.length ? "Check the matching deployment pins on mainnet using your own Solana CLI connection" :
             `No ${a.family} release pins match this cluster. Only the local checks apply.`,
           note:"These commands list matching pins, not a live verification result. Check mainnet, the ProgramData pointer and absence of upgrade authority. The bytes after the 45-byte ProgramData header must match the exact-sized release file.",
           run:matches.map(p=>`solana program show ${p.program} && solana program dump ${p.program} ${p.file}.chain && cmp ${p.file} ${p.file}.chain && sha256sum ${p.file}.chain | grep -F ${p.build}`) },
-        ...(dlmm || split ? [{do:"Check Meteora’s mainnet DLMM payload and deployment slot 423977638",
+        ...(dlmm || instant || split ? [{do:"Check Meteora’s mainnet DLMM payload and deployment slot 423977638",
           run:[`solana program show ${L.DLMM_PROGRAM} && solana program dump ${L.DLMM_PROGRAM} dlmm.chain && echo "d296c6771cec945601027613ca637c1be6721044c5859009d41c453477844c1f  dlmm.chain" | sha256sum -c -`]}] : []),
-        ...(native || creator || split ? [{ do:"Check the separate AMM deployment and inspect its current upgrade authority",
+        ...(native || creator || instant || split ? [{ do:"Check the separate AMM deployment and inspect its current upgrade authority",
           note:"The 89,232-byte executable payload includes zero padding. AMM upgrades may block settlement. Review AMM-V2.md for the fixture requirements.",
           run:matches.length ? [`solana program show ${LV.NATIVE_AMM} && solana program dump ${LV.NATIVE_AMM} amm-v2.chain && echo "a63b91054d46052e87021c84cf9904d2f368b8385ca6a59a3b91c6d21fa4181d  amm-v2.chain" | sha256sum -c -`] : [] }] : []),
-        { do:"Check the Lean source proofs", run:[split ? "make -j1 split-proofs" : dlmm ? "make -j1 dlmm-proofs" : creator ? "make -j1 creator-proofs" : native ? "make -j1 scheduled-proofs amm-v2-proofs" : "make -j1 scheduled-proofs"], note:[status,assumptions,limits].join(" ") },
-        { do:"Run the separate LiteSVM scenarios with the local venue fixtures", run:[split ? "DLMM_ELF=dlmm.chain make -j1 split-test" : dlmm ? "DLMM_ELF=dlmm.chain make -j1 dlmm-test" : creator ? "make -j1 creator-test" : native ? "make -j1 amm-v2-test" : "make -j1 scheduled-test"],
+        { do:"Check the Lean source proofs", run:[instant ? "make -j1 instant-proofs" : split ? "make -j1 split-proofs" : dlmm ? "make -j1 dlmm-proofs" : creator ? "make -j1 creator-proofs" : native ? "make -j1 scheduled-proofs amm-v2-proofs" : "make -j1 scheduled-proofs"], note:[status,assumptions,limits].join(" ") },
+        { do:"Run the separate LiteSVM scenarios with the local venue fixtures", run:[instant ? "DLMM_ELF=dlmm.chain make -j1 instant-test" : split ? "DLMM_ELF=dlmm.chain make -j1 split-test" : dlmm ? "DLMM_ELF=dlmm.chain make -j1 dlmm-test" : creator ? "make -j1 creator-test" : native ? "make -j1 amm-v2-test" : "make -j1 scheduled-test"],
           note:"These finite runtime tests are separate from the source proofs." }
       ],cost:"Prepared checkout with pinned Lean dependencies, web SDK dependencies, venue binaries and locked Rust dependencies. No transaction is required."};
     }
@@ -883,7 +900,9 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     max_usdc: { type: "string", description: "Hard cap in USDC, at least min_usdc. Use a decimal string with up to six decimal places." },
     wallet_cap_usdc: { type: "string", description: "Optional limit per wallet in USDC, from 1 to max_usdc. Use a decimal string with up to six decimal places." },
     stop_at_max: { type: "boolean", description: "True stops deposits at the maximum and waits for the scheduled close on mainnet. Check preview_only for availability. Devnet allows early finalization when full. False (default) uses a proportional split." },
-    opens_at: { type: ["string", "number"], description: "ISO time or unix seconds; at least a day after Announce. Default: the earliest, on the hour." }, duration_days: { type: "number", description: "Default 3, at most 30." },
+    opens_immediately: {type:"boolean",description:"Mainnet. Open contributions when Announce executes. The duration runs from the chain timestamp. Omit opens_at."},
+    opens_at: {type:["string","number"],description:"Scheduled ISO date or Unix seconds within 30 days. Allow two minutes to sign. Defaults to the next day on the hour."},
+    duration_days: {type:"number",description:"1 to 30 days on mainnet. Default 3. Reaching the cap stops first-come deposits without early settlement."},
     contributor_bps: {type:"integer",minimum:1,maximum:9999,description:"Optional share for contributors from tokens left after team and protocol allocations. 7000 gives contributors 70% and the pool 30%. The quote split is separate. Omit for automatic pricing. Requires a custom_split release."},
     team_pct: { type: "number", description: "0 to 10 (% of the supply), vested over six months. Default 0." }, team_wallet: { type: "string" },
     raydium_fee_pct: { type: "number", description: "Raydium fee tier, e.g. 0.25 (default), 1, 2, 4." },
@@ -906,10 +925,10 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     const p = await plan(a, true); need(p.ok, `Not announceable: ${p.problems.join(" ")}`);
     const b = p._built, launch = Keypair.generate(), c = p.cluster;
     const t = await LV.announceTx({ read: b.read, pin: b.pin, venue: b.venue, launcher: b.wallet, launch: launch.publicKey.toBase58(), mint: b.mint,
-      t: { quote: b.quote, customSplit:b.customSplit, mintMode:b.mintMode, customToken:b.customToken, start: b.start, end: b.end, soft: b.soft, hard: b.hard, walletCap: b.walletCap, walletCapBps:b.walletCapBps, bps: b.bps, table: b.table, team: b.team, protocol: b.protocol, burn: b.burn, terms: b.terms } });
+      t: { quote: b.quote, customSplit:b.customSplit, instant:b.instant, opensImmediately:b.immediate, mintMode:b.mintMode, customToken:b.customToken, start: b.start, end: b.end, soft: b.soft, hard: b.hard, walletCap: b.walletCap, walletCapBps:b.walletCapBps, bps: b.bps, table: b.table, team: b.team, protocol: b.protocol, burn: b.burn, terms: b.terms } });
     if (b.release) need(t.program === b.release.program, "The scheduled program changed. Review the plan again.");
     else if (b.walletCap) need(t.program === LV.capProgram(b.pin, b.venue)?.program, capUnavailable);
-    return { ...(await assemble(c, a, b.wallet, t.ixs, [launch], null, "Announce the Fair Launch")), presale: launch.publicKey.toBase58(), summary: p.summary,
+    return { ...(await assemble(c, a, b.wallet, t.ixs, [launch], null, "Announce the Fair Launch")), presale: launch.publicKey.toBase58(), summary: p.summary, opens_immediately:p.opens_immediately, duration_seconds:p.duration_seconds, launch_program:t.program,
       ...(b.venue === LV.AMM_V2 ? { venue:p.venue, launch_program:t.program, pool_program:p.pool_program, scheduled:true, warnings:p.warnings,
         swap_fee:p.swap_fee, protocol:p.protocol, mint_authority:p.mint_authority, custom_token:p.custom_token, token_controls:p.token_controls, net_deposit_units:p.net_deposit_units } : {}),
       wallet_cap_bps:p.wallet_cap_bps, wallet_cap_mode:p.wallet_cap_mode, wallet_cap_pct:p.wallet_cap_pct,

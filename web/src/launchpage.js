@@ -1,3 +1,4 @@
+import { instantSourceFor } from "./instantEvidence.js";
 import { splitSourceFor } from "./splitEvidence.js";
 import {dlmmSourceFor} from "./dlmmEvidence.js";
 import {previewGroup,indexAddresses} from "./launchIndex.js";
@@ -127,12 +128,12 @@ const VENUE_PICK = { 2: ["Raydium CPMM", "Choose a trading fee from Raydium’s 
 
 // A draft can arrive with a wallet limit before its token exists. Check the
 // exact venue before uploading metadata or asking the wallet to create a mint.
-export async function gateCappedDraft({ read, pin, venue, limited, scheduled = false, customSplit = false, quote = LV.SOL }) {
-  if (customSplit || venue === LV.AMM_V2 || venue === LV.DLMM) scheduled = true;
+export async function gateCappedDraft({ read, pin, venue, limited, scheduled = false, customSplit = false, instant = false, quote = LV.SOL }) {
+  if (instant || customSplit || venue === LV.AMM_V2 || venue === LV.DLMM) scheduled = true;
   if (venue === LV.AMM && !LV.creationVenues(pin).includes(venue))
     throw Error("New Fair Launches on Lean AMM use v2. Review the pool and NFT recipient in step 3.");
   if (!limited && !scheduled) return;
-  const prog = scheduled ? LV.scheduledProgram(pin, venue, limited, customSplit) : LV.capProgram(pin, venue);
+  const prog = scheduled ? LV.scheduledProgram(pin, venue, limited, customSplit, instant) : LV.capProgram(pin, venue);
   const label = scheduled ? "scheduled" : "wallet-limit";
   if (!prog) throw Error(`This venue has no active ${label} program. Choose another venue in step 3.`);
   try {
@@ -255,9 +256,16 @@ export function launchPage(x) {
     return `${t.periods ? `${pctOf(t.cliff, 1e9)} at the opening, falling to ${pctOf(last, 1e9)} over ${span(t.periods * Number(t.period))}` : `${pctOf(t.cliff, 1e9)} trading fee`}${t.dynamicFee ? ", plus a dynamic fee when the price moves fast" : ""}${t.collect ? `; fees taken in ${qsym(l)} only` : ""}`;
   };
   /** How it works, for anyone: the four steps of every launch. */
-  const days = (t) => { const n = Number(t); return n && n % 86400 === 0 ? `${n / 86400} day${n === 86400 ? "" : "s"}` : span(n); };
+  const days = (t) => {
+    const n = Number(t);
+    if (!Number.isSafeInteger(n) || n <= 0) return "–";
+    return [[86400,"day"],[3600,"hour"],[60,"minute"],[1,"second"]].map(([unit,name]) => {
+      const count = Math.floor(n/unit) % (unit===86400 ? Infinity : unit===3600 ? 24 : 60);
+      return count ? count+" "+name+(count===1 ? "" : "s") : "";
+    }).filter(Boolean).join(" ");
+  };
   const howHtml = (c) => `<ol class="lhow">
-    <li><b>Announce</b><span>The creator deposits the token supply and sets the terms. You have at least ${days(pinOf(c).notice)} to review them before the sale.</span></li>
+    <li><b>Announce</b><span>The creator deposits the token supply and sets the terms. Contributions can open immediately or at a scheduled time. Check the opening and closing dates.</span></li>
     <li><b>Contribute</b><span>Pay in ${isTest(c) || pinOf(c).programs.some(p => p.scheduled) ? "SOL or USDC" : "SOL"}. Check whether the sale stops at its cap or scales everyone’s share down and returns the excess.</span></li>
     <li><b>Launch</b><span>Anyone can finalize a successful sale. The fee is 5% of the amount used at finalization. Lean takes no sale tokens. Check the pool share and who can withdraw liquidity.</span></li>
     <li><b>Claim, or get refunded</b><span>Claim your tokens and any excess. If the minimum is missed or the pool doesn’t open in time, request a full refund.</span></li></ol>`;
@@ -765,7 +773,7 @@ export function launchPage(x) {
       const links = scheduled ? ` <a href="${creatorSource.guide}">Creator release</a> ·${nativeSource && group.some(({p}) => p.venue === LV.AMM_V2 && !p.configurableFees) ? ` <a href="${nativeSource.guide}">Original Lean AMM v2 release</a> ·` : ""} <a href="${scheduledSource.guide}#mainnet-releases">Program addresses</a> · <a href="${scheduledSource.guide}#reproduce-and-review">Replay instructions</a>` : "";
       return `<section class="launch-releases"><h4>${heading}</h4><p class="note">${detail}${links}</p>
         ${group.map(({ c, p, i }) => `<div class="lprog">
-          <b>${esc(VENUE_PICK[p.venue]?.[0] || LV.VENUES[p.venue])}<small>${p.venue === LV.AMM_V2 ? (p.configurableFees ? "Creator settings" : "Fixed 1%") + " · " : ""}${p.customSplit ? "Custom token split · optional wallet limit" : p.venue === LV.DLMM ? "Optional wallet limit" : p.walletCaps ? "Wallet limit" : "No wallet limit"}</small></b>
+          <b>${esc(VENUE_PICK[p.venue]?.[0] || LV.VENUES[p.venue])}<small>${p.venue === LV.AMM_V2 ? (p.configurableFees ? "Creator settings" : "Fixed 1%") + " · " : ""}${p.instant ? "Flexible opening · optional wallet limit" : p.customSplit ? "Custom token split · optional wallet limit" : p.venue === LV.DLMM ? "Optional wallet limit" : p.walletCaps ? "Wallet limit" : "No wallet limit"}</small></b>
           ${clusterChip(c)}${acct(p.program, c)}
           ${!fs ? '<span class="note">Checking…</span>' : factChip(fs[i])}
           ${dirLink(p.program, c, "Proofs →")}
@@ -976,6 +984,7 @@ export function launchPage(x) {
   /** What a visitor wants checked before sending money, each a fact this page read. */
   function matchedSource(r) {
     const p=pinOf(r.cluster).programs.find(x=>x.program===r.program);
+    if (p?.instant) return instantSourceFor(r.cluster,p,r.facts);
     if (p?.customSplit) return splitSourceFor(r.cluster,p,r.facts);
     if (p?.venue===LV.DLMM) return dlmmSourceFor(r.cluster,p,r.facts);
     if (p?.configurableFees) return null;
@@ -1083,9 +1092,9 @@ export function launchPage(x) {
     // A scheduled deployment has a separate dispatcher. Legacy theorem names
     // and references must not appear as evidence for this program.
     if (prog?.customSplit) {
-      const source = splitSourceFor(c,prog,f);
-      return `<div class="kindband"><div><b>Custom token allocation · ${factChip(f)}</b>
-        ${source ? `<p>${esc(source.status)} ${esc(source.assumptions)} ${esc(source.limits)}</p><a href="${source.guide}">Replay the allocation checks</a> · ` :
+      const source = prog.instant ? instantSourceFor(c,prog,f) : splitSourceFor(c,prog,f);
+      return `<div class="kindband"><div><b>${prog.instant ? "Contribution window and allocation" : "Custom token allocation"} · ${factChip(f)}</b>
+        ${source ? `<p>${esc(source.status)} ${esc(source.assumptions)} ${esc(source.limits)}</p><a href="${source.guide}">Replay the source checks</a> · ` :
           "<p>A matching frozen build is required to apply the allocation checks.</p>"}
         ${dirLink(r.program,c,"View program evidence →")}</div></div>`;
     }
@@ -1531,7 +1540,7 @@ export function launchPage(x) {
   const GROUP = [0, 2, 1, 1, 2, 1, 2, 3];
   const research=presaleGuide();
   // Editable percentages stay in display units until plan() converts them to basis points.
-  const W = { step: 0, mint: "", tok: null, contributorPct: null, teamPct: "0", team: "", handover: false, protoPct: "0", bps: "90", quote: 0, soft: "", hard: "", walletCap: "", walletCapPct:"2", capMode:"auto", amountsByQuote: {}, venue: null, start: "", end: "", len: 3 * 86400, openPick: "earliest", lenPick: "3", pAdv: false, tmAdv: false, pp: "", pcheck: null, phash: "", seed: "", mintMode: 0, ack: false, cluster: null,
+  const W = { step: 0, mint: "", tok: null, contributorPct: null, teamPct: "0", team: "", handover: false, protoPct: "0", bps: "90", quote: 0, soft: "", hard: "", walletCap: "", walletCapPct:"2", capMode:"auto", amountsByQuote: {}, venue: null, immediate:false, instantHours:"72", start: "", end: "", len: 3 * 86400, openPick: "earliest", lenPick: "3", pAdv: false, tmAdv: false, pp: "", pcheck: null, phash: "", seed: "", mintMode: 0, ack: false, cluster: null,
     // the pool and LP terms: stop at the maximum; the LP locked (0), unlocked (1) or burned (2) and to whom; the fee
     tokenOptions: tokenForm(), tokenOpen: false, customToken: false, nativeFees: null, nfAdvanced: false, fill: 0, lp: null, lpTo: "me", lpOther: "", tier: null, tiers: null, dfee: "1", anti: false, aStart: "25", aMin: "10", dyn: false, qOnly: true,
     newProject: emptyProject(), saleProject: emptyProject(), linkOpen: false,
@@ -1578,14 +1587,20 @@ export function launchPage(x) {
     if (solved && solved.presale < L.MIN_PRESALE) P[1].push(`Contributors must get at least ${L.MIN_PRESALE.toLocaleString("en-US")} base units of the token (the program's floor).`);
     if (solved && solved.pool < L.MIN_POOL) P[1].push(`The pool must get at least ${L.MIN_POOL.toLocaleString("en-US")} base units of the token (the program's floor).`);
     const soft = quoteInput(W.soft, qd), hard = quoteInput(W.hard, qd);
-    const dynamicReady = W.venue === LV.DLMM ? !!LV.scheduledProgram(pin, W.venue) : W.venue === LV.AMM_V2 && !!LV.scheduledProgram(pin, W.venue, true)?.configurableFees;
+    const now = nowOn(W.cluster), immediate = W.immediate;
+    const start = immediate ? 0 : toUnix(W.start);
+    const hours = /^\d+(?:\.\d{1,6})?$/.test(W.instantHours) ? Number(W.instantHours) : 0;
+    const end = immediate ? Math.round(hours * 3600) : toUnix(W.end);
+    const instant = immediate || (!isTest(W.cluster) && !!start && start < now + pin.notice + 120);
+    const limitedRelease = LV.scheduledProgram(pin, W.venue, true, customSplit, instant);
+    const dynamicReady = W.venue === LV.DLMM ? !!limitedRelease : W.venue === LV.AMM_V2 && !!limitedRelease?.configurableFees;
     const capPolicy = walletPolicy(W,soft,dynamicReady);
     const {limited, bps:walletCapBps} = capPolicy;
     const walletCap = capPolicy.mode === "dynamic" ? capPolicy.opening : limited ? quoteInput(W.walletCap, qd) : 0n;
     // Never fall back to the original mainnet programs for scheduled fills
     // or for USDC. Both need an exact pin for this venue and wallet mode.
-    const scheduled = !isTest(W.cluster) && (customSplit || W.venue === LV.DLMM || W.venue === LV.AMM_V2 || W.fill === 1 || W.quote === LV.USDC);
-    const release = !isTest(W.cluster) && LV.scheduledProgram(pin, W.venue, limited, customSplit);
+    const scheduled = !isTest(W.cluster) && (instant || customSplit || W.venue === LV.DLMM || W.venue === LV.AMM_V2 || W.fill === 1 || W.quote === LV.USDC);
+    const release = !isTest(W.cluster) && LV.scheduledProgram(pin, W.venue, limited, customSplit, instant);
     const native = W.venue === LV.AMM_V2 ? nativeFeePlan(W.nativeFees, release, solved?.pool, hard, validPoolShare ? bps : null, W.handover) : null;
     const token = draft ? {...draft,preview:draft.custom && !native?.configurable} : tokenPlan(W,false,native?.configurable);
     const transferFee = tok?.creatorMint?.transferFee;
@@ -1602,7 +1617,9 @@ export function launchPage(x) {
     if (token.preview) P[4].push("Custom token controls are in preview. Save this draft or review the mint settings in step 1.");
     if (native?.preview) P[4].push("Custom pool settings are in preview. Return to the current 1% swap fee in step 3 to launch.");
     if (native?.error) P[4].push(native.error);
-    if (customSplit && !release) {
+    if (instant && !release) {
+      P[5].push("This venue has no verified program for instant or short-notice openings. Choose a later date or try again.");
+    } else if (customSplit && !release) {
       P[1].push("Custom token splits are unavailable for this venue. Choose another venue or reset the split to Auto.");
     } else if (scheduled && !release) {
       const mode = W.quote && W.fill ? "USDC and scheduled first-come sales" : W.quote ? "USDC" : "scheduled first-come sales";
@@ -1631,11 +1648,17 @@ export function launchPage(x) {
     }
     if (!W.venue) P[4].push("Choose where it trades.");
     else if (!LV.creationVenues(pin).includes(W.venue)) P[4].push("This draft uses a previous venue. Select a current pool and review its liquidity terms.");
-    const start = W.start ? Math.floor(new Date(W.start).getTime() / 1000) : null, end = W.end ? Math.floor(new Date(W.end).getTime() / 1000) : null, now = nowOn(W.cluster);
-    if (!start || !end) P[5].push("Choose when the Fair Launch opens and closes.");
-    else { if (start < now + pin.notice + 120) P[5].push(`The window opens at least ${span(pin.notice)} after Announce (plus a margin for the transaction).`); if (end <= start) P[5].push("The window closes after it opens.");
-      if (start > now + Number(L.MAX_DELAY) - 300) P[5].push("The window must open within 30 days of Announce (with a few minutes' margin).");
-      if (end - start > Number(L.MAX_LEN)) P[5].push("The window lasts at most 30 days."); }
+    if (immediate) {
+      if (hours < 24 || hours > 720) P[5].push("Enter a duration of 24 to 720 hours.");
+    } else if (!start || !end) P[5].push("Choose when the Fair Launch opens and closes.");
+    else {
+      if (start < now + (instant ? 0 : pin.notice) + 120)
+        P[5].push(instant ? "Choose Instant or schedule at least two minutes ahead to allow time to sign." : `Allow at least ${span(pin.notice)} after announcement plus two minutes to sign.`);
+      if (end <= start) P[5].push("The window closes after it opens.");
+      else if (!isTest(W.cluster) && end-start < Number(L.MIN_WINDOW)) P[5].push("Allow at least 24 hours between opening and closing.");
+      if (start > now + Number(L.MAX_DELAY)) P[5].push("The window must open within 30 days of announcement.");
+      if (end-start > Number(L.MAX_LEN)) P[5].push("The window lasts at most 30 days.");
+    }
     let protocol = null;
     if (W.handover) {
       const seed = new TextEncoder().encode(W.seed);
@@ -1694,7 +1717,7 @@ export function launchPage(x) {
     }
     if (venue && !P[4].length && L.checkPoolTerms(venue, terms)) P[4].push(venue === LV.AMM_V2 ? "Check your Lean AMM v2 pool settings." : "These pool settings are out of the program's bounds: a trading fee from 0.01% to 10%, an anti-sniper fee starting at most at 50% and lasting at most a day.");
     const S = STEPS.map((_, i) => P.flatMap((ps, j) => (GROUP[j] === i ? ps : [])));
-    return { P, S, native, token, tok, newToken, customSplit, contributorBps, transferFee, epoch, netSupply:supply, warn, supply, qd, solved, table, bps, validPoolShare, soft, hard, walletCap, walletCapBps, capPolicy, dynamicReady, limited, capReady, scheduled, previewOnly, release, usdcReady, start, end, protocol, terms, m, team: solved?.team ? W.team : LV.NO_TEAM, burn: solved?.burn || 0n, ok: P.every((p) => !p.length) };
+    return { P, S, native, token, tok, newToken, instant, immediate, customSplit, contributorBps, transferFee, epoch, netSupply:supply, warn, supply, qd, solved, table, bps, validPoolShare, soft, hard, walletCap, walletCapBps, capPolicy, dynamicReady, limited, capReady, scheduled, previewOnly, release, usdcReady, start, end, protocol, terms, m, team: solved?.team ? W.team : LV.NO_TEAM, burn: solved?.burn || 0n, ok: P.every((p) => !p.length) };
   }
   const toUnix = (v) => (v ? Math.floor(new Date(v).getTime() / 1000) : null);
   /** The presale's opening from a preset: as soon as the notice allows, or in n days, on the hour; the close keeps the length. */
@@ -1979,7 +2002,7 @@ export function launchPage(x) {
     }
     readMinimum(W.cluster);
     if (W.venue == null) W.venue = LV.creationVenues(pinOf(W.cluster)).find((v) => pinOf(W.cluster).programs.some((p) => p.venue === v)) ?? null;
-    if (!W.start) setOpen("earliest");
+    if (!W.start && !W.immediate) setOpen("earliest");
     W.far = Math.max(W.far || 0, W.step);
     if (W.tiersFor && W.tiersFor !== W.cluster) { W.tiers = null; W.tier = null; W.tiersFor = null; }
     if (W.venue === LV.CPMM && !W.tiers) loadTiers();
@@ -2066,10 +2089,18 @@ export function launchPage(x) {
         <div class="field"><label>When the maximum is reached</label><div class="opts two">${[[0, "Split proportionally", "Everyone can join until the close. The same share of each contribution goes into the launch."], [1, isTest(c) || pl.release ? "First come, first served" : "First come, first served · Preview", isTest(c) ? "Deposits stop at the cap. Anyone can finalize early." : "Deposits stop at the cap. Finalization waits for the announced close."]].map(([v, n, d2]) => `<button type="button" class="opt" data-fill="${v}" aria-pressed="${W.fill === v}"><b>${n}</b><span>${d2}</span></button>`).join("")}</div></div>
         ${economics?.body||'<div class="ec-guide">Choose your token supply and enter both caps to preview the allocation, opening price and pool.</div>'}
         <h3 class="sub">Sale schedule</h3>
-        <div class="frow"><div class="field"><label for="wStart">Opens</label>${pick("data-open", W.openPick, [["earliest", `Soonest (${span(pin.notice)} notice)`], ["2", "In 2 days"], ["7", "In a week"]])}<input id="wStart" type="datetime-local" value="${esc(W.start)}"></div>
+        ${!isTest(c) ? `<div class="opts two">
+          <button type="button" class="opt" data-opening="instant" aria-pressed="${pl.immediate}"><b>Instant</b><small>Take contributions as soon as you announce.</small></button>
+          <button type="button" class="opt" data-opening="scheduled" aria-pressed="${!pl.immediate}"><b>Scheduled</b><small>Choose a future opening and closing time.</small></button></div>` : ""}
+        ${pl.immediate ? `<div class="field"><label for="wHours">Contribution window in hours</label>
+          ${pick("data-hours",W.instantHours,[["24","24 hours"],["72","3 days"],["168","7 days"]])}
+          <input id="wHours" inputmode="decimal" maxlength="10" value="${esc(W.instantHours)}" aria-describedby="wInstantNote"></div>
+          <p class="note" id="wInstantNote">The clock starts when the transaction lands. There is no pre-opening cancellation period.</p>` : `
+        <div class="frow"><div class="field"><label for="wStart">Opens</label>${pick("data-open", W.openPick, [["earliest", `${isTest(c) ? "Soonest" : "Tomorrow"}`], ["2", "In 2 days"], ["7", "In a week"]])}<input id="wStart" type="datetime-local" value="${esc(W.start)}"></div>
           <div class="field"><label for="wEnd">${W.fill && pl.scheduled ? "Earliest launch" : "Closes"}</label>${pick("data-len", W.lenPick, [["1", "After 1 day"], ["3", "After 3 days"], ["7", "After a week"]])}<input id="wEnd" type="datetime-local" value="${esc(W.end)}"></div></div>
         ${pl.start && pl.end ? `<ol class="track">${[["Announce", nowOn(c)], ["Opens", pl.start], [W.fill && pl.scheduled ? "Launch from" : "Closes", pl.end], ["Last day to launch", pl.end + pin.window]].map(([n, tt], i) => `<li class="${i ? "" : "done now"}"><b>${n}</b><span class="num">${date(tt)}</span></li>`).join("")}</ol>` : ""}
-        <p class="note">Times are local to you. The notice is at least <b>${span(pin.notice)}</b> on ${esc(clusterName(c))}. Open within 30 days and run for up to 30 days. Anyone can finalize for ${span(pin.window)} after closing. After that, an unfinished sale opens for refunds. ${pl.walletCapBps ? "A small opening allowance can lower the minimum contribution." : `The minimum contribution is ${W.quote ? "1 USDC" : "0.01 SOL"}.`}</p>`,
+        `}
+        <p class="note">${isTest(c) ? `Give at least ${span(pin.notice)} of notice. ` : `${pl.immediate ? "" : "Use local times and open within 30 days. "}Allow 24 hours to 30 days for contributions. ${W.fill ? "Deposits stop at the cap. The pool still waits until closing. " : ""}`}Anyone can finalize for ${span(pin.window)} after closing. After that, an unfinished sale opens for refunds. ${pl.walletCapBps ? "A small opening allowance can lower the minimum contribution." : `The minimum contribution is ${W.quote ? "1 USDC" : "0.01 SOL"}.`}</p>`,
       () => `<h3>Choose a liquidity pool</h3>
         <p class="fl-guide">Choose where trading opens if the sale succeeds. Review who can withdraw liquidity and collect trading fees.</p>
         <div class="opts pool-options">${LV.creationVenues(pin).map((v, i) => {
@@ -2172,13 +2203,13 @@ export function launchPage(x) {
     lpToProtocol: W.lpTo === "proto" && !!pl.protocol && pl.terms.lpDest === pl.protocol.destination }, tier: (W.tiers || []).find((t) => t.address === W.tier) });
   /** The launch in a few sentences, with its own numbers. */
   function plainHtml(pl) {
-    if (!pl.solved || !pl.soft || !pl.hard || !pl.start || !pl.end || !W.venue) return `<p class="note">Finish the steps below before announcing.</p>`;
+    if (!pl.solved || !pl.soft || !pl.hard || (!pl.immediate && !pl.start) || !pl.end || !W.venue) return `<p class="note">Finish the steps below before announcing.</p>`;
     const d = pl.m.decimals, qn = W.quote ? "USDC" : "SOL", nm = pl.tok?.name, sy = nm?.symbol ? esc(nm.symbol) : "tokens", pp = (k) => pl.table.find(([x2]) => x2 === k)?.[1] || 0n;
     return `<div class="lplain"><p>You launch <b>${fmt(pl.supply, d)} ${sy}</b>${nm?.name ? ` (“${esc(nm.name)}”)` : ""}: <b>${pct(pp(LV.PRESALE), pl.supply)}</b> to contributors, <b>${pct(pp(LV.POOL), pl.supply)}</b> into the pool${pp(LV.TEAM) ? `, <b>${pct(pp(LV.TEAM), pl.supply)}</b> to your team over about 6 months` : ""}${pp(LV.PROTOCOL) ? `, <b>${pct(pp(LV.PROTOCOL), pl.supply)}</b> to the protocol program` : ""}.</p>
-      <p>The sale runs from <b>${date(pl.start)}</b> to <b>${date(pl.end)}</b>, in ${qn}. It launches if at least <b>${fmt(pl.soft, pl.qd)} ${qn}</b> comes in; ${W.fill ? `it stops at <b>${fmt(pl.hard, pl.qd)} ${qn}</b> (first come, first served) ${pl.scheduled ? "and can only be finalized from the scheduled close" : "and can launch as soon as it is full"}` : `above <b>${fmt(pl.hard, pl.qd)} ${qn}</b>, contributions are scaled down`}. The sale price will be between <b>${sig(price(pl.soft, pl.solved.presale, d, pl.qd))}</b> and <b>${sig(price(pl.hard, pl.solved.presale, d, pl.qd))} ${qn}</b>.</p>
+      <p>The sale ${pl.immediate ? `opens <b>immediately on announcement</b> and runs for <b>${days(pl.end)}</b>` : `runs from <b>${date(pl.start)}</b> to <b>${date(pl.end)}</b>`}, in ${qn}. It launches if at least <b>${fmt(pl.soft, pl.qd)} ${qn}</b> comes in; ${W.fill ? `it stops at <b>${fmt(pl.hard, pl.qd)} ${qn}</b> (first come, first served) ${pl.scheduled ? "and can only be finalized from the scheduled close" : "and can launch as soon as it is full"}` : `above <b>${fmt(pl.hard, pl.qd)} ${qn}</b>, contributions are scaled down`}. The sale price will be between <b>${sig(price(pl.soft, pl.solved.presale, d, pl.qd))}</b> and <b>${sig(price(pl.hard, pl.solved.presale, d, pl.qd))} ${qn}</b>.</p>
       ${pl.walletCap ? `<p>Each wallet’s limit is <b>${walletLabel(pl,qn,fmt)}</b> across all contributions.${pl.walletCapBps ? " It grows with gross deposits above the soft cap." : ""} The limit applies before refunds.</p>` : ""}
       <p>At launch, ${W.handover ? `${(pl.bps / 100).toFixed(2)}%` : "95%"} of the money opens a <b>${VENUE_PICK[W.venue][0]}</b> pool (${esc(feeWords(planned(pl).l, planned(pl).tier))}), and ${pl.terms.lpLock !== 2 && !pl.terms.lpDest ? "the LP goes to the destination you name" : esc(lpFate(planned(pl).l).line)}. Lean takes 5% of the accepted ${qn} and zero sale tokens.${W.handover ? ` The protocol receives the remaining ${(9500 - pl.bps) / 100}% of funds used.` : ""} <b>You receive none of the money raised</b> directly${pl.terms.lpLock === 0 && pl.terms.lpDest === me() ? ", but you earn the locked liquidity's trading fees" : ""}.</p>
-      <p>Before the sale opens or once refunds open, you can reclaim the remaining vault tokens subject to any mint controls and transfer tax.</p></div>`;
+      <p>${pl.immediate ? "Once refunds open" : "Before the sale opens or once refunds open"}, you can reclaim the remaining vault tokens subject to any mint controls and transfer tax.</p></div>`;
   }
   /** The new token's form (step 1, "Create a new token"): name, symbol, supply and picture link; the rest under "Advanced". */
   function newTokenHtml(pl) {
@@ -2207,7 +2238,7 @@ export function launchPage(x) {
         <button class="go" id="tGo" type="button"${P.length ? " disabled" : ""}>Next · Sale terms ${icon("arrow")}</button>
       </div>`;
   }
-  const draftCaps = () => [W.venue, W.quote, W.fill, W.walletCap, W.capMode, W.walletCapPct, W.dlmmStep, W.dlmmFee, W.soft, W.hard, W.start, W.end, W.nativeFees, W.tokenOptions, W.mintMode, W.customToken];
+  const draftCaps = () => [W.venue, W.quote, W.fill, W.walletCap, W.capMode, W.walletCapPct, W.dlmmStep, W.dlmmFee, W.soft, W.hard, W.immediate, W.instantHours, W.start, W.end, W.nativeFees, W.tokenOptions, W.mintMode, W.customToken];
   function pcheckHtml() {
     const k = W.pcheck;
     if (!M.isKey(W.pp)) return "";
@@ -2220,7 +2251,7 @@ export function launchPage(x) {
   }
   function reviewHtml(pl) {
     const pin = pinOf(W.cluster), d = pl.m?.decimals ?? 0, qn = W.quote ? "USDC" : "SOL", p = pl.protocol, rows = [
-      ["Currency", qn], ["Venue", W.venue ? LV.VENUES[W.venue] : "–"], ["Window opens", pl.start ? date(pl.start) : "–"], ["Window closes", pl.end ? date(pl.end) : "–"], ["Finalize deadline", pl.end ? date(pl.end + pin.window) : "–"],
+      ["Currency", qn], ["Venue", W.venue ? LV.VENUES[W.venue] : "–"], ["Window opens", pl.immediate ? "Immediately on announcement" : pl.start ? date(pl.start) : "–"], ["Window closes", pl.immediate ? days(pl.end)+" after announcement" : pl.end ? date(pl.end) : "–"], ["Finalize deadline", pl.immediate ? days(pin.window)+" after closing" : pl.end ? date(pl.end + pin.window) : "–"],
       ["Soft cap", pl.soft ? `${fmt(pl.soft, pl.qd)} ${qn}` : "–"], ["Hard cap", pl.hard ? `${fmt(pl.hard, pl.qd)} ${qn}` : "–"], ["Per-wallet limit", walletLabel(pl,qn,fmt)], ["Launch fee", `5% of accepted ${qn} · 0 tokens`], ["Pool's share of what is used", pl.validPoolShare ? `${(pl.bps / 100).toFixed(2)}%` : "Check the pool share"],
       ...pl.table.map(([k, n]) => [`Table: ${KIND[k][0].toLowerCase()}`, `${fmt(n, d, d)} (${n} base units)`]), ["Team recipient", pl.team === LV.NO_TEAM ? "none (no team share)" : pl.team], ...(pl.burn ? [["Burned first", `${pl.burn} base unit, so that the table is the whole supply`]] : []), ["Team vesting", "182.5 days, linear, from the pool's opening"],
       ["Mint", creating() ? "New · " + (W.tm.program === "2022" ? "Token-2022" : "SPL Token") : W.mint ? short(W.mint) : "–"], ["Mint authority at Announce", authorityLabel(W.mintMode, pl.m?.mintAuthority)],
@@ -2257,7 +2288,7 @@ export function launchPage(x) {
       <div><span>Minimum – maximum</span><b class="num">${pl.soft && pl.hard ? `${fmt(pl.soft, pl.qd)} – ${fmt(pl.hard, pl.qd)} ${qn}` : "–"}</b></div>
       ${values ? `<div><span>${pl.customSplit ? "Est. opening pool FDV" : "Starting cap · full supply"}</span><b class="num">${valuationText(qn,W.cluster,values.soft,values.hard)}</b></div>` : ""}
       ${pl.walletCap ? `<div><span>Per wallet</span><b class="num">${walletLabel(pl,qn,fmt)}${pl.capReady && !pl.capPolicy.preview ? "" : " · preview"}</b></div>` : ""}
-      <div><span>Opens</span><b>${pl.start ? date(pl.start) : "–"}</b></div><div><span>${pl.scheduled && W.fill ? "Earliest launch" : "Closes"}</span><b>${pl.end ? date(pl.end) : "–"}</b></div>
+      <div><span>Opens</span><b>${pl.immediate ? "Immediately" : pl.start ? date(pl.start) : "–"}</b></div><div><span>${pl.immediate ? "Sale duration" : pl.scheduled && W.fill ? "Earliest launch" : "Closes"}</span><b>${pl.end ? pl.immediate ? days(pl.end) : date(pl.end) : "–"}</b></div>
       <div><span>Trades on</span><b>${W.venue ? VENUE_PICK[W.venue][0] : "–"}</b></div>${pl.native ? `<div><span>Swap fee${pl.native.preview ? " · preview" : ""}</span><b>${esc(feeWords(planned(pl).l))}</b></div>` : ""}${W.handover ? `<div><span>Protocol</span><b>${pl.protocol ? `<code>${esc(short(pl.protocol.program))}</code>` : "to choose"}</b></div>` : ""}<div><span>Launch fee</span><b>5% of ${qn} used · 0 tokens</b></div></div>
       ${W.step !== 1 ? `<button id="wPriceJump" type="button" class="ec-jump">${W.step ? "Edit caps &amp; pricing" : "Preview supply &amp; price"} →</button>` : ""}
       <h3 class="sub">What happens next</h3>
@@ -2333,6 +2364,16 @@ export function launchPage(x) {
       rerender();
     };
     if ($("wNoLimit")) $("wNoLimit").onclick = () => { W.walletCap = ""; W.capMode = [LV.AMM_V2,LV.DLMM].includes(W.venue) ? "off" : "fixed"; rerender(); $("wWalletCap")?.focus(); };
+    for (const b of document.querySelectorAll("[data-opening]")) b.onclick = () => {
+      W.immediate = b.dataset.opening === "instant";
+      if (!W.immediate && !W.start) setOpen("earliest");
+      rerender();
+    };
+    for (const b of document.querySelectorAll("[data-hours]")) b.onclick = () => {
+      W.instantHours = b.dataset.hours;
+      rerender();
+    };
+    soft("wHours", "instantHours", 220);
     if ($("wStart")) $("wStart").onchange = () => { W.start = $("wStart").value; W.openPick = null; if (toUnix(W.start)) W.end = localInput(toUnix(W.start) + W.len); rerender(); };
     if ($("wEnd")) $("wEnd").onchange = () => { W.end = $("wEnd").value; W.lenPick = null; if (toUnix(W.end) && toUnix(W.start)) W.len = toUnix(W.end) - toUnix(W.start); rerender(); };
     for (const b of document.querySelectorAll("[data-open]")) b.onclick = () => { setOpen(b.dataset.open); rerender(); };
@@ -2528,7 +2569,7 @@ export function launchPage(x) {
     const newToken = fresh ? {...pl.newToken} : null;
     let projectRef = null, verifiedById = false;
     const prepare = () => LV.announceTx({ read: read(c), pin: pinOf(c), venue: W.venue, launcher: w, launch: kp.publicKey.toBase58(), mint, newToken, now: nowOn(c),
-        t: { quote: W.quote, customSplit:pl.customSplit, start: pl.start, end: pl.end, soft: pl.soft, hard: pl.hard, walletCap: pl.walletCapBps ? 0n : pl.walletCap, walletCapBps:pl.walletCapBps, projectRef, mintMode: W.mintMode, customToken:pl.token.custom, bps: pl.bps, table: pl.table, team: pl.team, protocol: pl.protocol, burn: pl.burn, terms: pl.terms } });
+        t: { quote: W.quote, customSplit:pl.customSplit, instant:pl.instant, opensImmediately:pl.immediate, start: pl.start, end: pl.end, soft: pl.soft, hard: pl.hard, walletCap: pl.walletCapBps ? 0n : pl.walletCap, walletCapBps:pl.walletCapBps, projectRef, mintMode: W.mintMode, customToken:pl.token.custom, bps: pl.bps, table: pl.table, team: pl.team, protocol: pl.protocol, burn: pl.burn, terms: pl.terms } });
     function checkSpace(plan,extraBytes=0) {
       let size;
       try { size = LV.txSize(plan.ixs,w) + 2 + extraBytes; } catch { size = Infinity; }
@@ -2536,7 +2577,7 @@ export function launchPage(x) {
     }
     let t;
     try {
-      await gateCappedDraft({ read: read(c), pin: pinOf(c), venue: W.venue, limited: pl.limited, scheduled: pl.scheduled, customSplit:pl.customSplit, quote: W.quote });
+      await gateCappedDraft({ read: read(c), pin: pinOf(c), venue: W.venue, limited: pl.limited, scheduled: pl.scheduled, customSplit:pl.customSplit, instant:pl.instant, quote: W.quote });
       if (!unchanged()) return;
       if (newToken) {
         if (hasProject(sale)) {
@@ -2587,7 +2628,7 @@ export function launchPage(x) {
       ...t.fixes.map((f) => ["Also", f.what]),
       ...(W.mintMode === 1 ? [["Mint authority on cancellation",HANDOVER_WARNING]] : []),
       ...(pl.token.custom ? [["Mint authority", authorityLabel(W.mintMode,t.creatorMint.mintAuthority)],
-        ...extensionRows(t.creatorMint,t.epoch), ["Token controls", tokenWarnings(t.creatorMint,W.mintMode)]] : []), ["Window", `${date(pl.start)} to ${date(pl.end)}`], ["Caps", `${fmt(pl.soft, pl.qd)} – ${fmt(pl.hard, pl.qd)} ${W.quote ? "USDC" : "SOL"}${W.fill ? pl.scheduled ? ", stop deposits at the cap and finalize only from the scheduled close" : ", stop at the cap and allow early finalization" : ""}`],
+        ...extensionRows(t.creatorMint,t.epoch), ["Token controls", tokenWarnings(t.creatorMint,W.mintMode)]] : []), ["Window", pl.immediate ? `Opens immediately on announcement for ${days(pl.end)}. No pre-opening cancellation period.` : `${date(pl.start)} to ${date(pl.end)}`], ["Caps", `${fmt(pl.soft, pl.qd)} – ${fmt(pl.hard, pl.qd)} ${W.quote ? "USDC" : "SOL"}${W.fill ? pl.scheduled ? ", stop deposits at the cap and finalize only from the scheduled close" : ", stop at the cap and allow early finalization" : ""}`],
       ["Per wallet", walletLabel(pl,W.quote ? "USDC" : "SOL",fmt)],
       ["Fee", `5% of the accepted ${W.quote ? "USDC" : "SOL"} · no token fee`],
       ...(projectRef ? [["Project file", projectRef], ...projectFacts(sale)] : []),

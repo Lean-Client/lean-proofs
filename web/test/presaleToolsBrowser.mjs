@@ -77,10 +77,16 @@ const clock=Buffer.alloc(40);
 clock.writeBigInt64LE(BigInt(now),32);
 setAccount(world,"SysvarC1ock11111111111111111111111111111111",{owner:"Sysvar1111111111111111111111111111111111111",lamports:1,data:clock});
 const creatorBuilds = [];
+const instantBuilds = {};
 let splitBuild;
 if (process.env.LEAN_LAUNCH_CREATOR) {
   const splitBytes=await readFile(process.env.LEAN_LAUNCH_CREATOR+"/build/lean_launch_split_creator.so");
   splitBuild={program:fixturePin("split creator").program,build:M.hex(M.sha256(splitBytes)),size:splitBytes.length};
+  for (const venue of ["creator","cpmm","damm","dlmm"]) {
+    const bytes=await readFile(process.env.LEAN_LAUNCH_CREATOR+"/build/lean_launch_instant_"+venue+".so");
+    const {program}=fixturePin("instant "+venue);
+    instantBuilds[venue==="creator"?"ammV2Fees":venue]={program,build:M.hex(M.sha256(bytes)),size:bytes.length};
+  }
   for (const suffix of ["","_capped"]) {
     const bytes = await readFile(process.env.LEAN_LAUNCH_CREATOR+"/build/lean_launch_creator"+suffix+".so");
     const {program} = fixturePin("custom "+suffix);
@@ -161,12 +167,13 @@ try {
           if (sessionStorage.getItem("creator")) {
             [f.scheduled.ammV2Fees,f.scheduled.capped.ammV2Fees]=f.creatorBuilds;
             f.scheduled.split={ammV2Fees:f.splitBuild};
+            f.scheduled.instant=f.instantBuilds;
           }
         }
         f.ids.push(f.pending.launch);
         f.receipts.push(...f.pending.receipts);
       }
-    },{accounts,pins,ids,browseFeed,receipts:live.receipts,user,base,legacy,scheduled,pending,capped,ready,almost,dlmmPin,nativePin,nativeCap,native,creatorBuilds,splitBuild});
+    },{accounts,pins,ids,browseFeed,receipts:live.receipts,user,base,legacy,scheduled,pending,capped,ready,almost,dlmmPin,nativePin,nativeCap,native,creatorBuilds,splitBuild,instantBuilds});
     const origin="https://launch.example.test";
     let fxCalls=0,fxAge=0;
     const fx={quotes:{
@@ -629,6 +636,12 @@ try {
     assert.match(await tab.innerText(".wg-pool"),/95% of accepted USDC/);
     await tab.click('[data-step="1"] button');
     await expectProgram(nativeCap);
+    // Without an instant release, a launch must never select the dated program.
+    await tab.click('[data-opening="instant"]');
+    assert.match(await tab.innerText("#wProblems"), /no verified program for instant/);
+    assert(!(await tab.textContent("#wResearchDefault")).includes(nativeCap.program));
+    await tab.click('[data-opening="scheduled"]');
+    await expectProgram(nativeCap);
     await tab.click("#wNoLimit");
     await tab.click('[data-fill="0"]');
     await tab.click('[data-quote="0"]');
@@ -682,9 +695,34 @@ try {
       await tab.waitForFunction(()=>document.querySelector("#wPoolPct")?.value==="29.75%");
       await expectProgram(splitBuild);
       await fit("customSplit");
+      await tab.click('[data-step="1"] button');
+      await tab.click('[data-opening="instant"]');
+      await expectProgram(instantBuilds.ammV2Fees);
+      assert.equal(await tab.locator("#wStart,#wEnd").count(),0);
+      assert.match(await tab.innerText("#wInstantNote"),/no pre-opening cancellation/i);
+      await tab.click('[data-hours="24"]');
+      assert.equal(await tab.inputValue("#wHours"),"24");
+      assert.match(await tab.innerText("#wSum"),/Immediately/);
+      assert.match(await tab.innerText("#wSum"),/1 day/);
+      await fit("instantWindow");
+      if (width===375 || width===1344) {
+        for (const hours of ["23.99","721"]) {
+          await tab.fill("#wHours",hours);
+          await tab.waitForFunction(()=>document.querySelector("#wProblems").textContent.includes("24 to 720 hours"));
+          await tab.fill("#wHours","720");
+          await tab.waitForFunction(()=>!document.querySelector("#wProblems").textContent.includes("24 to 720 hours"));
+          assert.match(await tab.innerText("#wSum"),/30 days/);
+        }
+        await tab.click('[data-hours="24"]');
+      }
       await tab.click("#wSave");
       await go("/new");
       await tab.click("#wResume");
+      await tab.click('[data-step="1"] button');
+      assert.equal(await tab.inputValue("#wHours"),"24");
+      await expectProgram(instantBuilds.ammV2Fees);
+      await tab.click('[data-opening="scheduled"]');
+      await expectProgram(splitBuild);
       await tab.click('[data-step="2"] button');
       assert.equal(await tab.inputValue("#wContributor"),"70.25");
       await tab.fill("#wContributor","100");
@@ -707,6 +745,39 @@ try {
       await tab.click('[data-step="3"] button');
       assert.match(await tab.textContent("#wPanel"),/exponential/);
       await fit("creatorReview");
+      await tab.click('[data-step="1"] button');
+      await tab.click('[data-opening="instant"]');
+      await tab.click('[data-hours="168"]');
+      await expectProgram(instantBuilds.ammV2Fees);
+      await tab.click('[data-step="3"] button');
+      const review=await tab.textContent("#wPanel");
+      assert.match(review,/immediately on announcement/i);
+      assert.match(review,/7 days after announcement/);
+      assert.match(review,/2 days after closing/);
+      assert.doesNotMatch(review,/1970|Before the sale opens/);
+      await fit("instantReview");
+      if (width===375 || width===1344) {
+        await tab.click('[data-step="2"] button');
+        for (const [id,key] of [[2,"cpmm"],[3,"damm"],[5,"dlmm"],[4,"ammV2Fees"]]) {
+          await tab.click('[data-venue="'+id+'"]');
+          await expectProgram(instantBuilds[key]);
+        }
+        await tab.click('[data-step="1"] button');
+        await tab.click('[data-opening="scheduled"]');
+        const localDate = seconds => {
+          const date=new Date(seconds*1000);
+          return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+        };
+        const opens=now+3600;
+        await tab.fill("#wStart",localDate(opens));
+        await expectProgram(instantBuilds.ammV2Fees);
+        await tab.fill("#wEnd",localDate(opens+86340));
+        assert.match(await tab.innerText("#wProblems"),/at least 24 hours/);
+        await tab.click('[data-len="1"]');
+        assert.doesNotMatch(await tab.innerText("#wProblems"),/at least 24 hours/);
+        await tab.click('[data-open="2"]');
+        await expectProgram(creatorBuilds[1]);
+      }
     }
     assert.deepEqual(errors,[]);
     console.log(width+"px passed Fair Launch discovery, watch, alarm, duplicate mint, buyer forecast, creator history, draft resume, read-only proof links, launch economics, scheduled USDC limits, sellout and native AMM v2 settlement");

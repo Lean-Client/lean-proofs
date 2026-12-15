@@ -54,26 +54,36 @@ export function readDraft(hash, cluster) {
   // v5 requires the full fee record. A legacy importer must reject the link
   // instead of silently creating a fixed-fee or authority-revoking sale.
   // v7 makes a missing or ignored split a hard error on older clients.
-  const split = d?.v === 7;
+  // v8 binds the opening mode. Instant drafts carry a duration, never an
+  // estimated transaction timestamp that becomes stale in the wallet.
+  const instant = d?.v === 8, immediate = instant && d.opensImmediately === true;
+  if (instant && (typeof d.opensImmediately !== "boolean" || ![2,3,4,5].includes(d.venue) ||
+      (immediate ? d.start !== 0 : !time(d.start)) || !time(d.end) ||
+      d.end-d.start < 86400 || d.end-d.start > 2592000)) throw Error("Invalid contribution window");
+  if (cluster === "mainnet-beta" && d && (d.end-d.start < 86400 || d.end-d.start > 2592000))
+    throw Error("Invalid contribution window");
+  const split = d?.v === 7 || (instant && Object.hasOwn(d,"contributorBps"));
   if (split && (![2,3,4,5].includes(d.venue) || !Number.isInteger(d.contributorBps) ||
       d.contributorBps < 1 || d.contributorBps > 9999)) throw Error("Invalid token split");
-  const dlmm = d?.v === 6 || (split && d.venue === 5), configurable = d?.v === 5 || (split && d.venue === 4);
-  const native = dlmm || configurable || d?.v === 4, preview = native || d?.v === 3 || split, capped = d?.v === 2;
+  const dlmm = d?.v === 6 || ((instant || split) && d.venue === 5), configurable = d?.v === 5 || ((instant || split) && d.venue === 4);
+  const native = dlmm || configurable || d?.v === 4, preview = native || d?.v === 3 || split || instant, capped = d?.v === 2;
   const extras = dlmm ? ["dlmmStep","walletCapBps"] : configurable ? ["ammV2Fees", "mintMode", "customToken", "walletCapBps"] : [];
   if (split) extras.push("contributorBps");
+  if (instant) extras.push("opensImmediately");
   if ((!preview && !capped && d?.v !== 1) ||
       !only(d, preview ? [...fields, "walletCap", "quote", ...extras] : capped ? [...fields, "walletCap"] : fields) ||
-      (preview && (cluster !== "mainnet-beta" || ![0,1].includes(d.quote) || (!native && !split && d.quote === 0 && d.fill !== 1))) ||
+      (preview && (cluster !== "mainnet-beta" || ![0,1].includes(d.quote) || (!native && !split && !instant && d.quote === 0 && d.fill !== 1))) ||
       d.cluster !== cluster || (native ? d.venue !== (dlmm ? 5 : 4) || d.lp === 2 || d.tier !== null || d.anti || d.dyn || d.qOnly : ![1,2,3].includes(d.venue)) ||
       ![0,1].includes(d.fill) || ![0,1,2].includes(d.lp) || !["me","other"].includes(d.lpTo) ||
-      !time(d.start) || !time(d.end) || d.end <= d.start ||
+      (!immediate && !time(d.start)) || !time(d.end) || d.end <= d.start ||
       ![d.anti,d.dyn,d.qOnly].every(v => typeof v === "boolean") ||
       ![d.teamPct,d.soft,d.hard,d.dfee,d.aStart,d.aMin].every(num) ||
       (d.team !== "" && !addr(d.team)) || (d.lpOther !== "" && !addr(d.lpOther)) ||
       (d.lpTo === "other" && !addr(d.lpOther)) || (d.tier !== null && !addr(d.tier))) throw Error("Invalid terms");
   const { teamPct,team,soft,hard,venue,fill,lp,lpTo,lpOther,tier,dfee,anti,aStart,aMin,dyn,qOnly } = d;
   const out = { ...(split ? {contributorPct:String(d.contributorBps/100)} : {}), teamPct,team,soft,hard,venue,fill,lp,lpTo,lpOther,tier,dfee,anti,aStart,aMin,dyn,qOnly,
-    start: local(d.start), end: local(d.end), len: d.end-d.start, openPick: null, lenPick: null };
+    ...(immediate ? {immediate:true,instantHours:String(Number((d.end/3600).toFixed(6))),start:"",end:""} :
+      {start:local(d.start),end:local(d.end)}), len: d.end-d.start, openPick: null, lenPick: null };
   if (dlmm) {
     if (!/^\d+(?:\.\d{1,2})?$/.test(dfee) || !validDlmmTerms({binStep:d.dlmmStep,baseFeeBps:Math.round(Number(dfee)*100)}) ||
         !Number.isInteger(d.walletCapBps) || d.walletCapBps<0 || d.walletCapBps>10000 ||

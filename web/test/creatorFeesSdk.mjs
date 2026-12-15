@@ -121,7 +121,7 @@ for (const capped of [false,true]) test('creator program pins, token tax and lau
   assert(!LV.nativeRelease(partial,legacy.program).configurableFees);
   const fees = validateV2Fees({cliff:2900000n,virtualA:10n,virtualB:3n,schedule:1,periods:10n,frequency:500n,reduction:5000n});
   const terms = {lpLock:1,lpDest:launcher,fill:1,ammV2Fees:fees};
-  const t = {quote:0,team:LV.NO_TEAM,start:now+90000,end:now+100000,soft:1000000000n,hard:5000000000n,
+  const t = {quote:0,team:LV.NO_TEAM,start:now+90000,end:now+180000,soft:1000000000n,hard:5000000000n,
     bps:9500,walletCap:capped ? 1000000000n : 0n,mintMode:2,customToken:true,
     terms,table:[[1,10000000n],[2,9500000n]]};
   const build = async extra => LV.announceTx({read,pin,launcher,launch,mint,t:{...t,...extra},now,venue:4});

@@ -38,7 +38,7 @@ const call=async(name,args={})=>(await post("tools/call",{name,arguments:args}))
 assert((await call("check_programs",{rpc:"https://invalid.example"})).isError);
 assert((await call("about",{cluster:"invalid"})).isError);
 const replaySchema=list.find(t=>t.name==="replay_proofs").inputSchema;
-assert.deepEqual(replaySchema.properties.family.enum,["v5","wallet_caps","scheduled","amm-v2","creator","dlmm","split"]);
+assert.deepEqual(replaySchema.properties.family.enum,["v5","wallet_caps","scheduled","amm-v2","creator","dlmm","split","instant"]);
 assert((await call("replay_proofs",{family:"unknown"})).isError);
 const hostedReplay=JSON.parse((await call("replay_proofs")).content[0].text);
 assert.deepEqual(JSON.parse((await call("replay_proofs",{family:"v5"})).content[0].text),hostedReplay);
@@ -98,7 +98,7 @@ const hostedMain=LV.pinnedLaunches(win.LPM.launches,mainnet);
 const venueNames={1:"lean_amm",2:"raydium",3:"meteora",4:"lean_amm_v2",5:"meteora_dlmm"};
 const about=JSON.parse((await call("about")).content[0].text);
 assert.deepEqual(about.programs,hostedMain.programs.map(p=>({
-  program:p.program,venue:venueNames[p.venue],size:p.size,build_sha256:p.build,...(p.customSplit?{custom_split:true}:{}),wallet_caps:!!p.customSplit||p.venue===LV.DLMM||!!p.walletCaps,...(p.scheduled ? {scheduled:true} : {})
+  program:p.program,venue:venueNames[p.venue],size:p.size,build_sha256:p.build,...(p.instant?{instant_opening:true}:{}),...(p.customSplit?{custom_split:true}:{}),wallet_caps:!!p.customSplit||p.venue===LV.DLMM||!!p.walletCaps,...(p.scheduled ? {scheduled:true} : {})
 })));
 assert.deepEqual(steps[1].published.map(p=>p.program),hostedMain.programs.filter(p=>!p.walletCaps && !p.scheduled).map(p=>p.program));
 const hostedCaps=hostedMain.programs.filter(p=>p.walletCaps && !p.scheduled);
@@ -129,10 +129,15 @@ const nativeQuery={family:"amm-v2"};
 assert.deepEqual(scope["amm-v2"],nativeSource);
 const configuredNative=hostedMain.programs.filter(p=>p.venue===LV.AMM_V2 && !p.configurableFees);
 const configuredCreators=hostedMain.programs.filter(p=>!p.customSplit && p.venue===LV.AMM_V2 && p.configurableFees);
-assert.equal(hostedMain.programs.length,21);
+assert.equal(hostedMain.programs.length,25);
 const splitReplay=JSON.parse((await call("replay_proofs",{family:"split"})).content[0].text);
-assert.deepEqual(splitReplay.steps[1].published.map(p=>p.program),hostedMain.programs.filter(p=>p.customSplit).map(p=>p.program));
+assert.deepEqual(splitReplay.steps[1].published.map(p=>p.program),hostedMain.programs.filter(p=>p.customSplit && !p.instant).map(p=>p.program));
 assert.equal(splitReplay.steps[1].published.length,4);
+const instantReplay=JSON.parse((await call("replay_proofs",{family:"instant"})).content[0].text);
+assert.deepEqual(instantReplay.steps[1].published.map(p=>p.program),hostedMain.programs.filter(p=>p.instant).map(p=>p.program));
+assert.equal(instantReplay.steps[1].published.length,4);
+assert.equal(instantReplay.steps[1].run[0],"make -j1 check-instant-built");
+assert.equal(instantReplay.steps.at(-2).run[0],"make -j1 instant-proofs");
 assert.equal(splitReplay.steps[1].run[0],"make -j1 check-split-built");
 assert.equal(splitReplay.steps.at(-2).run[0],"make -j1 split-proofs");
 const dlmmReplay=JSON.parse((await call("replay_proofs",{family:"dlmm"})).content[0].text);
@@ -1100,7 +1105,28 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
         const so=artifact("build/lean_launch_split_"+(key==="ammV2Fees"?"creator":key)+".so");
         assert.deepEqual(install(pin.program,so),pin);
       }
+      const instantPins=win.LPM.launches[mainnet].scheduled.instant;
+      for(const [key,pin] of Object.entries(instantPins)){
+        const so=artifact("build/lean_launch_instant_"+(key==="ammV2Fees"?"creator":key)+".so");
+        assert.deepEqual(install(pin.program,so),pin);
+      }
       const flexible=localServer(win.LPM.launches[mainnet],mainnet);
+      const direct={...implicit,opens_immediately:true,duration_days:1};
+      await reject(creatorServer,"build_announce",direct,/No verified program/);
+      await reject(flexible,"plan_presale",{...direct,opens_at:now+500},/never both/);
+      for (const duration_days of [0.99,30.001])
+        await reject(flexible,"plan_presale",{...direct,duration_days},/1 to 30/);
+      const soon=await readResult(flexible,"plan_presale",{...implicit,opens_at:now+600,duration_days:1});
+      assert(soon.ok,soon.problems.join(" "));
+      assert.equal(soon.launch_program,instantPins.ammV2Fees.program);
+      assert.equal(payloadOf(soon).start,now+600);
+      assert.equal(payloadOf(soon).opensImmediately,false);
+      assert.equal(soon.opens_immediately,false);
+      assert.equal(parse(draftOf(soon)).len,86400);
+      const auto=await readResult(flexible,"plan_presale",direct);
+      assert(auto.ok,auto.problems.join(" "));
+      assert.equal(auto.split.custom_split,false);
+      assert.equal(parse(draftOf(auto)).instantHours,"24");
       for(const contributor_bps of [0,10000,"100",0.01,null,-1])
         await reject(flexible,"plan_presale",{...implicit,contributor_bps},/contributor_bps/);
       await reject(creatorServer,"build_announce",{...implicit,contributor_bps:7000},/unavailable/);
@@ -1109,6 +1135,27 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
           const q=usdc?{min_usdc:"5",max_usdc:"9"}:{min_sol:"2",max_sol:"5"};
           const request={wallet,mint:saleMint,...q,venue,contributor_bps:7000,team_pct:10,team_wallet:wallet,
             ...(usdc?{wallet_cap_usdc:"3"}:venue==="lean_amm_v2"?{wallet_cap_bps:0}:{})};
+          const instantArgs={...request,opens_immediately:true,duration_days:1};
+          const instant=await readResult(flexible,"plan_presale",instantArgs);
+          assert(instant.ok,instant.problems.join(" "));
+          assert.equal(instant.launch_program,instantPins[name].program);
+          assert.equal(instant.duration_seconds,86400);
+          assert.match(instant.summary.join(" "),/immediately/);
+          assert.equal(payloadOf(instant).v,8);
+          const immediate=parse(draftOf(instant));
+          assert.equal(immediate.immediate,true);
+          assert.equal(immediate.instantHours,"24");
+          assert.equal(immediate.contributorPct,"70");
+          for(const patch of [{end:86399},{start:1},{opensImmediately:false},{opensImmediately:undefined}])
+            assert.throws(()=>parse("#draft="+Buffer.from(JSON.stringify({...payloadOf(instant),...patch})).toString("base64url")));
+          if(venue!=="meteora_dlmm"){
+            const built=await readResult(flexible,"build_announce",instantArgs);
+            const tx=VersionedTransaction.deserialize(Buffer.from(built.transaction_base64,"base64"));
+            const ix=tx.message.compiledInstructions.at(-1),data=Buffer.from(ix.data);
+            assert.equal(String(tx.message.staticAccountKeys[ix.programIdIndex]),instantPins[name].program);
+            assert.equal(data.readBigUInt64LE(2),0n);
+            assert.equal(data.readBigUInt64LE(10),86400n);
+          }
           const plan=await readResult(flexible,"plan_presale",request);
           assert(plan.ok,plan.problems.join(" "));
           assert.equal(plan.launch_program,splits[name].program);

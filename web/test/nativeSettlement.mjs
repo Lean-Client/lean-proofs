@@ -27,9 +27,21 @@ const identity = {program:LV.scheduledProgram(pin,4)?.program,launch:addr("fixtu
 test("native pins replace creation, retain v1 sales and never downgrade partial releases",async()=>{
   assert.ok(identity.program);
   assert.deepEqual(LV.creationVenues(pin),[4,2,3,5]);
-  assert.equal(pin.programs.length,21);
-  assert.equal(pin.programs.filter(p=>p.configurableFees).length,3);
+  assert.equal(pin.programs.length,25);
+  assert.equal(pin.programs.filter(p=>p.configurableFees).length,4);
   for (const venue of [2,3,4,5]) {
+    const flexible = LV.scheduledProgram(pin,venue,false,false,true);
+    assert.equal(flexible.instant,true);
+    assert.equal(flexible,LV.scheduledProgram(pin,venue,true,true,true));
+    const earlier = {...pin,programs:pin.programs.filter(p=>!p.instant)};
+    assert.equal(LV.scheduledProgram(earlier,venue,false,false,true),null);
+    const instant = {start:0,end:86400,opensImmediately:true,quote:0};
+    await assert.rejects(LV.announceTx({pin:earlier,venue,t:instant}),/unavailable/);
+    await assert.rejects(LV.announceTx({pin,venue,t:{...instant,opensImmediately:false}}),/immediate opening/);
+    for (const end of [86399,2592001]) {
+      await assert.rejects(LV.announceTx({pin,venue,t:{...instant,end}}),/24 hours/);
+      await assert.rejects(LV.announceTx({pin,venue,t:{start:100000,end:end+100000,quote:0}}),/24 hours/);
+    }
     const custom = LV.scheduledProgram(pin,venue,false,true);
     assert.equal(custom.customSplit,true);
     assert.equal(custom,LV.scheduledProgram(pin,venue,true,true));
@@ -52,7 +64,7 @@ test("native pins replace creation, retain v1 sales and never downgrade partial 
   assert.deepEqual(LV.creationVenues(missing),[4,2,3]);
 });
 test("native links preserve quote, cap, timing and LP choice while refusing burn or a different release",()=>{
-  const d={v:4,cluster,venue:4,quote:1,lp:0,lpTo:"me",lpOther:"",tier:null,start:1900000000,end:1900010000,
+  const d={v:4,cluster,venue:4,quote:1,lp:0,lpTo:"me",lpOther:"",tier:null,start:1900000000,end:1900090000,
     teamPct:"0",team:"",soft:"4",hard:"9",walletCap:"2",dfee:"1",anti:false,dyn:false,qOnly:false,aStart:"1",aMin:"0",fill:1,mint:addr("mint")};
   const decode = extra=>readDraft("#draft="+Buffer.from(JSON.stringify({...d,...extra})).toString("base64url"),cluster);
   assert.equal(decode({}).walletCap,"2");
@@ -158,7 +170,7 @@ test("native Announce and contribution against mainnet artifacts "+[custom,limit
   account(M.ataAddress(payer,mint,M.TOKEN_2022),M.TOKEN_2022,tokenAccountBytes({owner:payer,mint,token2022:true,amount:supply}));
   const terms={lpLock:fill,lpDest:payer,fill}, table=[[1,10000000000n],[2,9500000000n]];
   if (custom) terms.ammV2Fees={cliff:3_000_000n};
-  const t={quote,terms,table,team:LV.NO_TEAM,start:now+90000,end:now+100000,soft:4n*u,hard:10n*u,bps:9500,walletCap:cap};
+  const t={quote,terms,table,team:LV.NO_TEAM,start:now+90000,end:now+180000,soft:4n*u,hard:10n*u,bps:9500,walletCap:cap};
   const ann=await LV.announceTx({read,pin,launcher:payer,launch:identity.launch,mint,t,now,venue:4});
   assert.equal(ann.program,program);
   assert.equal(ann.ixs.at(-1).data[0],quote);

@@ -139,7 +139,7 @@ const earlyPins={
 };
 export function replayPlan(prog,evidence,token,presale,percentage){
   if(!evidence)return null;
-  const family=prog.customSplit?"split":prog.venue===LV.DLMM?"dlmm":prog.configurableFees?"creator":prog.venue===LV.AMM_V2?"amm-v2":prog.scheduled?"scheduled":prog.walletCaps?"wallet_caps":"v5";
+  const family=prog.instant?"instant":prog.customSplit?"split":prog.venue===LV.DLMM?"dlmm":prog.configurableFees?"creator":prog.venue===LV.AMM_V2?"amm-v2":prog.scheduled?"scheduled":prog.walletCaps?"wallet_caps":"v5";
   if(!prog.scheduled) {
     const row=earlyPins[prog.program];
     if(!row || row[0]!==family || row[1]!==prog.build || row[2]!==prog.size)return null;
@@ -152,9 +152,9 @@ export function replayPlan(prog,evidence,token,presale,percentage){
       applicable?evidence.status:"This uncapped creator release has a reproducible build and runtime tests. The wallet-limit theorems do not apply.",
     assumptions:applicable?evidence.assumptions:null,limits:evidence.limits,
     instructions:{tool:"replay_proofs",arguments:{family,cluster}},
-    local:{repository:"https://github.com/Lean-Client/lean-launch",runner_revision:family==="split"?evidence.runner:family==="dlmm"?"d54a2f26ebf8f2936d602c8dfce3c6c95e9826d7":"d00a71017449bee752fa5fe7c59142220e95872c",
+    local:{repository:"https://github.com/Lean-Client/lean-launch",runner_revision:family==="instant"||family==="split"?evidence.runner:family==="dlmm"?"d54a2f26ebf8f2936d602c8dfce3c6c95e9826d7":"d00a71017449bee752fa5fe7c59142220e95872c",
       command:"node scripts/replay-fair-launch.mjs "+presale+" "+prog.program+" "+token.mint,
-      guide:family==="split"||family==="dlmm"?evidence.guide:"https://github.com/Lean-Client/lean-launch/blob/d00a71017449bee752fa5fe7c59142220e95872c/REVIEW.md",
+      guide:family==="instant"||family==="split"||family==="dlmm"?evidence.guide:"https://github.com/Lean-Client/lean-launch/blob/d00a71017449bee752fa5fe7c59142220e95872c/REVIEW.md",
       rule:"Review the pinned runner and use an isolated local checkout. Compare the result with this sale, mint, program, revision and hash. Only report completed proofs after a successful run and inspection of the axiom output."}};
 }
 
@@ -207,7 +207,9 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   if(l.walletCapBps && l.walletCapBps!==200 && replay?.family==="creator")
     replay.scope="The capped release checks allowance arithmetic, cumulative deposits and rounding. The 2% example does not describe the selected percentage.";
   if(f.raise.early_finalization)flag("early_close","review","This program permits early finalization once full.");
-  if(r.l.start-r.l.announced<LV.netOf(cluster).notice)flag("notice","risk","The notice interval is shorter than the mainnet notice period.");
+  if(l.instant && l.start-l.announced<86400)
+    flag("notice","review",l.start===l.announced ? "Contributions opened at announcement. There was no advance review period." : "Less than 24 hours of advance notice. Check the announced closing time.");
+  else if(!l.instant && l.start-l.announced<LV.netOf(cluster).notice)flag("notice","risk","The notice interval is shorter than the original program requires.");
   for(const detail of poolWarnings(l.terms.ammV2Fees,l.terms.lpLock))flag("pool_terms","review",detail);
   if(!native && l.terms.dynamicFee)flag("variable_fee","review","The base fee excludes variable trading fees.");
   const required=l.tPresale+l.tPool+l.tTeam+l.tProtocol;

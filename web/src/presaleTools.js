@@ -174,7 +174,11 @@ function fields(w, cluster) {
 export const draftKey = (cluster, wallet) => "launch.wizard.v1." + cluster + "." + (wallet || "guest");
 export function saveDraft(w, wallet, now) {
   const time = value => value ? Date.parse(value) / 1000 : null;
-  const record = { version: w.contributorPct == null ? 1 : 2, cluster: w.cluster, wallet, updated: now, start: time(w.start), end: time(w.end), form: fields(w, w.cluster) };
+  const immediate = w.immediate === true;
+  if (immediate && w.cluster !== "mainnet-beta") throw Error("Unsupported opening mode.");
+  const record = { version: immediate ? 3 : w.contributorPct == null ? 1 : 2, cluster: w.cluster, wallet, updated: now,
+    ...(immediate ? {start:null,end:null,...strings(w,{instantHours:10})} : {start:time(w.start),end:time(w.end)}),
+    form: fields(w, w.cluster) };
   localStorage.setItem(draftKey(w.cluster, wallet), JSON.stringify(record));
   return record;
 }
@@ -183,7 +187,10 @@ export function loadDraft(cluster, wallet, localInput) {
   if (!raw) return null;
   if (raw.length > 3100000) throw Error("Oversized draft.");
   const d = JSON.parse(raw);
-  if (![1,2].includes(d?.version) || (d.version === 2) !== (d.form?.contributorPct != null) || d.cluster !== cluster || d.wallet !== wallet ||
+  const immediate = d?.version === 3;
+  if (immediate && (cluster !== "mainnet-beta" || d.start !== null || d.end !== null || typeof d.instantHours !== "string"))
+    throw Error("Invalid instant draft.");
+  if (![1,2,3].includes(d?.version) || (!immediate && ((d.version === 2) !== (d.form?.contributorPct != null) || d.instantHours != null)) || d.cluster !== cluster || d.wallet !== wallet ||
       !Number.isSafeInteger(d.updated) || d.updated <= 0 || d.updated > 4102444800) throw Error("Invalid draft.");
   const form = fields(d.form, cluster);
   if (form.capMode === "dynamic" && form.walletCapPct == null) throw Error("Missing wallet limit.");
@@ -196,6 +203,7 @@ export function loadDraft(cluster, wallet, localInput) {
     if (Date.parse(out) !== value * 1000) throw Error("Ambiguous local time.");
     return out;
   };
+  if (immediate) Object.assign(form,{immediate:true,...strings(d,{instantHours:10})});
   form.start = local(d.start);
   form.end = local(d.end);
   form.openPick = form.lenPick = null;

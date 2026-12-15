@@ -1,3 +1,4 @@
+import { instantBuildFor, instantSource } from "./instantEvidence.js";
 import { splitBuildFor, splitSource } from "./splitEvidence.js";
 import {dlmmSource,dlmmBuildFor} from "./dlmmEvidence.js";
 import checkedResponse from "./policyResponse.cjs";
@@ -20,6 +21,10 @@ const targets=[
 export function scheduledLaunchInfo(p,pins) {
   if(p.cluster!=="mainnet-beta" || !p.address || !pins?.scheduled)return null;
   for (const [name,venue,label] of [["ammV2Fees",4,"Lean AMM v2"],["cpmm",2,"Raydium CPMM"],["damm",3,"Meteora DAMM v2"],["dlmm",5,"Meteora DLMM"]]) {
+    const flexible=pins.scheduled.instant?.[name];
+    if(flexible?.program===p.address && instantBuildFor(p.cluster,{...flexible,venue,scheduled:true,customSplit:true,instant:true}))
+      return {name:label+" · instant or scheduled",native:venue===4,release:{
+        link:instantSource.guide,title:"Contribution window replay",detail:instantSource.status+" "+instantSource.limits}};
     const config=pins.scheduled.split?.[name];
     if(config?.program===p.address && splitBuildFor(p.cluster,{...config,venue,scheduled:true,customSplit:true}))
       return {name:label+" · custom token split",native:venue===4,release:{
