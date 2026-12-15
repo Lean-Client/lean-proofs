@@ -283,7 +283,7 @@ function publish(data, jwt, digest) {
 }
 
 // Public, read-only fallback for single-block IPFS metadata and raster art.
-// The only upstream is the fixed public gateway. Never forward headers, use
+// Only fixed public gateways are used. Never forward headers, use
 // storage credentials, follow redirects or serve unverified gateway responses.
 async function readPin(req,res) {
   const id=req.query.cid;
@@ -293,22 +293,32 @@ async function readPin(req,res) {
   const release=admit("read:"+client(req));
   if (typeof release!=="function") return res.status(release).end();
   try {
-    const upstream=await fetch(IPFS+id,{redirect:"error",credentials:"omit",signal:AbortSignal.timeout(4200)});
-    if(!upstream.ok || Number(upstream.headers.get("content-length"))>MAX_FILE || !upstream.body) {
-      await upstream.body?.cancel();
-      return res.status(503).end();
-    }
-    const chunks=[];
-    let size=0;
-    for await(const bytes of upstream.body) {
-      if((size+=bytes.length)>MAX_FILE) return res.status(413).end();
-      chunks.push(bytes);
-    }
-    const file=Buffer.concat(chunks);
-    if(!size || await rawId(file)!==id) return res.status(502).end();
+    // Race independent public reads and accept the first matching body.
+    const done=new AbortController();
+    const signal=AbortSignal.any([done.signal,AbortSignal.timeout(4100)]);
+    const read=async base=>{
+      const upstream=await fetch(base+id,{redirect:"error",credentials:"omit",signal});
+      if(!upstream.ok || Number(upstream.headers.get("content-length"))>MAX_FILE || !upstream.body) {
+        await upstream.body?.cancel();
+        throw Error("Unavailable");
+      }
+      const chunks=[];
+      let size=0;
+      for await(const bytes of upstream.body) {
+        if((size+=bytes.length)>MAX_FILE) throw Error("Too large");
+        chunks.push(bytes);
+      }
+      const bytes=Buffer.concat(chunks);
+      if(!size || await rawId(bytes)!==id) throw Error("Mismatch");
+      return bytes;
+    };
+    let file;
+    try { file=await Promise.any([read(IPFS),read("https://ipfs.filebase.io/ipfs/")]); }
+    catch(error) { return res.status(error.errors?.some(e=>e.message==="Mismatch") ? 502 : 503).end(); }
+    finally { done.abort(); }
     const type=Object.keys(FORMATS).find(kind=>FORMATS[kind](file));
     if(!type) {
-      if(size>65536) return res.status(415).end();
+      if(file.length>65536) return res.status(415).end();
       const doc=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(file));
       if(!doc || typeof doc.name!=="string" || typeof doc.symbol!=="string" || !pinned(doc.image)) return res.status(415).end();
     }

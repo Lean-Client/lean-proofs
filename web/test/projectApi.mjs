@@ -384,10 +384,12 @@ test("CID-only readback serves verified JSON and raster art without credentials"
     assert.equal(res.code,200);assert.deepEqual(res.file,body);
     assert.equal(res.headers["Access-Control-Allow-Origin"],"*");
     assert.match(res.headers["Content-Type"],body===json?/application\/json/:/image\/png/);
-    const [target,opts]=calls.at(-1);
-    assert.equal(target,IPFS+cid);
-    assert(!opts.headers);assert.equal(opts.redirect,"error");
+    const attempts=calls.slice(-2);
+    assert.deepEqual(attempts.map(([url])=>url),[IPFS+cid,"https://ipfs.filebase.io/ipfs/"+cid]);
+    for(const [,opts] of attempts) {assert(!opts.headers);assert.equal(opts.redirect,"error");}
   }
+  upstream=async url=>url.startsWith(IPFS) ? new Response("",{status:429}) : new Response(json);
+  assert.equal((await get(id)).code,200);
   upstream=async()=>new Response("wrong bytes");
   assert.equal((await get(id)).code,502);
   upstream=async()=>new Response("",{status:429});

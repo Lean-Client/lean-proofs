@@ -31,7 +31,7 @@ export function publicLink(s, field = "website") {
 function mirrors(path) {
   const urls=GATEWAYS.map(g=>g+path);
   const backup=publicRead(path);
-  if (backup) urls.splice(1,0,backup);
+  if (backup) urls.splice(1,0,backup,"https://ipfs.filebase.io/ipfs/"+path);
   return urls;
 }
 
