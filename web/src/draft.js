@@ -8,6 +8,15 @@ import { extensionProblems } from "./launchmint.js";
 // where a limit differs from the hard cap by only one base unit.
 export const CAP_PATTERN = "^(?:[0-9]+(?:[.][0-9]{1,9})?|[.][0-9]{1,9})$";
 const decimalPattern = new RegExp(CAP_PATTERN);
+export function raiseUnits(text, places) {
+  if(typeof text!=="string" || text.length>Math.max(40,places+2) || !Number.isInteger(places) || places<0 || places>255 ||
+    !/^(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)$/.test(text))throw Error("Use a decimal string for the raise token amount.");
+  const [whole,fraction=""]=text.split(".");
+  if(fraction.length>places)throw Error("Amount exceeds the raise mint’s decimal precision.");
+  const n=BigInt((whole||"0")+fraction.padEnd(places,"0"));
+  if(n>=(1n<<64n))throw Error("Amount exceeds the raise token base unit limit.");
+  return n;
+}
 export function quoteUnits(text, usdc = false) {
   const places = usdc ? 6 : 9;
   if (typeof text !== "string" || text.length > 32 || !decimalPattern.test(text) || (text.split(".")[1]?.length || 0) > places)
@@ -56,7 +65,10 @@ export function readDraft(hash, cluster) {
   // v7 makes a missing or ignored split a hard error on older clients.
   // v8 binds the opening mode. Instant drafts carry a duration, never an
   // estimated transaction timestamp that becomes stale in the wallet.
-  const instant = d?.v === 8, immediate = instant && d.opensImmediately === true;
+  const customQuote=d?.v===9;
+  if(customQuote && (d.quote!==1 || !addr(d.quoteMint) || d.quoteMint===d.mint ||
+    !Number.isInteger(d.quoteDecimals) || d.quoteDecimals<0 || d.quoteDecimals>255))throw Error("Invalid raise mint.");
+  const instant = customQuote || d?.v === 8, immediate = instant && d.opensImmediately === true;
   if (instant && (typeof d.opensImmediately !== "boolean" || ![2,3,4,5].includes(d.venue) ||
       (immediate ? d.start !== 0 : !time(d.start)) || !time(d.end) ||
       d.end-d.start < 86400 || d.end-d.start > 2592000)) throw Error("Invalid contribution window");
@@ -69,6 +81,7 @@ export function readDraft(hash, cluster) {
   const native = dlmm || configurable || d?.v === 4, preview = native || d?.v === 3 || split || instant, capped = d?.v === 2;
   const extras = dlmm ? ["dlmmStep","walletCapBps"] : configurable ? ["ammV2Fees", "mintMode", "customToken", "walletCapBps"] : [];
   if (split) extras.push("contributorBps");
+  if (customQuote) extras.push("quoteMint","quoteDecimals");
   if (instant) extras.push("opensImmediately");
   if ((!preview && !capped && d?.v !== 1) ||
       !only(d, preview ? [...fields, "walletCap", "quote", ...extras] : capped ? [...fields, "walletCap"] : fields) ||
@@ -107,12 +120,17 @@ export function readDraft(hash, cluster) {
   if (preview) {
     out.quote = d.quote;
     const usdc = d.quote === 1;
-    const low = quoteUnits(soft, usdc), high = quoteUnits(hard, usdc);
-    if (native && low < (usdc ? MIN_USDC : MIN_SOL)) throw Error("Invalid native soft cap");
+    const money=v=>customQuote ? raiseUnits(v,d.quoteDecimals) : quoteUnits(v,usdc);
+    const low = money(soft), high = money(hard);
+    if(customQuote)Object.assign(out,{customQuote,quoteMint:d.quoteMint,expectedDecimals:d.quoteDecimals});
+    if (!customQuote && native && low < (usdc ? MIN_USDC : MIN_SOL)) throw Error("Invalid native soft cap");
     if (!low || low > high) throw Error("Invalid preview caps");
   }
   if (capped || (preview && Object.hasOwn(d, "walletCap"))) {
-    if (preview && d.quote === 1) walletCapUsdc(d.walletCap, quoteUnits(hard, true));
+    if (customQuote) {
+      const cap=raiseUnits(d.walletCap,d.quoteDecimals);
+      if(!cap || cap>raiseUnits(hard,d.quoteDecimals))throw Error("Invalid raise wallet cap.");
+    } else if (preview && d.quote === 1) walletCapUsdc(d.walletCap, quoteUnits(hard, true));
     else walletCapLamports(d.walletCap, quoteUnits(hard));
     out.walletCap = d.walletCap;
   }

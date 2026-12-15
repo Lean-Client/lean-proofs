@@ -45,7 +45,13 @@ async function snapshot(query,address,pin){
   if(l.protocol){keys.add(l.protocol.program);keys.add(pd(l.protocol.program));}
   if(l.venue===LV.AMM_V2){keys.add(LV.NATIVE_AMM);keys.add(pd(LV.NATIVE_AMM));}
   if(l.venue===LV.CPMM && l.terms.config) keys.add(l.terms.config);
-  if(l.quote===LV.USDC){
+  if(prog.customQuote){
+    const {value:[v]}=await query("getMultipleAccounts",[[l.quoteVault],{...opts,minContextSlot:first.context.slot}]);
+    assert(v && v.data[1]==="base64");
+    const bound=L.bindQuote(l.raw,{...v,data:Buffer.from(v.data[0],"base64")},prog.program,{allowFrozenFinalized:true});
+    const dest=L.quoteAccounts(bound);
+    for(const key of [dest.mint,dest.treasury,dest.buyback])keys.add(String(key));
+  }else if(l.quote===LV.USDC){
     const n=LV.scheduledNet();
     keys.add(n.treasuryUsdc);keys.add(n.buybackUsdc);
   }
@@ -70,6 +76,12 @@ async function snapshot(query,address,pin){
   read.finalized=read;
   read.genesisHash=async()=>hash;
   const r=await LV.readLaunch({read,pin,address});
+  if(prog.customQuote){
+    const mint=accounts.get(r.l.quoteMint);
+    assert(mint?.owner===r.l.quoteTokenProgram && L.quoteMintDecimals(r.l.quoteMint,mint)===r.l.quoteDecimals);
+    r.quoteAuthority={mint:!!mint.data[0],freeze:!!mint.data[46]};
+    try{await LV.checkQuoteFees(read,r.l,true);}catch{r.badQuoteFees=true;}
+  }
   assert(r.chainClock && Math.abs(Date.now()/1000-r.now)<=90 && [L.ANNOUNCED,L.FINALIZED,L.RECLAIMED].includes(r.l.state));
   const data=accounts.get(pd(prog.program)),exe=accounts.get(prog.program);
   assert(exe?.executable && exe.data.length===36 && data && !data.executable &&
@@ -137,9 +149,9 @@ const earlyPins={
     63120
   ]
 };
-export function replayPlan(prog,evidence,token,presale,percentage){
+export function replayPlan(prog,evidence,token,presale,percentage,quoteMint){
   if(!evidence)return null;
-  const family=prog.instant?"instant":prog.customSplit?"split":prog.venue===LV.DLMM?"dlmm":prog.configurableFees?"creator":prog.venue===LV.AMM_V2?"amm-v2":prog.scheduled?"scheduled":prog.walletCaps?"wallet_caps":"v5";
+  const family=prog.customQuote?"quote":prog.instant?"instant":prog.customSplit?"split":prog.venue===LV.DLMM?"dlmm":prog.configurableFees?"creator":prog.venue===LV.AMM_V2?"amm-v2":prog.scheduled?"scheduled":prog.walletCaps?"wallet_caps":"v5";
   if(!prog.scheduled) {
     const row=earlyPins[prog.program];
     if(!row || row[0]!==family || row[1]!==prog.build || row[2]!==prog.size)return null;
@@ -153,8 +165,8 @@ export function replayPlan(prog,evidence,token,presale,percentage){
     assumptions:applicable?evidence.assumptions:null,limits:evidence.limits,
     instructions:{tool:"replay_proofs",arguments:{family,cluster}},
     local:{repository:"https://github.com/Lean-Client/lean-launch",runner_revision:family==="instant"||family==="split"?evidence.runner:family==="dlmm"?"d54a2f26ebf8f2936d602c8dfce3c6c95e9826d7":"d00a71017449bee752fa5fe7c59142220e95872c",
-      command:"node scripts/replay-fair-launch.mjs "+presale+" "+prog.program+" "+token.mint,
-      guide:family==="instant"||family==="split"||family==="dlmm"?evidence.guide:"https://github.com/Lean-Client/lean-launch/blob/d00a71017449bee752fa5fe7c59142220e95872c/REVIEW.md",
+      command:"node scripts/replay-fair-launch.mjs "+presale+" "+prog.program+" "+token.mint+(prog.customQuote?" "+quoteMint:""),
+      guide:family==="quote"||family==="instant"||family==="split"||family==="dlmm"?evidence.guide:"https://github.com/Lean-Client/lean-launch/blob/d00a71017449bee752fa5fe7c59142220e95872c/REVIEW.md",
       rule:"Review the pinned runner and use an isolated local checkout. Compare the result with this sale, mint, program, revision and hash. Only report completed proofs after a successful run and inspection of the axiom output."}};
 }
 
@@ -171,7 +183,7 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
     l.venue===LV.DLMM?l.terms.baseFeeBps*100000:l.venue===LV.CPMM?(tier?Number(tier.fee)*1000:null):Number(l.terms.cliff);
   const knownFee=Number.isSafeInteger(fee) && fee>=0 && fee<=1e9;
   const matched=b.frozen===true && b.match===true && !b.authority && !b.problem && liveHash===prog.build;
-  const replay=matched?replayPlan(prog,evidence,f.token,a.presale,l.walletCapBps):null;
+  const replay=matched?replayPlan(prog,evidence,f.token,a.presale,l.walletCapBps,l.quoteMint):null;
   if(!open)flag("phase","stop",f.what_now);
   if(!matched)flag("deployment","stop","The launch program is not confirmed frozen at the published executable hash.");
   if(!replay)flag("source",unknown,"No matching pinned release for local replay.");
@@ -199,7 +211,12 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   if(t.permanentDelegate)flag("delegate","risk","A permanent delegate can transfer or burn tokens from holder accounts or the sale vault.");
   if(t.transferHook || t.transferHookAuthority)flag("hook","risk","A transfer hook can reject deposits or claims. Review the hook program and who can replace it.");
   if(t.transferFee)flag("tax","risk","Transfers can reduce pool funding and net claims. Inspect both tax schedules and the fee authorities.");
-  if(l.quote===LV.USDC)flag("quote_freeze","review","A USDC account freeze can prevent contributions, settlement or refunds.");
+  if(l.customQuote){
+    flag("quote_mint","review","Check the exact raise mint "+l.quoteMint+" and its liquidity. The pool will trade against this same asset.");
+    if(r.quoteAuthority?.mint)flag("quote_issuance","risk","The raise token still has a mint authority. Its supply can increase.");
+    if(r.quoteAuthority?.freeze)flag("quote_freeze","risk","The raise token's freeze authority can block contributions, settlement or refunds.");
+    if(r.badQuoteFees)flag("quote_fees","stop","Missing or invalid fee accounts can block settlement.");
+  }else if(l.quote===LV.USDC)flag("quote_freeze","review","A USDC account freeze can prevent contributions, settlement or refunds.");
   if(l.customSplit)flag("token_split","review","Compare the sale price with the opening pool price. The token allocation is independent of the quote allocation.");
   if(l.tTeam)flag("team","review","The team has an allocation. Review the amount and vesting terms.");
   if(!l.walletCap)flag("no_cap","review","There is no per-wallet limit on deposits.");

@@ -12,7 +12,7 @@ const raw = description => ({...text(description), pattern:"^[0-9]{1,20}$"});
 const pct = description => ({...text(description), pattern:"^(?:[0-9]{1,2}(?:[.][0-9]{1,7})?|[.][0-9]{1,7})$"});
 export const poolSchema = fields({
   opening_pct:pct("Total opening base fee, 0.05 through 89 percent. Example \"0.3\" for 0.30%."),
-  collection:choice(collections,"Default output. Quote collects in SOL or USDC. Compound reinvests part of LP fees."),
+  collection:choice(collections,"Default output. Quote collects in the selected raise asset. Compound reinvests part of LP fees."),
   compound_bps:uint(10000,"Share of the LP fees to reinvest. Use only with compound collection."),
   clock:choice(["slots","seconds"],"Clock for activation delay and fee periods. Default slots."),
   activation_delay:raw("Delay from settlement in the selected clock. Maximum 6696000 slots or 2678400 seconds."),
@@ -29,7 +29,7 @@ export const poolSchema = fields({
     control:uint(16777215,"Dynamic surcharge coefficient.")
   },["filter_seconds","decay_seconds","reduction_bps","max_volatility","control"],"Omit to disable volatility-based swap fees."),
   virtual_token_units:raw("Virtual base reserve in raw token units. Default zero."),
-  virtual_quote_units:raw("Virtual quote reserve in lamports or USDC base units. Default zero."),
+  virtual_quote_units:raw("Virtual quote reserve in lamports or raise token base units. Default zero."),
   adjustable:{type:"boolean",description:"Allows an unlocked sole position holder to move the price. Default false."}
 },["opening_pct"],"Lean AMM v2 pool terms. Requires a configurable program for the chosen wallet limit. Omission uses a fixed 1% swap fee and no virtual reserves.");
 

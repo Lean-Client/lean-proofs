@@ -1,3 +1,4 @@
+import { quoteBuildFor, quoteSource } from "./quoteEvidence.js";
 import { instantBuildFor, instantSource } from "./instantEvidence.js";
 import { splitBuildFor, splitSource } from "./splitEvidence.js";
 import {dlmmSource,dlmmBuildFor} from "./dlmmEvidence.js";
@@ -21,6 +22,10 @@ const targets=[
 export function scheduledLaunchInfo(p,pins) {
   if(p.cluster!=="mainnet-beta" || !p.address || !pins?.scheduled)return null;
   for (const [name,venue,label] of [["ammV2Fees",4,"Lean AMM v2"],["cpmm",2,"Raydium CPMM"],["damm",3,"Meteora DAMM v2"],["dlmm",5,"Meteora DLMM"]]) {
+    const quote=pins.scheduled.quote?.[name];
+    if(quote?.program===p.address && quoteBuildFor(p.cluster,{...quote,venue,scheduled:true,customSplit:true,instant:true,customQuote:true}))
+      return {name:label+" · custom raise mint",native:venue===4,release:{
+        link:quoteSource.guide,title:"Raise mint replay",detail:quoteSource.status+" "+quoteSource.limits}};
     const flexible=pins.scheduled.instant?.[name];
     if(flexible?.program===p.address && instantBuildFor(p.cluster,{...flexible,venue,scheduled:true,customSplit:true,instant:true}))
       return {name:label+" · instant or scheduled",native:venue===4,release:{

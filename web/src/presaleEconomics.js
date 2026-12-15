@@ -22,7 +22,7 @@ function terms(l) {
   const quote = l.quote ?? (uint(l.quoteDecimals ?? l.qd) === 6n ? 1 : 0);
   const d = uint(l.decimals ?? l.m?.decimals), qd = uint(l.quoteDecimals ?? l.qd ?? (quote ? 6 : 9));
   const fill = l.terms?.fill ?? 0, protocol = !!(l.handover ?? l.protocol);
-  if (d === null || d > 255n || ![0, 1].includes(quote) || qd !== (quote ? 6n : 9n) || ![0, 1].includes(fill)) return null;
+  if (d === null || d > 255n || ![0, 1].includes(quote) || (l.customQuote ? quote!==1 || qd===null || qd>255n : qd !== (quote ? 6n : 9n)) || ![0, 1].includes(fill)) return null;
   const soft = uint(l.soft), hard = uint(l.hard), raised = uint(l.raised ?? 0n);
   if (!soft || !hard || soft > hard || raised === null || (fill && raised > hard)) return null;
 
@@ -33,7 +33,7 @@ function terms(l) {
       (walletCapBps && (![4,5].includes(l.venue) || !L.openingCap(soft,walletCapBps)))) return null;
   const walletCap = walletCapBps ? L.walletCapAt({walletCapBps,raised,soft}) : uint(l.walletCap ?? l.raw?.walletCap ?? 0n);
   if (walletCap === null || (walletCap && ((quote && l.state != null && !l.scheduled) ||
-      (!walletCapBps && (walletCap < (quote ? L.MIN_USDC : L.MIN_SOL) || walletCap > hard))))) return null;
+      (!walletCapBps && (walletCap < (l.customQuote ? 1n : quote ? L.MIN_USDC : L.MIN_SOL) || walletCap > hard))))) return null;
 
   const tPresale = uint(a?.presale ?? l.tPresale), tPool = uint(a?.pool ?? l.tPool);
   const tTeam = uint(a?.team ?? l.tTeam ?? 0n), tProtocol = uint(a?.protocol ?? l.tProtocol ?? 0n);
@@ -65,7 +65,7 @@ function terms(l) {
   if (a && l.grossSupply != null && netAmount(valuationSupply-burn, tax, epoch) !== supply) return null;
   if (l.venue === 5 && (!L.validDlmmTerms(l.terms) || netPool < 1000000n || soft*poolBps < 9000000000n)) return null;
   return { customSplit, damm:l.venue === L.VENUE.damm, binStep:l.venue === 5 ? l.terms.binStep : null,
-    soft, hard, raised, fill, protocol, quote, walletCap, walletCapBps, poolBps, supply, burn, tPresale, tPool, tTeam, tProtocol,
+    soft, hard, raised, fill, protocol, quote, ...(l.customQuote ? {customQuote:true,quoteMint:l.quoteMint}:{}), walletCap, walletCapBps, poolBps, supply, burn, tPresale, tPool, tTeam, tProtocol,
     virtualA, virtualB, netPool, tax, epoch, valuationSupply:valuationSupply-burn,
     tokenUnit: 10n ** d, quoteUnit: 10n ** qd, decimals: Number(d), quoteDecimals: Number(qd) };
 }

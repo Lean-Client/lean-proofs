@@ -13,6 +13,8 @@ import * as LM from './launchmint.js';
 import { VENUE_V2, V2_AMM, verifyV2, announceV2, isV2FeeBuild } from './ammV2.js';
 import { addTokenHook } from './creatorHook.js';
 import { inspectCreatorMint, netAmount } from './creatorToken.js';
+import { quoteBuilds } from "./quoteBuilds.js";
+import {readQuote,venueIssue,quoteLabel} from "./raiseToken.js";
 import { instantBuilds } from './instantBuilds.js';
 import { splitBuilds } from './splitBuilds.js';
 import { mintOf } from './farmverify.js';
@@ -141,15 +143,15 @@ export function pinnedLaunches(pins, cluster) {
   }
   // An optional wallet limit is encoded in Announce. A single verified
   // split program per venue handles both receipt layouts.
-  if (cluster === 'mainnet-beta') for (const family of ['split','instant']) {
-    const instant = family === 'instant';
+  if (cluster === 'mainnet-beta') for (const family of ['split','instant','quote']) {
+    const customQuote = family === 'quote', instant = family === 'instant' || customQuote;
     for (const [name, a] of Object.entries(p.scheduled?.[family] ?? {})) {
-      const venue = VENUE_KEYS[name], expected = (instant ? instantBuilds : splitBuilds)[venue];
+      const venue = VENUE_KEYS[name], expected = (customQuote ? quoteBuilds : instant ? instantBuilds : splitBuilds)[venue];
       if (!['ammV2Fees','cpmm','damm','dlmm'].includes(name) || !expected || !M.isKey(a?.program) ||
           a.size !== expected[0] || a.build !== expected[1] || programs.some(q => q.program === a.program))
         fail('Invalid custom token split program or build.');
       programs.push({ program:a.program, venue, scheduled:true, customSplit:true, size:a.size, build:a.build,
-        ...(instant ? {instant:true} : {}), ...(venue === AMM_V2 ? {configurableFees:true} : {}) });
+        ...(customQuote ? {customQuote:true} : {}), ...(instant ? {instant:true} : {}), ...(venue === AMM_V2 ? {configurableFees:true} : {}) });
     }
   }
   // Keep the native selection even when the RPC filters out a missing
@@ -164,11 +166,11 @@ export const capProgram = (pin, venue) => pin?.programs?.find((p) => p.venue ===
 // settlement time, even when the two releases use identical account layouts.
 const validScheduled = p => p?.scheduled === true && M.isKey(p.program) &&
   /^[a-f0-9]{64}$/.test(p.build || '') && Number.isSafeInteger(p.size) && p.size > 0;
-export function scheduledProgram(pin, venue, limited = false, customSplit = false, instant = false) {
-  if (instant || customSplit) {
-    const expected=(instant ? instantBuilds : splitBuilds)[venue];
+export function scheduledProgram(pin, venue, limited = false, customSplit = false, instant = false, customQuote = false) {
+  if (customQuote || instant || customSplit) {
+    const expected=(customQuote ? quoteBuilds : instant ? instantBuilds : splitBuilds)[venue];
     return pin?.cluster === 'mainnet-beta' && expected && pin.programs?.find(p => validScheduled(p) &&
-      p.venue === venue && p.customSplit === true && !!p.instant === instant && p.size === expected[0] &&
+      p.venue === venue && p.customSplit === true && !!p.customQuote === customQuote && !!p.instant === (instant || customQuote) && p.size === expected[0] &&
       p.build === expected[1] && !!p.configurableFees === (venue === AMM_V2)) || null;
   }
   // Keep the release choice through RPC filtering, even if both new
@@ -180,7 +182,7 @@ export function scheduledProgram(pin, venue, limited = false, customSplit = fals
 export function creationVenues(pin) {
   const native = pin?.cluster === 'mainnet-beta' && (pin.native || pin.programs.some(p => p.venue === AMM_V2 && p.scheduled));
   const list = native ? [AMM_V2, CPMM, DAMM] : [CPMM, DAMM, AMM];
-  if (scheduledProgram(pin,DLMM) || scheduledProgram(pin,DLMM,false,true) || scheduledProgram(pin,DLMM,false,false,true)) list.push(DLMM);
+  if (scheduledProgram(pin,DLMM) || scheduledProgram(pin,DLMM,false,true) || scheduledProgram(pin,DLMM,false,false,true) || scheduledProgram(pin,DLMM,false,false,true,true)) list.push(DLMM);
   return list;
 }
 export function nativeRelease(pin, program) {
@@ -188,7 +190,7 @@ export function nativeRelease(pin, program) {
   if (pin?.cluster !== 'mainnet-beta' || !validScheduled(p) || p.venue !== AMM_V2 ||
       !!p.configurableFees !== isV2FeeBuild('mainnet',p))
     fail('Unsupported settlement venue or wallet limit for this native Fair Launch release.');
-  return {cluster:'mainnet', program, walletCaps:!!p.walletCaps, ...(p.instant ? {instant:true} : {}), ...(p.customSplit ? {customSplit:true} : {}), ...(p.configurableFees ? {configurableFees:true} : {})};
+  return {cluster:'mainnet', program, walletCaps:!!p.walletCaps, ...(p.customQuote ? {customQuote:true} : {}), ...(p.instant ? {instant:true} : {}), ...(p.customSplit ? {customSplit:true} : {}), ...(p.configurableFees ? {configurableFees:true} : {})};
 }
 // The AMM may be upgraded. Recheck its complete allocation with the frozen
 // Launch program at every funding action, independently of the gate cache.
@@ -269,9 +271,16 @@ export async function readLaunch({ read, pin, address, wallet = null, receipts =
   const keep = canonical ? [canonical] : [...new Set([...receipts,...scanned].filter(M.isKey))];
   let w = null, found = [];
   if (wallet) {
-    const tokenAta = M.ataAddress(wallet, l.mint, r.mint.tokenProgram), usdcAta = usdc ? M.ataAddress(wallet, usdc, M.TOKEN) : null;
+    const tokenAta = M.ataAddress(wallet, l.mint, r.mint.tokenProgram), usdcAta = usdc ? M.ataAddress(wallet, usdc, l.quoteTokenProgram||M.TOKEN) : null;
     const [wa, ta, ua, ...rs] = await read([wallet, tokenAta, usdcAta || M.SYSTEM, ...keep]);
-    w = { lamports: wa ? BigInt(wa.lamports) : 0n, tokenAta, usdcAta, token: tokenOf(ta, r.mint.tokenProgram)?.amount ?? null, usdc: usdc ? tokenOf(ua, M.TOKEN)?.amount ?? null : null };
+    w = { lamports: wa ? BigInt(wa.lamports) : 0n, tokenAta, usdcAta, token: tokenOf(ta, r.mint.tokenProgram)?.amount ?? null, usdc: usdc ? tokenOf(ua, l.quoteTokenProgram||M.TOKEN)?.amount ?? null : null };
+    if(l.customQuote && ua) {
+      const balance=tokenOf(ua,l.quoteTokenProgram);
+      if(!L.validQuoteAccount(ua,l.quoteTokenProgram) || balance?.owner!==wallet || balance?.mint!==l.quoteMint){
+        w.usdc=null;
+        w.quoteProblem="This wallet’s raise token account is frozen or has an incompatible owner, mint or extension.";
+      }
+    }
     found = keep.map((k, i) => ({ address: k, a: rs[i] })).filter((x) => x.a && x.a.owner === r.program).map((x) => ({ address: x.address, r: L.decodeReceipt(x.a.data), lamports: BigInt(x.a.lamports) }))
       .filter((x) => x.r && x.r.launch.toBase58() === address && x.r.contributor.toBase58() === wallet);
     if (canonical) {
@@ -306,12 +315,13 @@ export async function readLaunches({ read, pin, addresses }) {
       if (prog.scheduled) {
         l.raw.scheduled = l.scheduled = true;
         if (t == null) fail('The chain clock is unavailable. Refresh to check the launch date.');
-        if (l.quote !== SOL && l.quote !== USDC || l.quoteDecimals !== (l.quote === USDC ? 6 : 9))
+        if (prog.customQuote ? l.quote !== USDC : l.quote !== SOL && l.quote !== USDC || l.quoteDecimals !== (l.quote === USDC ? 6 : 9))
           fail('The launch currency or decimals do not match the program.');
       } else if (pin.cluster === 'mainnet-beta' && l.quote !== SOL) fail('Unexpected quote currency for a legacy sale.');
       if (prog.customSplit) {
-        if (scheduledProgram(pin,prog.venue,false,true,!!prog.instant)?.program !== la.owner)
+        if (scheduledProgram(pin,prog.venue,false,true,!!prog.instant,!!prog.customQuote)?.program !== la.owner)
           fail('Unrecognized custom token split program.');
+        if (prog.customQuote) l.raw.customQuote = l.customQuote = true;
         if (prog.instant) {
           if (!L.validInstantWindow(l.announced,l.start,l.end) || l.deadline !== l.end + pin.window)
             fail('Invalid Fair Launch duration or deadline.');
@@ -321,13 +331,13 @@ export async function readLaunches({ read, pin, addresses }) {
         l.raw.customSplit = l.customSplit = !prog.instant || l.tPool !== l.tPresale * l.poolBps / 10000n;
       }
       if ((!prog.customSplit && prog.venue !== DLMM && Boolean(l.walletCap) !== (prog.walletCaps === true)) ||
-          (!l.walletCapBps && l.walletCap && (l.walletCap < MIN[l.quote] || l.walletCap > l.hard))) {
+          (!l.walletCapBps && l.walletCap && (l.walletCap < (prog.customQuote ? 1n : MIN[l.quote]) || l.walletCap > l.hard))) {
         fail('The wallet limit does not match the pinned Fair Launch program.');
       }
       if (prog.venue === AMM_V2) {
         nativeRelease(pin, prog.program);
         L.checkV2Sale(l.raw, prog.configurableFees === true);
-        if (l.soft < MIN[l.quote] || ![0,1].includes(l.terms.lpLock) || !l.terms.lpDest || L.checkPoolTerms(AMM_V2, l.terms)) fail('Invalid native Fair Launch terms.');
+        if (l.soft < (prog.customQuote ? 1n : MIN[l.quote]) || ![0,1].includes(l.terms.lpLock) || !l.terms.lpDest || L.checkPoolTerms(AMM_V2, l.terms)) fail('Invalid native Fair Launch terms.');
       } else if (prog.venue === DLMM) {
         if (!validScheduled(prog) || L.checkPoolTerms(DLMM,l.terms)) fail('Invalid DLMM terms.');
       } else if (![AMM, CPMM, DAMM].includes(prog.venue)) fail('Unsupported settlement venue. No transaction can be prepared.');
@@ -341,6 +351,17 @@ export async function readLaunches({ read, pin, addresses }) {
     const [ma, va, qa] = more.slice(3 * i, 3 * i + 3), mint = mintOf(b.l.mint, ma), vault = mint.program && tokenOf(va, mint.tokenProgram);
     if (!mint.program) b.error = 'the launch\'s mint is not a token mint';
     else if (!vault || vault.owner !== b.auth || vault.mint !== b.l.mint) b.error = 'the launch\'s vault is not a token account of the launch\'s authority for its mint';
+    else if (b.l.customQuote) {
+      try {
+        const bound=L.bindQuote(b.l.raw,qa,b.program,{allowFrozenFinalized:true});
+        b.l.raw=bound;
+        b.usdc=b.l.quoteMint=String(bound.quoteMint);
+        b.l.quoteTokenProgram=String(bound.quoteTokenProgram ?? M.TOKEN);
+        b.quoteVault=tokenOf(qa,b.l.quoteTokenProgram);
+        if(!b.quoteVault || b.l.soft<L.quoteSoftMinimum(bound) ||
+          (b.l.walletCap && !b.l.walletCapBps && b.l.walletCap<L.quoteMinimum(bound))) throw Error();
+      } catch { b.error="The sale's SPL raise account or token amounts are invalid."; }
+    }
     else if (b.usdc) { const q = tokenOf(qa, M.TOKEN); if (!q || q.owner !== b.auth || q.mint !== b.usdc) b.error = 'the launch\'s quote vault is not a USDC account of its authority'; else b.quoteVault = q; }
     Object.assign(b, { mint, mintData: ma?.data, vault, quoteVault: b.quoteVault ?? null });
     if (!b.error && b.l.customToken) {
@@ -357,7 +378,7 @@ export async function readLaunches({ read, pin, addresses }) {
 function compare(r, shown) {
   if (!shown) return;
   const d = [];
-  for (const k of ['mint', 'quote', 'venue', 'start', 'end', 'deadline', 'soft', 'hard', 'walletCapBps', 'projectRef', 'tPresale', 'tPool', 'tTeam', 'poolBps', 'team', 'launcher']) if (shown[k] !== undefined && String(shown[k]) !== String(r.l[k])) d.push(`${k}: the page showed ${shown[k]}, the chain has ${r.l[k]}`);
+  for (const k of ['mint', 'quote', 'quoteMint', 'quoteDecimals', 'quoteTokenProgram', 'venue', 'start', 'end', 'deadline', 'soft', 'hard', 'walletCapBps', 'projectRef', 'tPresale', 'tPool', 'tTeam', 'poolBps', 'team', 'launcher']) if (shown[k] !== undefined && String(shown[k]) !== String(r.l[k])) d.push(`${k}: the page showed ${shown[k]}, the chain has ${r.l[k]}`);
   // Compare the policy on percentage sales, not a stale snapshot of the
   // growing allowance. The submitted amount is checked on fresh balances.
   if (shown.walletCap !== undefined && (!r.l.walletCapBps || shown.walletCapBps === undefined) &&
@@ -386,6 +407,14 @@ export async function contributeTx({ read, pin, address, wallet, amount, receipt
   const r = await readLaunch({ read, pin, address, wallet, receipts: existing ? [existing] : [] });
   await (r.l.venue === AMM_V2 ? verifyNative : gate)({ read, pin, program: r.program, quote:r.l.quote });
   compare(r, shown);
+  if(r.l.customQuote){
+    if(r.wallet.quoteProblem)fail(r.wallet.quoteProblem);
+    const info=await readQuote(read,r.l.quoteMint);
+    r.quoteInfo=info;
+    if(info.decimals!==r.l.quoteDecimals || info.quoteTokenProgram!==r.l.quoteTokenProgram)
+      fail("The recorded raise mint or decimals changed. Nothing was sent.");
+    await checkQuoteFees(read,r.l,true);
+  }
   if (r.l.venue === DLMM) await checkDlmmRelease(read);
   if (L.full(r.l.raw)) fail('This Fair Launch has reached its maximum and takes no more.');
   if (phase(r.l, r.now) !== 'open') fail('The Fair Launch window is not open on chain.');
@@ -400,12 +429,12 @@ export async function contributeTx({ read, pin, address, wallet, amount, receipt
   const preview = previewDeposit(r.l, amt, old?.r.amount ?? 0n);
   if (preview.error === 8 && r.l.walletCapBps) {
     const min = L.effectiveMinimum(r.l);
-    fail(`The minimum is ${min} ${r.l.quote ? 'USDC base units' : 'lamports'}. A smaller amount must fill your remaining allowance exactly.`);
+    fail(`The minimum is ${min} ${r.l.quote ? quoteLabel(r.l)+' base units' : 'lamports'}. A smaller amount must fill your remaining allowance exactly.`);
   }
-  if (preview.error === 8) fail(`One contribution is at least ${r.l.quote ? '1 USDC' : '0.01 SOL'}.${capped ? ' A smaller amount must fill your remaining allowance exactly.' : ''}`);
+  if (preview.error === 8) fail(`One contribution is at least ${r.l.customQuote ? L.quoteMinimum(r.l)+' base units of '+quoteLabel(r.l) : r.l.quote ? '1 USDC' : '0.01 SOL'}.${capped ? ' A smaller amount must fill your remaining allowance exactly.' : ''}`);
   if (preview.error) fail(L.ERRORS[preview.error]);
   if (!M.isKey(target)) fail('no receipt account');
-  if (r.l.quote === SOL ? r.wallet.lamports < preview.accepted + SOL_MARGIN : (r.wallet.usdc ?? 0n) < preview.accepted) fail(r.l.quote === SOL ? 'This wallet does not hold that much SOL (and a little for fees and the receipt\'s rent).' : 'This wallet\'s USDC account does not hold that much.');
+  if (r.l.quote === SOL ? r.wallet.lamports < preview.accepted + SOL_MARGIN : (r.wallet.usdc ?? 0n) < preview.accepted) fail(r.l.quote === SOL ? 'This wallet does not hold that much SOL (and a little for fees and the receipt\'s rent).' : 'This wallet\'s raise token account does not hold that much.');
   let setup = [], receiptDeposit = 0n;
   if (capped && r.wallet.receiptSetup) {
     const rent = await rentOf(read, L.RECEIPT_SIZE);
@@ -439,8 +468,11 @@ export async function claimTx({ read, pin, address, wallet, receipt, shown = nul
   compare(r, shown);
   if (r.l.state !== L.FINALIZED) fail('On chain this launch is not finalized.');
   const q = receiptOf(r, receipt), share = shareOf(r.l, q.r.amount), tp = r.mint.tokenProgram;
-  const pre = [...ownAta(wallet, wallet, r.l.mint, tp, r.wallet.token != null, 'The claim'), ...(r.usdc ? ownAta(wallet, wallet, r.usdc, M.TOKEN, r.wallet.usdc != null, 'The part above the hard cap') : [])];
-  return { ixs: [...pre, await outgoing(L.claim({ ...base(r, wallet), receipt, tokenAccount: r.wallet.tokenAta, tokenProgram: tp }),read,r,r.wallet.tokenAta,share.tokens,wallet)], read: r, share };
+  const tokenOnly=r.l.customQuote && share.back===0n;
+  if(!tokenOnly && r.wallet.quoteProblem)fail(r.wallet.quoteProblem);
+  if(!tokenOnly && r.l.raw.quoteVaultFrozen)fail("The raise vault is frozen. The issuer must unfreeze it for this claim to return the excess.");
+  const pre = [...ownAta(wallet, wallet, r.l.mint, tp, r.wallet.token != null, 'The claim'), ...(r.usdc && !tokenOnly ? ownAta(wallet, wallet, r.usdc, r.l.quoteTokenProgram||M.TOKEN, r.wallet.usdc != null, 'The part above the hard cap') : [])];
+  return { ixs: [...pre, await outgoing(L.claim({ ...base(r, wallet), receipt, receiptAmount:q.r.amount, tokenAccount: r.wallet.tokenAta, tokenProgram: tp }),read,r,r.wallet.tokenAta,share.tokens,wallet)], read: r, share };
 }
 
 /** Refund of the wallet's `receipt`: the whole amount, once the launch is refundable by the cluster's clock. */
@@ -449,8 +481,9 @@ export async function refundTx({ read, pin, address, wallet, receipt, shown = nu
   await gate({ read, pin, program: r.program });
   compare(r, shown);
   if (!refundable(r.l, r.now)) fail('On chain this launch cannot be refunded (yet).');
+  if(r.wallet.quoteProblem)fail(r.wallet.quoteProblem);
   const q = receiptOf(r, receipt);
-  return { ixs: [...(r.usdc ? ownAta(wallet, wallet, r.usdc, M.TOKEN, r.wallet.usdc != null, 'The refund') : []), L.refund({ ...base(r, wallet), receipt })], read: r, amount: q.r.amount };
+  return { ixs: [...(r.usdc ? ownAta(wallet, wallet, r.usdc, r.l.quoteTokenProgram||M.TOKEN, r.wallet.usdc != null, 'The refund') : []), L.refund({ ...base(r, wallet), receipt })], read: r, amount: q.r.amount };
 }
 
 /** TeamClaim (anyone; it pays only the team recipient fixed at Announce). → { ixs, read, due }. */
@@ -536,7 +569,7 @@ export async function finalizeTx({ read, pin, address, wallet, alt, prep = null,
   const r = await readLaunch({ read, pin, address, wallet });
   await gate({ read, pin, program: r.program, quote:r.l.quote });
   compare(r, shown);
-  const l = r.l, raw = l.raw, net = l.scheduled ? scheduledNet() : netKey(pin), tp = r.mint.tokenProgram;
+  const l = r.l, raw = l.raw, net = l.scheduled ? scheduledNet(l.quoteMint) : netKey(pin), tp = r.mint.tokenProgram;
   if (phase(l, r.now) !== 'finalize') fail('On chain this launch cannot be finalized now.');
   if (l.venue === AMM_V2) fail('Use the two-step Lean AMM v2 settlement with persistent signer recovery.');
   if (!alt) fail('Finalize is sent with the cluster\'s lookup table, which this page has not read.');
@@ -607,7 +640,7 @@ export async function lockLpTx({ read, pin, address, wallet, shown = null }) {
   await gate({ read, pin, program: r.program });
   compare(r, shown);
   if (r.l.venue !== CPMM || r.l.state !== L.FINALIZED || r.l.raw.lpDone !== 0) fail('On chain this launch\'s LP is not waiting to be locked or sent.');
-  const nft = Keypair.generate(), lk = L.lockLp({ program: r.program, net: netKey(pin), L: r.l.raw, payer: wallet, nftMint: nft.publicKey });
+  const nft = Keypair.generate(), lk = L.lockLp({ program: r.program, net: r.l.customQuote ? scheduledNet(r.usdc) : netKey(pin), L: r.l.raw, payer: wallet, nftMint: nft.publicKey });
   return { ixs: [...L.computeBudget(300000), ...lk.instructions], signers: r.l.terms.lpLock === 0 ? [nft] : [], read: r };
 }
 
@@ -626,7 +659,7 @@ export async function feeRights({ read, pin, r, wallet = null }) {
  * fee key), DAMM v2 from the position (it holds the NFT). → { ixs, kind, read }. */
 export async function feesTx({ read, pin, address, wallet, remove = false }) {
   const r = await readLaunch({ read, pin, address, wallet });
-  const f = await feeRights({ read, pin, r, wallet }), net = netKey(pin);
+  const f = await feeRights({ read, pin, r, wallet }), net = r.l.customQuote ? scheduledNet(r.usdc) : netKey(pin);
   if (f.kind === 'dlmm') {
     if (!f.held || (remove && r.l.terms.lpLock !== 1)) fail('This wallet cannot perform that DLMM position action.');
     await gate({read,pin,program:r.program,quote:r.l.quote});
@@ -685,6 +718,19 @@ const gates = new Map();
 // Reuse the frozen lookup table. The two USDC fee accounts are added as
 // static keys by the message compiler. Never replace the legacy table pins.
 export const scheduledNet = L.scheduledNet;
+export async function checkQuoteFees(read, sale, required=false) {
+  const dest=L.quoteAccounts(sale);
+  const net=L.NETS.mainnet;
+  const fees=await read([String(dest.treasury),String(dest.buyback)]);
+  for(const [i,owner] of [net.treasury,net.buyback].entries()){
+    const a=fees[i];
+    if(!a && required)fail("A fee account for the raise mint is missing. Settlement cannot be verified.");
+    if(!a)continue; // idempotent ATA creation in the announcement
+    const tp=sale.quoteTokenProgram||M.TOKEN, t=tokenOf(a,tp);
+    if(!t || a.executable || !L.validQuoteAccount(a,tp) || t.mint!==sale.quoteMint || t.owner!==owner || t.state!==1 ||
+      a.data[72] || a.data[129])fail('The fee account for this quote mint is frozen or invalid.');
+  }
+}
 async function checkUsdcFees(read, pin) {
   const net = scheduledNet();
   if (pin.usdc !== net.usdc) fail('Unexpected USDC mint.');
@@ -707,7 +753,7 @@ export async function gate({ read, pin, program, quote = SOL }) {
   const prog = pin.programs.find((p) => p.program === program) || fail('not a pinned launch program'), k = `${program}:${prog.build}:${prog.size}`;
   if (quote === USDC) {
     if (!prog.scheduled) fail('This release supports SOL launches only.');
-    await checkUsdcFees(read, pin);
+    if (!prog.customQuote) await checkUsdcFees(read, pin);
   }
   if (gates.get(k)) return;
   const c = await checkBuild({ read, prog });
@@ -805,8 +851,22 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, new
   if (!creationVenues(pin).includes(venue)) fail('Unsupported settlement venue. No transaction can be prepared.');
   if (![SOL, USDC].includes(t.quote)) fail('Choose SOL or USDC.');
   const customSplit = t.customSplit === true, immediate = t.opensImmediately === true;
-  const instant = immediate || t.instant === true;
-  if (instant && !scheduledProgram(pin,venue,false,customSplit,true))
+  const customQuote = t.customQuote === true;
+  if (customQuote !== !!t.quoteMint) fail('Choose a supported raise mint explicitly.');
+  const instant = customQuote || immediate || t.instant === true;
+  if (customQuote) {
+    if(pin.cluster!=='mainnet-beta'||t.quote!==USDC||!scheduledProgram(pin,venue,false,false,true,true))
+      fail('This venue has no active program for a custom raise token.');
+    const info=await readQuote(read,t.quoteMint);
+    if(t.quoteTokenProgram && t.quoteTokenProgram!==info.quoteTokenProgram)fail('The raise token program changed. Review the terms.');
+    t={...t,venue,quoteTokenProgram:info.quoteTokenProgram};
+    if(info.decimals!==t.quoteDecimals)fail('The raise mint decimals changed. Check the caps again.');
+    const issue=venueIssue(venue,{mint,quoteTokenProgram:t.quoteTokenProgram,quoteMint:t.quoteMint,soft:t.soft,hard:t.hard,poolBps:t.bps,
+      pool:t.table.find(([k])=>k===POOL)?.[1],binStep:t.terms.binStep,protocol:t.protocol});
+    if(issue)fail(issue);
+    await checkQuoteFees(read,t);
+  }
+  if (instant && !scheduledProgram(pin,venue,false,customSplit,true,customQuote))
     fail('Instant and short-notice openings are unavailable for this venue. No transaction was prepared.');
   if (immediate !== (t.start === 0 || t.start === 0n))
     fail('Choose immediate opening or supply an absolute start time.');
@@ -825,9 +885,9 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, new
       (t.walletCapBps != null && walletCapBps !== t.walletCapBps) || (walletCapBps && (cap || ![AMM_V2,DLMM].includes(venue))))
     fail('Select either a fixed wallet cap or a percentage on a supported Fair Launch release.');
   if (t.walletCap != null && cap !== BigInt(t.walletCap)) fail('The wallet limits disagree. Review the terms.');
-  if (cap && (cap < MIN[t.quote] || cap > BigInt(t.hard))) fail('The wallet limit must be between the minimum deposit and the hard cap.');
+  if (cap && (cap < L.quoteMinimum(t) || cap > BigInt(t.hard))) fail('The wallet limit must be between the minimum deposit and the hard cap.');
   const prog = scheduled
-    ? scheduledProgram(pin, venue, !!(cap || walletCapBps), customSplit, instant) || fail(t.quote === USDC
+    ? scheduledProgram(pin, venue, !!(cap || walletCapBps), customSplit, instant, customQuote) || fail(t.quote === USDC
       ? 'This venue currently supports SOL launches only. USDC is a preview.'
       : 'Scheduled first-come launches are in preview. An early-settling program will not be substituted.')
     : cap ? capProgram(pin, venue) || fail('Wallet limits are in preview. This venue has no active capped program.')
@@ -863,14 +923,28 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, new
   if (pt) fail(`The pool and LP terms are out of the program's rules: ${L.ERRORS[pt]}.`);
   if (venue === CPMM && !cpmmConfigOk((await read([b58(t.terms.config)]))[0], netKey(pin))) fail('That Raydium fee tier is not a CPMM config open to new pools on this cluster.');
   if (!M.isKey(t.team) || !M.isKey(launch)) fail('not an address');
-  const [auth] = authority(launch, prog.program), usdc = t.quote === USDC ? pin.usdc : null;
+  const [auth] = authority(launch, prog.program), usdc = customQuote ? t.quoteMint : t.quote === USDC ? pin.usdc : null;
   if (mintMode === 2 && m.mintAuthority === auth) fail('The launch authority cannot retain mint authority.');
+  if(customQuote && venue!==AMM_V2) {
+    // External venues use a deterministic address for the pair. A fee tier
+    // or pair may already be taken even when both mints are supported.
+    const net=scheduledNet(t.quoteMint);
+    const sale={...t,mint:new PublicKey(mint),key:launch,bump:L.authority(launch,prog.program)[1],
+      poolBps:BigInt(t.bps),raised:BigInt(t.soft),hard:BigInt(t.hard),tPool:BigInt(t.table.find(([k])=>k===POOL)[1]),
+      terms:{...t.terms,...(venue===CPMM?{config:new PublicKey(t.terms.config)}:{})}};
+    const args={net,L:sale,program:prog.program,quoteMint:t.quoteMint};
+    const {pool}=venue===CPMM?L.cpmmVenue(args):venue===DAMM?L.dammVenue({...args,nftMint:launch}):L.dlmmVenue(args);
+    const [occupied]=await read([String(pool)]);
+    if (occupied && (occupied.owner!==M.SYSTEM || occupied.data.length))
+      fail("A pool already exists for this pair and configuration. Choose another pool or quote token.");
+  }
   const fixes = tok.fixes.map((f) => setAuthority({ tokenProgram: m.tokenProgram, mint, holder: launcher, kind: f.kind, to: f.to === 'authority' ? auth : null }));
   const p = t.protocol, pc = p && await checkProtocol({ read, program: p.program });
   if (p && !(pc.frozen && pc.hash === p.hash)) fail('Announce checks the protocol program now: it must be frozen and of the pinned bytes.');
   const ixs = [...(creation?.ixs ?? []), ...(burnt ? [burn({ tokenProgram: m.tokenProgram, account: tok.ata, mint, owner: launcher, amount: burnt })] : []), ...fixes, M.createAccount({ from: launcher, to: launch, space: L.LAUNCH_SIZE, owner: prog.program }), M.createAta({ payer: launcher, owner: auth, mint, tokenProgram: m.tokenProgram }),
-    ...(usdc ? [M.createAta({ payer: launcher, owner: auth, mint: usdc, tokenProgram: M.TOKEN })] : []),
-    announce({ program: prog.program, walletCap: cap, walletCapBps, projectRef: t.projectRef, quote: t.quote, launch, launcher, launcherToken: tok.ata, mint, tokenProgram: m.tokenProgram, team: t.team, usdc, start: t.start, end: t.end, soft: t.soft, hard: t.hard, poolBps: t.bps,
+    ...(usdc ? [M.createAta({ payer: launcher, owner: auth, mint: usdc, tokenProgram: t.quoteTokenProgram||M.TOKEN })] : []),
+    ...L.quoteFeeAtas({payer:launcher,L:t}),
+    announce({ ...(customQuote?{customQuote,venue,quoteMint:t.quoteMint,quoteDecimals:t.quoteDecimals,quoteTokenProgram:t.quoteTokenProgram}:{}), program: prog.program, walletCap: cap, walletCapBps, projectRef: t.projectRef, quote: t.quote, launch, launcher, launcherToken: tok.ata, mint, tokenProgram: m.tokenProgram, team: t.team, usdc, start: t.start, end: t.end, soft: t.soft, hard: t.hard, poolBps: t.bps,
       table: t.table, terms: t.terms, mintMode, customToken, protocol: p && { program: p.program, hash: Uint8Array.from(p.hash.match(/../g), (h) => parseInt(h, 16)), seed: p.seed, bump: p.destBump, mintMode, programData: pc.programData } })];
   await addTokenHook(ixs.at(-1),read,{hook:tok.creatorMint?.transferHook,source:tok.ata,mint,
     destination:M.ataAddress(auth,mint,m.tokenProgram),authority:launcher,amount:m.supply-burnt});

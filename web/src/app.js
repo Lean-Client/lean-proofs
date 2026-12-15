@@ -1552,6 +1552,7 @@ function sponsorContext() {
   return {
     wallet:()=>user?.toBase58() || null, connect:askWallet, confirm:confirmTx, readFile, go,
     canSignTransaction,
+    canSignV1:()=>supportsV1(wallet?.features["solana:signTransaction"]),
     read:sponsorReader(nodes), connection:()=>directOn("mainnet-beta"),
     async signMessage(message) {
       const feature = wallet?.features["solana:signMessage"];

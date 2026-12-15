@@ -1,6 +1,7 @@
 // The simulator is read-only for announced sales. Only the wizard can copy
 // an exact selected amount to a draft, through an explicit button click.
-import { valuationText, rateNote } from "./launchUsd.js";
+import { quoteLabel } from "./raiseToken.js";
+import { valuationText, rateNote, fxToken } from "./launchUsd.js";
 import { presaleEconomics, poolCurve, formatRatio } from "./presaleEconomics.js";
 
 const MAX=(1n<<64n)-1n;
@@ -38,11 +39,11 @@ export function clearScenario(key){saved.delete(key);}
 export function presaleView(input,{key="draft",example=false,prospective=false,focusPool=false,scheduled=input?.scheduled,onCap=null,now}={}) {
   const model=presaleEconomics(input,{now});
   if (!model) return null;
-  const m=model, q=m.quote?"USDC":"SOL", low=m.soft.used, high=m.hard.used;
+  const m=model, q=quoteLabel(input), fx=fxToken(input,q), low=m.soft.used, high=m.hard.used;
   const upper=m.fill?high:high>MAX*4n/5n?MAX:high*5n/4n;
   const money=(n,sig=7)=>precise(n,m.quoteUnit,sig)+" "+q;
   const price=p=>formatRatio(p,6)+" "+q;
-  const value=pair=>valuationText(q,input.cluster,pair);
+  const value=pair=>valuationText(fx,input.cluster,pair);
   const exactMoney=n=>whole(n,m.quoteUnit)+" "+q;
   const wallets=n=>n.toLocaleString("en-US")+(n===1n?" wallet":" wallets");
   const capped=m.walletCap>0n;
@@ -90,7 +91,7 @@ export function presaleView(input,{key="draft",example=false,prospective=false,f
     </div>
     <div class="ec-pick">Compare the two caps <span>Pick one to model the raise</span></div>
     <div class="ec-caps">${caps("soft","Soft cap",m.soft)}${caps("hard","Hard cap",m.hard)}</div>
-    <p class="ec-small">¹ ${compare?"Fully diluted value (FDV) uses each price ×":"Sale price ×"} ${m.tax || m.mintCanExpand ? "current or planned" : m.phase==="draft"?"planned":"announced"} supply, including pool and reserved tokens. Circulating market cap may differ.${m.virtualA || m.virtualB ? " The pool price includes virtual reserves." : ""}${m.binStep?" The pool price uses the starting DLMM bin.":""}${m.damm && m.customSplit?" The DAMM estimate assumes the default position at settlement.":""}${m.tax?" Sale price uses allocations before claim taxes. The pool price uses tokens received after tax.":""}${rateNote(q,input.cluster)}${m.mintCanExpand?" The mint authority can issue additional tokens.":""}</p>
+    <p class="ec-small">¹ ${compare?"Fully diluted value (FDV) uses each price ×":"Sale price ×"} ${m.tax || m.mintCanExpand ? "current or planned" : m.phase==="draft"?"planned":"announced"} supply, including pool and reserved tokens. Circulating market cap may differ.${m.virtualA || m.virtualB ? " The pool price includes virtual reserves." : ""}${m.binStep?" The pool price uses the starting DLMM bin.":""}${m.damm && m.customSplit?" The DAMM estimate assumes the default position at settlement.":""}${m.tax?" Sale price uses allocations before claim taxes. The pool price uses tokens received after tax.":""}${rateNote(fx,input.cluster)}${m.mintCanExpand?" The mint authority can issue additional tokens.":""}</p>
     <div class="ec-stage">
       <div class="ec-chart-head"><b>Price simulator</b><span>Move the slider to change the total</span></div>
       <div class="ec-title"><label for="ecRange">${m.fill?"Accepted":"Contributed"}</label>
@@ -117,7 +118,7 @@ export function presaleView(input,{key="draft",example=false,prospective=false,f
         <p>Each point shows one purchase from the opening pool. This constant product example excludes trading fees, deposit rounding and later trades.</p>
       </div>
     </details>
-    <p class="ec-small">${example?'Enter your own caps above to replace this example. ':''}Figures assume the pool opens by the deadline. The fee rounds down to whole ${m.quote?"USDC base units":"lamports"}. Token claims and excess refunds round down per receipt.</p>
+    <p class="ec-small">${example?'Enter your own caps above to replace this example. ':''}Figures assume the pool opens by the deadline. The fee rounds down to whole ${m.quote?q+" base units":"lamports"}. Token claims and excess refunds round down per receipt.</p>
   </section>`;
   function bind(root) {
     if (!root) return;

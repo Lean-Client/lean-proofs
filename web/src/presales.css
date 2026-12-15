@@ -738,3 +738,15 @@ ol.wsteps2 { scroll-margin-top: 92px; list-style: none; margin: 0 0 20px; paddin
 .token-powers .facts b, .token-controls .hint { overflow-wrap:anywhere; }
 .token-powers .facts > div { display:flex; flex-wrap:wrap; gap:5px 15px; }
 .token-powers .facts.disclose b { max-width:100%; text-align:left; }
+
+/* The mint is the identity used by the vault and pool. */
+.raise-editor .raise-options, .raise-editor .raise-picks { display:flex;gap:6px;flex-wrap:wrap }
+.raise-editor .raise-options { padding:4px;background:var(--paper-2);border:1px solid var(--paper-3);border-radius:14px; }
+.raise-editor .raise-options button,.raise-editor .raise-picks button { flex:1 1 auto;min-height:42px;border-radius:10px;padding:8px 12px;font:600 14px var(--sans);background:transparent;border:1px solid transparent;color:var(--ink-2);cursor:pointer }
+.raise-editor .raise-options button[aria-pressed=true],.raise-editor .raise-picks button[aria-pressed=true] { color:var(--accent);background:var(--paper);border-color:var(--accent) }
+.raise-editor .raise-picks button { flex:0 1 auto;min-height:32px;border-radius:100px;border-color:var(--paper-3);padding:5px 12px;font-size:12px }
+.raise-editor button:hover { color:var(--accent);border-color:var(--accent) }
+.raise-editor .raise-mint { display:grid;gap:10px;padding:12px 0 0;min-width:0 }
+.raise-editor .raise-id, #wRaiseStatus { overflow-wrap:anywhere;font-size:13px;line-height:1.55 }
+.raise-editor .raise-id a { display:inline;white-space:normal;word-break:break-all }
+.raise-editor #wRaiseMint { font-family:monospace }

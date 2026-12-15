@@ -1,3 +1,5 @@
+import { inspectV1 } from "./launchWire.js";
+import { quoteLabel } from "./raiseToken.js";
 import { reviewWallet, confirmPriority } from "./walletReview.js";
 // Browser host for the two signed transactions. Only public evidence survives a
 // reload. The signature of a separate, deterministic message never goes to RPC.
@@ -84,19 +86,20 @@ export async function reconcile(connection, previous, storage, key) {
 // serialize wallet-generated recovery signatures, seeds or private keys.
 export async function signStep(plan, payer, signers, signTransaction, options = {}) {
   const tx = plan.transaction;
-  const required = tx.message.staticAccountKeys.slice(0,tx.message.header.numRequiredSignatures).map(String);
+  const info=plan.v1 ? inspectV1(plan.bytes) : null;
+  const required = info ? info.signerKeys.map(String) : tx.message.staticAccountKeys.slice(0,tx.message.header.numRequiredSignatures).map(String);
   const expected = [payer, ...roles.filter(r => plan.stage === "prepare"
     ? r !== "wsol" || plan.quote.currency === "SOL" : r === "pool" || r === "position")
     .map(r => String(signers[r].publicKey))];
   assert(required[0] === payer && required.length === expected.length && expected.every(k => required.includes(k)),
     "Unexpected transaction signers.");
-  const original = new VersionedTransaction(tx.message).serialize();
+  const original = info ? plan.bytes : new VersionedTransaction(tx.message).serialize();
   const returned = await signTransaction(original.slice());
-  const wire = await reviewWallet({original,returned,payer:tx.message.staticAccountKeys[0],
+  const wire = await reviewWallet({original,returned,v1:!!info,payer:info ? info.signerKeys[0] : tx.message.staticAccountKeys[0],
     extra:Object.values(signers).filter(k => required.includes(String(k.publicKey))),
-    tables:plan.table ? [plan.table] : [], current:options.active || (()=>true),
+    tables:!info && plan.table ? [plan.table] : [], current:options.active || (()=>true),
     simulate:options.simulate, reviewFee:options.reviewFee});
-  return {signature:b58encode(VersionedTransaction.deserialize(wire).signatures[0]), wire};
+  return {signature:b58encode((info?inspectV1(wire):VersionedTransaction.deserialize(wire)).signatures[0]), wire};
 }
 
 export async function sendStep({connection, journal, plan, signed, storage, active}) {
@@ -147,7 +150,7 @@ export async function settleNative({pin, read, r, payer, wallet, confirm, status
     const sale = start?.owner === program && decode(start.data,launch);
     assert(sale && sale.venue === 4 && phase({...sale,scheduled:true}, Math.floor(Date.now()/1000)) === "finalize" &&
       sale.mint === r.l.mint && sale.terms.lpDest === r.l.terms.lpDest && sale.terms.lpLock === r.l.terms.lpLock &&
-      sale.quote === r.l.quote && sale.raised === r.l.raised, "Sale changed or settlement is unavailable. Refresh first.");
+      sale.quote === r.l.quote && sale.quoteVault === r.l.quoteVault && sale.quoteDecimals === r.l.quoteDecimals && sale.raised === r.l.raised, "Sale changed or settlement is unavailable. Refresh first.");
     assert(sale.customToken === r.l.customToken && sale.mintMode === r.l.mintMode,
       "Token policy changed. Refresh before settlement.");
     const fees = sale.terms.ammV2Fees;
@@ -188,14 +191,19 @@ export async function settleNative({pin, read, r, payer, wallet, confirm, status
     assert(plan.journalKey === key && record.saleHash === hex(sha256(start.data)) &&
       (!prepared || stage === "finalize") && active(), "Settlement changed during preflight. Nothing was sent.");
     const prep = stage === "prepare", label = prep ? "1 of 2 · Prepare accounts" : "2 of 2 · Finalize pool";
-    const amount = n => fmt(n, q.decimals, q.decimals) + " " + q.currency;
+    if(plan.finalizeRequiresV1 || plan.v1)assert(wallet.canSignV1?.(),"These pool settings require a Solana v1 wallet. Nothing was sent.");
+    if(r.l.customQuote){
+      assert(q.quoteMint===r.l.quoteMint && q.quoteTokenProgram===r.l.quoteTokenProgram && q.decimals===r.l.quoteDecimals,"Pool quote changed. Refresh the sale.");
+      facts.push(["Pool quote mint",r.l.quoteMint]);
+    }
+    const amount = n => fmt(n, q.decimals, q.decimals) + " " + quoteLabel(r.l);
     if (!await confirm(label, [...facts, ["Pool",record.pool], ["Position NFT",record.nft], ["Recipient",q.lpDest],
       ["Liquidity",q.lpLock ? "Unlocked" : "Permanently locked under current AMM code"],
       ["Pool funding",amount(q.poolQuote) + " and " + fmt(q.poolCredit ?? q.poolTokens,r.l.decimals,r.l.decimals) + " tokens" +
         (r.creatorMint?.transferFee ? " after transfer tax" : "")],
       ...(sale.customToken ? [["Mint authority",r.mint.mintAuthority || "None"], ...extensionRows(r.creatorMint,r.epoch),
         ["Token controls",tokenWarnings(r.creatorMint,sale.mintMode)]] : []),
-      ["Trading fee",nativeFeeSummary(fees)], ...nativePoolRows(fees, q.currency, sale.terms.lpLock === 0),
+      ["Trading fee",nativeFeeSummary(fees)], ...nativePoolRows(fees, quoteLabel(r.l), sale.terms.lpLock === 0),
       ["Fair Launch fee",amount(q.fee)],
       ...(r.l.protocol ? [["Protocol",amount(q.protocolQuote)]] : []),
       ["Account rent this step",fmt(prep ? q.prepareRent : q.finalizeRent,9,9) + " SOL, plus network fees"]],

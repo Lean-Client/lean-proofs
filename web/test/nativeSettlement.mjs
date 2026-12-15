@@ -27,8 +27,8 @@ const identity = {program:LV.scheduledProgram(pin,4)?.program,launch:addr("fixtu
 test("native pins replace creation, retain v1 sales and never downgrade partial releases",async()=>{
   assert.ok(identity.program);
   assert.deepEqual(LV.creationVenues(pin),[4,2,3,5]);
-  assert.equal(pin.programs.length,25);
-  assert.equal(pin.programs.filter(p=>p.configurableFees).length,4);
+  assert.equal(pin.programs.length,29);
+  assert.equal(pin.programs.filter(p=>p.configurableFees).length,5);
   for (const venue of [2,3,4,5]) {
     const flexible = LV.scheduledProgram(pin,venue,false,false,true);
     assert.equal(flexible.instant,true);

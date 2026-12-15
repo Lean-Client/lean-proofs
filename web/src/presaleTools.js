@@ -158,9 +158,11 @@ function fields(w, cluster) {
     tm.mode = "old";
   }
   if (w.tier !== null && !validAddress(w.tier)) throw Error("Invalid fee tier.");
-  const data = strings(w, { mint: 64, soft: 40, hard: 40, walletCap: 40, team: 64, teamPct: 40,
+  const customQuote=w.customQuote===true;
+  if(customQuote && (cluster!=="mainnet-beta" || w.quote!==1 || !validAddress(w.quoteMint)))throw Error("Invalid raise token.");
+  const data = strings(w, { mint: 64, soft: 257, hard: 257, walletCap: 257, team: 64, teamPct: 40,
     protoPct: 40, bps: 40, pp: 64, phash: 128, seed: 128, lpOther: 64, dfee: 40, aStart: 40, aMin: 40 });
-  return { ...data, tm, ...(w.contributorPct == null ? {} : strings(w,{contributorPct:6})), capMode:pick(w.capMode ?? (w.walletCap ? "fixed" : "off"),["auto","dynamic","fixed","off"]),
+  return { ...data, ...(customQuote?{customQuote,quoteMint:w.quoteMint}:{}), tm, ...(w.contributorPct == null ? {} : strings(w,{contributorPct:6})), capMode:pick(w.capMode ?? (w.walletCap ? "fixed" : "off"),["auto","dynamic","fixed","off"]),
     ...(w.walletCapPct == null ? {} : strings(w,{walletCapPct:6})), ...(w.nativeFees == null ? {} : {nativeFees:nativeFees(w.nativeFees)}), quote: pick(w.quote, [0, 1]), fill: pick(w.fill, [0, 1]),
     ...(w.venue === 5 ? {dlmmStep:pick(w.dlmmStep ?? 100,[25,50,100,200]),
       ...strings({dlmmFee:w.dlmmFee ?? "1"},{dlmmFee:40})} : {}),
@@ -176,7 +178,7 @@ export function saveDraft(w, wallet, now) {
   const time = value => value ? Date.parse(value) / 1000 : null;
   const immediate = w.immediate === true;
   if (immediate && w.cluster !== "mainnet-beta") throw Error("Unsupported opening mode.");
-  const record = { version: immediate ? 3 : w.contributorPct == null ? 1 : 2, cluster: w.cluster, wallet, updated: now,
+  const record = { version: w.customQuote ? 4 : immediate ? 3 : w.contributorPct == null ? 1 : 2, cluster: w.cluster, wallet, updated: now,
     ...(immediate ? {start:null,end:null,...strings(w,{instantHours:10})} : {start:time(w.start),end:time(w.end)}),
     form: fields(w, w.cluster) };
   localStorage.setItem(draftKey(w.cluster, wallet), JSON.stringify(record));
@@ -187,10 +189,12 @@ export function loadDraft(cluster, wallet, localInput) {
   if (!raw) return null;
   if (raw.length > 3100000) throw Error("Oversized draft.");
   const d = JSON.parse(raw);
-  const immediate = d?.version === 3;
+  const customQuote=d?.version===4;
+  if(customQuote !== (d?.form?.customQuote===true)) throw Error("Invalid quote draft.");
+  const immediate = d?.version === 3 || (customQuote && d.instantHours!=null);
   if (immediate && (cluster !== "mainnet-beta" || d.start !== null || d.end !== null || typeof d.instantHours !== "string"))
     throw Error("Invalid instant draft.");
-  if (![1,2,3].includes(d?.version) || (!immediate && ((d.version === 2) !== (d.form?.contributorPct != null) || d.instantHours != null)) || d.cluster !== cluster || d.wallet !== wallet ||
+  if (![1,2,3,4].includes(d?.version) || (!immediate && !customQuote && ((d.version === 2) !== (d.form?.contributorPct != null) || d.instantHours != null)) || d.cluster !== cluster || d.wallet !== wallet ||
       !Number.isSafeInteger(d.updated) || d.updated <= 0 || d.updated > 4102444800) throw Error("Invalid draft.");
   const form = fields(d.form, cluster);
   if (form.capMode === "dynamic" && form.walletCapPct == null) throw Error("Missing wallet limit.");

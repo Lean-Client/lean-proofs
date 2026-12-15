@@ -77,7 +77,14 @@ const clock=Buffer.alloc(40);
 clock.writeBigInt64LE(BigInt(now),32);
 setAccount(world,"SysvarC1ock11111111111111111111111111111111",{owner:"Sysvar1111111111111111111111111111111111111",lamports:1,data:clock});
 const creatorBuilds = [];
-const instantBuilds = {};
+const instantBuilds = {}, quoteBuilds={};
+const raise="JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
+const raiseData=Buffer.alloc(82);raiseData[44]=8;raiseData[45]=1;
+setAccount(world,raise,{owner:M.TOKEN,lamports:1461600,data:raiseData});
+const t22Mint=addr("plain-2022"), taxMint=addr("taxed-2022");
+setAccount(world,t22Mint,{owner:M.TOKEN_2022,lamports:1461600,data:raiseData});
+const taxed=Buffer.alloc(278);taxed.set(raiseData);taxed[165]=1;taxed[166]=1;taxed[168]=108;
+setAccount(world,taxMint,{owner:M.TOKEN_2022,lamports:1461600,data:taxed});
 let splitBuild;
 if (process.env.LEAN_LAUNCH_CREATOR) {
   const splitBytes=await readFile(process.env.LEAN_LAUNCH_CREATOR+"/build/lean_launch_split_creator.so");
@@ -85,6 +92,8 @@ if (process.env.LEAN_LAUNCH_CREATOR) {
   for (const venue of ["creator","cpmm","damm","dlmm"]) {
     const bytes=await readFile(process.env.LEAN_LAUNCH_CREATOR+"/build/lean_launch_instant_"+venue+".so");
     const {program}=fixturePin("instant "+venue);
+    const tokenBytes=await readFile(process.env.LEAN_LAUNCH_CREATOR+"/build/lean_launch_quote_"+venue+".so");
+    quoteBuilds[venue==="creator"?"ammV2Fees":venue]={program:fixturePin("quote "+venue).program,build:M.hex(M.sha256(tokenBytes)),size:tokenBytes.length};
     instantBuilds[venue==="creator"?"ammV2Fees":venue]={program,build:M.hex(M.sha256(bytes)),size:bytes.length};
   }
   for (const suffix of ["","_capped"]) {
@@ -167,13 +176,13 @@ try {
           if (sessionStorage.getItem("creator")) {
             [f.scheduled.ammV2Fees,f.scheduled.capped.ammV2Fees]=f.creatorBuilds;
             f.scheduled.split={ammV2Fees:f.splitBuild};
-            f.scheduled.instant=f.instantBuilds;
+            f.scheduled.instant=f.instantBuilds;f.scheduled.quote=f.quoteBuilds;
           }
         }
         f.ids.push(f.pending.launch);
         f.receipts.push(...f.pending.receipts);
       }
-    },{accounts,pins,ids,browseFeed,receipts:live.receipts,user,base,legacy,scheduled,pending,capped,ready,almost,dlmmPin,nativePin,nativeCap,native,creatorBuilds,splitBuild,instantBuilds});
+    },{accounts,pins,ids,browseFeed,receipts:live.receipts,user,base,legacy,scheduled,pending,capped,ready,almost,dlmmPin,nativePin,nativeCap,native,creatorBuilds,splitBuild,instantBuilds,quoteBuilds});
     const origin="https://launch.example.test";
     let fxCalls=0,fxAge=0;
     const fx={quotes:{
@@ -186,6 +195,8 @@ try {
         fxCalls++;
         return row.fulfill({json:{...fx,observed:Date.now()-fxAge},headers:{"Access-Control-Allow-Origin":"*"}});
       }
+      if (url.searchParams.get("feed")==="raise" && url.searchParams.get("mint")===raise)
+        return row.fulfill({json:{observed:Date.now(),quotes:{[raise]:{usd:1.75,decimals:8}}},headers:{"Access-Control-Allow-Origin":"*"}});
       if (url.origin!==origin) return row.abort();
       if(url.pathname==="/fixture.js") return row.fulfill({body:js,contentType:"text/javascript"});
       if(url.pathname==="/fixture.css") return row.fulfill({body:css,contentType:"text/css"});
@@ -705,6 +716,41 @@ try {
       assert.match(await tab.innerText("#wSum"),/Immediately/);
       assert.match(await tab.innerText("#wSum"),/1 day/);
       await fit("instantWindow");
+      const initialQuote=await tab.getAttribute('[data-quote="1"]',"aria-pressed")==="true"?"1":"0";
+      const initialAmounts=[await tab.inputValue("#wSoft"),await tab.inputValue("#wHard")];
+      await tab.click('[data-quote="2"]');
+      await tab.fill("#wRaiseMint",raise);
+      await tab.waitForFunction(()=>document.querySelector("#wRaiseStatus").innerText.includes("8 decimals"));
+      await tab.waitForFunction(()=>document.querySelector(".raise-editor").innerText.includes("$1.75"));
+      await expectProgram(quoteBuilds.ammV2Fees);
+      await tab.fill("#wSoft","10.00000001");await tab.fill("#wHard","20");
+      await tab.waitForFunction(()=>document.querySelector(".w-caps").innerText.includes("$35"));
+      await fit("custom-raise");
+      if(width===375){
+        await tab.click("#wSave");await go("/new");await tab.click("#wResume");
+        await tab.click('[data-step="1"] button');
+        await tab.waitForFunction(()=>document.querySelector("#wRaiseStatus").innerText.includes("8 decimals"));
+        assert.equal(await tab.inputValue("#wSoft"),"10.00000001");
+        await tab.fill("#wRaiseMint",taxMint);
+        await tab.waitForFunction(()=>document.querySelector("#wRaiseStatus").innerText.includes("Transfer fees"));
+        await tab.fill("#wRaiseMint",t22Mint);
+        await tab.waitForFunction(()=>document.querySelector("#wRaiseStatus").innerText.includes("Lean AMM v2 only"));
+        await tab.click('[data-step="2"] button');
+        for(const id of [2,3,5]){
+          const btn=tab.locator('[data-venue="'+id+'"]');
+          assert(await btn.isDisabled());
+          assert.match(await btn.innerText(),/Token-2022/);
+        }
+        assert(await tab.locator('[data-venue="4"]').isEnabled());
+        await tab.click('[data-step="1"] button');
+        await tab.fill("#wRaiseMint",usdc);
+        await tab.waitForFunction(()=>document.querySelector("#wRaiseStatus").innerText.includes("Choose USDC"));
+        await tab.fill("#wRaiseMint",raise);
+        await tab.waitForFunction(()=>document.querySelector("#wRaiseStatus").innerText.includes("8 decimals"));
+      }
+      await tab.click('[data-quote="'+initialQuote+'"]');
+      if(width===375){await tab.fill("#wSoft",initialAmounts[0]);await tab.fill("#wHard",initialAmounts[1]);}
+      await expectProgram(instantBuilds.ammV2Fees);
       if (width===375 || width===1344) {
         for (const hours of ["23.99","721"]) {
           await tab.fill("#wHours",hours);

@@ -84,6 +84,30 @@ import {ComputeBudgetProgram,PublicKey,TransactionInstruction,TransactionMessage
 import {buildV1,stampV1} from "../src/launchWire.js";
 import {LIGHTHOUSE} from "../src/market.js";
 
+test("a combined mint and SPL announcement requests one v1 signature and fails before signing on hardware v0",async()=>{
+  const {request,events}=setup(), mint=Keypair.generate();
+  const create=(account,space)=>SystemProgram.createAccount({fromPubkey:payer.publicKey,
+    newAccountPubkey:account.publicKey,space,lamports:1,programId:SystemProgram.programId});
+  // Model two new accounts, token metadata, the launch parameters and the
+  // separate quote vault and fee accounts, without a real program or RPC.
+  const instruction=(count,bytes)=>new TransactionInstruction({
+    programId:new PublicKey(Buffer.alloc(32,30)),data:Buffer.alloc(bytes),
+    keys:Array.from({length:count},(_,i)=>({pubkey:new PublicKey(Buffer.alloc(32,1+i)),isSigner:false,isWritable:true}))
+  });
+  request.instructions=[create(mint,234),instruction(3,175),create(other,744),instruction(21,314)];
+  request.extra=[mint,other];
+  await assert.rejects(prepareLaunch({...request,preferV0:true}),/needs Solana v1/);
+  await assert.rejects(prepareLaunch({...request,feature:{supportedTransactionVersions:[0]}}),/needs Solana v1/);
+  assert.deepEqual(events,[]);
+  const bytes=await prepareLaunch(request);
+  const tx=inspectV1(bytes);
+  assert(bytes.length>1232 && bytes.length<=4096);
+  assert.equal(tx.instructions.length,4);
+  assert.equal(tx.signerKeys.length,3);
+  for(const [i,sig] of tx.signatures.entries())assert(ed25519.verify(sig,tx.message,tx.signerKeys[i].toBytes()));
+  assert.deepEqual(events,["simulate","wallet"]);
+});
+
 function edited(request,version,{price=0,mutate,guard=9,block=blockhash}={}) {
   const assertions = new TransactionInstruction({
     programId:new PublicKey(LIGHTHOUSE),data:Buffer.from([guard,6,0,0]),

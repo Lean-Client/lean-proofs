@@ -56,8 +56,10 @@ function compile(payer,instructions) {
   return {rows,signers,headers,payloads};
 }
 
-export function buildV1(payer,instructions,priorityMicroLamports=0,computeUnitLimit=600000) {
+export function buildV1(payer,instructions,priorityMicroLamports=0,computeUnitLimit=600000,heapSize=32768) {
   check(Array.isArray(instructions) && instructions.length>0 && instructions.length<=64);
+  check(Number.isSafeInteger(heapSize) && heapSize>=32768 && heapSize<=262144 && heapSize%1024===0,
+    "Invalid v1 heap size");
   check(Number.isSafeInteger(computeUnitLimit) && computeUnitLimit>0 && computeUnitLimit<=1400000,
     "Invalid v1 compute unit limit");
   check((typeof priorityMicroLamports==="bigint" || Number.isSafeInteger(priorityMicroLamports)) &&
@@ -70,13 +72,14 @@ export function buildV1(payer,instructions,priorityMicroLamports=0,computeUnitLi
   header[1]=signers;
   header[2]=rows.filter(r=>r.signer && !r.writable).length;
   header[3]=rows.filter(r=>!r.signer && !r.writable).length;
-  header.writeUInt32LE(15,4); // total priority in lamports + CU limit + loaded bytes
+  header.writeUInt32LE(heapSize===32768 ? 15 : 31,4); // priority, CU limit, loaded bytes, optional heap
   header[40]=instructions.length;
   header[41]=rows.length;
-  const config=Buffer.alloc(16);
+  const config=Buffer.alloc(heapSize===32768 ? 16 : 20);
   config.writeBigUInt64LE(fee);
   config.writeUInt32LE(computeUnitLimit,8);
   config.writeUInt32LE(V1_LOADED_BYTES,12);
+  if (config.length===20) config.writeUInt32LE(heapSize,16);
   const size=fixed+32*rows.length+config.length+headers.length+
     payloads.reduce((n,b)=>n+b.length,0)+signatureSize*signers;
   check(size<=V1_MAX_SIZE,"Solana v1 transaction exceeds 4,096 bytes");
