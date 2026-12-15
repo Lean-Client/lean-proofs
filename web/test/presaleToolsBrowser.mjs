@@ -77,7 +77,10 @@ const clock=Buffer.alloc(40);
 clock.writeBigInt64LE(BigInt(now),32);
 setAccount(world,"SysvarC1ock11111111111111111111111111111111",{owner:"Sysvar1111111111111111111111111111111111111",lamports:1,data:clock});
 const creatorBuilds = [];
+let splitBuild;
 if (process.env.LEAN_LAUNCH_CREATOR) {
+  const splitBytes=await readFile(process.env.LEAN_LAUNCH_CREATOR+"/build/lean_launch_split_creator.so");
+  splitBuild={program:fixturePin("split creator").program,build:M.hex(M.sha256(splitBytes)),size:splitBytes.length};
   for (const suffix of ["","_capped"]) {
     const bytes = await readFile(process.env.LEAN_LAUNCH_CREATOR+"/build/lean_launch_creator"+suffix+".so");
     const {program} = fixturePin("custom "+suffix);
@@ -157,12 +160,13 @@ try {
           f.ids.push(f.native.launch);
           if (sessionStorage.getItem("creator")) {
             [f.scheduled.ammV2Fees,f.scheduled.capped.ammV2Fees]=f.creatorBuilds;
+            f.scheduled.split={ammV2Fees:f.splitBuild};
           }
         }
         f.ids.push(f.pending.launch);
         f.receipts.push(...f.pending.receipts);
       }
-    },{accounts,pins,ids,browseFeed,receipts:live.receipts,user,base,legacy,scheduled,pending,capped,ready,almost,dlmmPin,nativePin,nativeCap,native,creatorBuilds});
+    },{accounts,pins,ids,browseFeed,receipts:live.receipts,user,base,legacy,scheduled,pending,capped,ready,almost,dlmmPin,nativePin,nativeCap,native,creatorBuilds,splitBuild});
     const origin="https://launch.example.test";
     let fxCalls=0,fxAge=0;
     const fx={quotes:{
@@ -579,6 +583,11 @@ try {
     await tab.click('[data-lp="1"]');
     assert.match(await tab.innerText(".wg-pool"),/can withdraw/);
     await fit("nativePool");
+    await tab.click('[data-split="custom"]');
+    await tab.fill("#wContributor","70");
+    await tab.waitForFunction(()=>document.querySelector("#wPoolPct")?.value==="30%");
+    assert.match(await tab.innerText("#wProblems"),/Custom token splits are unavailable/);
+    await tab.click('[data-split="auto"]');
     await tab.click('[data-venue="5"]');
     assert.match(await tab.innerText("#wPanel"),/19 bins span/);
     await tab.click('[data-bin="50"]');
@@ -667,6 +676,21 @@ try {
       await tab.click('[data-step="1"] button');
       assert.equal(await tab.inputValue("#wWalletPct"),"2");
       await expectProgram(creatorBuilds[1]);
+      await tab.click('[data-step="2"] button');
+      await tab.click('[data-split="custom"]');
+      await tab.fill("#wContributor","70.25");
+      await tab.waitForFunction(()=>document.querySelector("#wPoolPct")?.value==="29.75%");
+      await expectProgram(splitBuild);
+      await fit("customSplit");
+      await tab.click("#wSave");
+      await go("/new");
+      await tab.click("#wResume");
+      await tab.click('[data-step="2"] button');
+      assert.equal(await tab.inputValue("#wContributor"),"70.25");
+      await tab.fill("#wContributor","100");
+      await tab.waitForFunction(()=>document.getElementById("wProblems").innerText.includes("99.99%"));
+      await tab.click('[data-split="auto"]');
+      await tab.click('[data-step="1"] button');
       await tab.click('[data-wallet-mode="off"]');
       await expectProgram(creatorBuilds[0]);
       await tab.click('[data-wallet-mode="fixed"]');

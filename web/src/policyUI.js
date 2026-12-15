@@ -1,3 +1,4 @@
+import { splitBuildFor, splitSource } from "./splitEvidence.js";
 import {dlmmSource,dlmmBuildFor} from "./dlmmEvidence.js";
 import checkedResponse from "./policyResponse.cjs";
 import {ammEvidence as amm} from "./ammEvidence.js";
@@ -18,6 +19,12 @@ const targets=[
 // receipts and from the live program checks returned by the Launch MCP.
 export function scheduledLaunchInfo(p,pins) {
   if(p.cluster!=="mainnet-beta" || !p.address || !pins?.scheduled)return null;
+  for (const [name,venue,label] of [["ammV2Fees",4,"Lean AMM v2"],["cpmm",2,"Raydium CPMM"],["damm",3,"Meteora DAMM v2"],["dlmm",5,"Meteora DLMM"]]) {
+    const config=pins.scheduled.split?.[name];
+    if(config?.program===p.address && splitBuildFor(p.cluster,{...config,venue,scheduled:true,customSplit:true}))
+      return {name:label+" · custom token split",native:venue===4,release:{
+        link:splitSource.guide,title:"Custom allocation replay",detail:splitSource.status+" "+splitSource.limits}};
+  }
   const dlmm = pins.scheduled.dlmm;
   if(dlmm?.program === p.address && dlmmBuildFor(p.cluster,{...dlmm,venue:5,scheduled:true})) {
     return {name:"Meteora DLMM · optional wallet limit",native:false,release:{

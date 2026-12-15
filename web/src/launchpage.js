@@ -1,3 +1,4 @@
+import { splitSourceFor } from "./splitEvidence.js";
 import {dlmmSourceFor} from "./dlmmEvidence.js";
 import {previewGroup,indexAddresses} from "./launchIndex.js";
 import {verificationRows,liquidityState} from "./presaleVerification.js";
@@ -126,12 +127,12 @@ const VENUE_PICK = { 2: ["Raydium CPMM", "Choose a trading fee from Raydium’s 
 
 // A draft can arrive with a wallet limit before its token exists. Check the
 // exact venue before uploading metadata or asking the wallet to create a mint.
-export async function gateCappedDraft({ read, pin, venue, limited, scheduled = false, quote = LV.SOL }) {
-  if (venue === LV.AMM_V2 || venue === LV.DLMM) scheduled = true;
+export async function gateCappedDraft({ read, pin, venue, limited, scheduled = false, customSplit = false, quote = LV.SOL }) {
+  if (customSplit || venue === LV.AMM_V2 || venue === LV.DLMM) scheduled = true;
   if (venue === LV.AMM && !LV.creationVenues(pin).includes(venue))
     throw Error("New Fair Launches on Lean AMM use v2. Review the pool and NFT recipient in step 3.");
   if (!limited && !scheduled) return;
-  const prog = scheduled ? LV.scheduledProgram(pin, venue, limited) : LV.capProgram(pin, venue);
+  const prog = scheduled ? LV.scheduledProgram(pin, venue, limited, customSplit) : LV.capProgram(pin, venue);
   const label = scheduled ? "scheduled" : "wallet-limit";
   if (!prog) throw Error(`This venue has no active ${label} program. Choose another venue in step 3.`);
   try {
@@ -242,7 +243,7 @@ export function launchPage(x) {
     ...(tokenWarnings(r.creatorMint,r.l.mintMode) ? [["Token controls",tokenWarnings(r.creatorMint,r.l.mintMode)]] : [])
   ];
   const nativeRows = l => l.venue === LV.AMM_V2 ? nativePoolRows(l.terms.ammV2Fees, qsym(l), l.terms.lpLock === 0) : [];
-  const differentPrice = l => l.venue === LV.DLMM || !!(l.terms.ammV2Fees?.virtualA || l.terms.ammV2Fees?.virtualB || l.transferFee || l.customToken);
+  const differentPrice = l => l.customSplit || l.venue === LV.DLMM || !!(l.terms.ammV2Fees?.virtualA || l.terms.ammV2Fees?.virtualB || l.transferFee || l.customToken);
   /** Use the launch record for native fee terms and the verified tier for Raydium. */
   const feeWords = (l, tier) => {
     const t = l.terms;
@@ -764,7 +765,7 @@ export function launchPage(x) {
       const links = scheduled ? ` <a href="${creatorSource.guide}">Creator release</a> ·${nativeSource && group.some(({p}) => p.venue === LV.AMM_V2 && !p.configurableFees) ? ` <a href="${nativeSource.guide}">Original Lean AMM v2 release</a> ·` : ""} <a href="${scheduledSource.guide}#mainnet-releases">Program addresses</a> · <a href="${scheduledSource.guide}#reproduce-and-review">Replay instructions</a>` : "";
       return `<section class="launch-releases"><h4>${heading}</h4><p class="note">${detail}${links}</p>
         ${group.map(({ c, p, i }) => `<div class="lprog">
-          <b>${esc(VENUE_PICK[p.venue]?.[0] || LV.VENUES[p.venue])}<small>${p.venue === LV.AMM_V2 ? (p.configurableFees ? "Creator settings" : "Fixed 1%") + " · " : ""}${p.venue === LV.DLMM ? "Optional wallet limit" : p.walletCaps ? "Wallet limit" : "No wallet limit"}</small></b>
+          <b>${esc(VENUE_PICK[p.venue]?.[0] || LV.VENUES[p.venue])}<small>${p.venue === LV.AMM_V2 ? (p.configurableFees ? "Creator settings" : "Fixed 1%") + " · " : ""}${p.customSplit ? "Custom token split · optional wallet limit" : p.venue === LV.DLMM ? "Optional wallet limit" : p.walletCaps ? "Wallet limit" : "No wallet limit"}</small></b>
           ${clusterChip(c)}${acct(p.program, c)}
           ${!fs ? '<span class="note">Checking…</span>' : factChip(fs[i])}
           ${dirLink(p.program, c, "Proofs →")}
@@ -967,7 +968,7 @@ export function launchPage(x) {
       </div>
       <div class="lfacts${values ? " with-cap" : ""}">
         <div><span>${failed ? "Sale price" : l.state === L.FINALIZED ? "Price paid" : below ? "Price at minimum" : p === "filled" ? "Price at launch" : "Price if it closed now"}</span><b class="num">${pr ? `${sig(pr)} ${q}` : "—"}</b><small>${pr ? `per ${sym(r)}` : "No sale completed"}</small></div>
-        ${values ? `<div><span>${below ? "Market cap at minimum" : p==="open" ? "Market cap if closed now" : "Starting market cap"}</span><b class="num">${valuationText(q,c,below ? values.soft : values.current)}</b><small>${l.terms.ammV2Fees ? "Est. opening pool · full supply" : "Full announced supply"}${c==="mainnet-beta" ? " · current rates" : ""}</small></div>` : ""}
+        ${values ? `<div><span>${l.customSplit ? "Est. opening pool FDV" : below ? "Market cap at minimum" : p==="open" ? "Market cap if closed now" : "Starting market cap"}</span><b class="num">${valuationText(q,c,below ? values.soft : values.current)}</b><small>${l.terms.ammV2Fees ? "Est. opening pool · full supply" : "Full announced supply"}${c==="mainnet-beta" ? " · current rates" : ""}</small></div>` : ""}
         <div><span>${failed ? "Tokens sold" : "For contributors"}</span><b class="num">${failed ? "0" : fmt(l.tPresale, l.decimals, 2)}</b><small>${sym(r)}${failed ? "" : ", split proportionally"}</small></div>
         <div><span>${over ? "Scaled to" : "Open receipts"}</span><b class="num">${over ? pct(l.hard, l.raised) : Number(l.open).toLocaleString("en-US")}</b><small class="${over ? "scaled" : ""}">${over ? "of each contribution is used. Claim the rest." : "awaiting settlement"}</small></div></div>
       <ol class="track" aria-label="Schedule in your local time">${pts.map(([name, t], i) => `<li class="${i < done ? "done" : ""} ${i === done - 1 ? "now" : ""}"><b>${name}</b><span class="num">${date(t)}</span></li>`).join("")}</ol></div>`;
@@ -975,6 +976,7 @@ export function launchPage(x) {
   /** What a visitor wants checked before sending money, each a fact this page read. */
   function matchedSource(r) {
     const p=pinOf(r.cluster).programs.find(x=>x.program===r.program);
+    if (p?.customSplit) return splitSourceFor(r.cluster,p,r.facts);
     if (p?.venue===LV.DLMM) return dlmmSourceFor(r.cluster,p,r.facts);
     if (p?.configurableFees) return null;
     if (p?.venue === LV.AMM_V2) return nativeSourceFor(r.cluster,p,r.facts);
@@ -1080,6 +1082,13 @@ export function launchPage(x) {
     const prog = pinOf(c).programs.find(p => p.program === r.program);
     // A scheduled deployment has a separate dispatcher. Legacy theorem names
     // and references must not appear as evidence for this program.
+    if (prog?.customSplit) {
+      const source = splitSourceFor(c,prog,f);
+      return `<div class="kindband"><div><b>Custom token allocation · ${factChip(f)}</b>
+        ${source ? `<p>${esc(source.status)} ${esc(source.assumptions)} ${esc(source.limits)}</p><a href="${source.guide}">Replay the allocation checks</a> · ` :
+          "<p>A matching frozen build is required to apply the allocation checks.</p>"}
+        ${dirLink(r.program,c,"View program evidence →")}</div></div>`;
+    }
     if (prog?.venue === LV.DLMM) {
       const source = dlmmSourceFor(c,prog,f);
       return `<div class="kindband"><div><b>DLMM settlement · ${factChip(f)}</b>
@@ -1404,6 +1413,8 @@ export function launchPage(x) {
       if (!(await x.confirmTx(`Contribute ${paid} ${q}`, [
         ["You send", got < v.a ? `${paid} ${q} fits now (requested ${requested} ${q})` : `${paid} ${q}`],
         ["Your total", `${fmt(pos.amount, qd, qd)} ${q}`],
+        ...(latest.customSplit ? [["Token split", `${pct(latest.tPresale, latest.tPresale+latest.tPool)} for contributors after reserves. Pool and sale prices may differ.`]] : []),
+        ...(LV.roundsToZero({...latest,raised:latest.raised+got},got+(t.read.receipts[0]?.r.amount ?? 0n)) ? [["Rounding",LV.receiptWarning]] : []),
         ...(latest.venue === LV.AMM_V2 ? [["Lean AMM v2", LV.NATIVE_AMM], ["Trading fee", feeWords(latest)], ...nativeRows(latest), ...tokenRows(t.read), ["Upgrade risk", AMM_WARNING]] : []),
         ...(latest.scheduled ? [["Earliest launch", date(latest.end)]] : []),
         ...(latest.walletCap ? [["Wallet limit", `${latest.walletCapBps ? capRate(latest.walletCapBps) + "% dynamic · " : ""}${fmt(capTotal(latest,latest.raised+got), qd, qd)} ${q} total · ${fmt(t.remaining, qd, qd)} ${q} remaining after this deposit`]] : []),
@@ -1520,7 +1531,7 @@ export function launchPage(x) {
   const GROUP = [0, 2, 1, 1, 2, 1, 2, 3];
   const research=presaleGuide();
   // Editable percentages stay in display units until plan() converts them to basis points.
-  const W = { step: 0, mint: "", tok: null, teamPct: "0", team: "", handover: false, protoPct: "0", bps: "90", quote: 0, soft: "", hard: "", walletCap: "", walletCapPct:"2", capMode:"auto", amountsByQuote: {}, venue: null, start: "", end: "", len: 3 * 86400, openPick: "earliest", lenPick: "3", pAdv: false, tmAdv: false, pp: "", pcheck: null, phash: "", seed: "", mintMode: 0, ack: false, cluster: null,
+  const W = { step: 0, mint: "", tok: null, contributorPct: null, teamPct: "0", team: "", handover: false, protoPct: "0", bps: "90", quote: 0, soft: "", hard: "", walletCap: "", walletCapPct:"2", capMode:"auto", amountsByQuote: {}, venue: null, start: "", end: "", len: 3 * 86400, openPick: "earliest", lenPick: "3", pAdv: false, tmAdv: false, pp: "", pcheck: null, phash: "", seed: "", mintMode: 0, ack: false, cluster: null,
     // the pool and LP terms: stop at the maximum; the LP locked (0), unlocked (1) or burned (2) and to whom; the fee
     tokenOptions: tokenForm(), tokenOpen: false, customToken: false, nativeFees: null, nfAdvanced: false, fill: 0, lp: null, lpTo: "me", lpOther: "", tier: null, tiers: null, dfee: "1", anti: false, aStart: "25", aMin: "10", dyn: false, qOnly: true,
     newProject: emptyProject(), saleProject: emptyProject(), linkOpen: false,
@@ -1556,7 +1567,11 @@ export function launchPage(x) {
     if (W.handover && (pb == null || pb >= 9000n)) P[1].push("Give the protocol a share of the supply below 90%.");
     const validPoolShare = bps > 0 && bps <= 9500;
     if (!validPoolShare) P[1].push("The pool's share of the raise is between 0.01% and 95%.");
-    const solved = m && validPoolShare && tb != null && pb != null ? LV.solveTable(supply, (supply * tb) / 10000n, (supply * pb) / 10000n, bps) : null;
+    const customSplit = W.contributorPct !== null;
+    const contributorBps = customSplit ? Number(quoteInput(W.contributorPct, 2) ?? 0n) : null;
+    if (customSplit && !(contributorBps >= 1 && contributorBps <= 9999))
+      P[1].push("Enter a contributor share from 0.01% to 99.99%, with up to two decimal places.");
+    const solved = m && validPoolShare && tb != null && pb != null ? LV.solveTable(supply, (supply * tb) / 10000n, (supply * pb) / 10000n, bps, contributorBps) : null;
     if (m && !solved && !P[1].length) P[1].push("These shares leave nothing for contributors or the pool.");
     if (solved && solved.team > supply / 10n) P[1].push("The team's share comes to more than a tenth of the supply once rounded: lower it a little.");
     if (solved && solved.team > 0n && !M.isKey(W.team)) P[1].push("Name the team's recipient (a wallet).");
@@ -1569,8 +1584,8 @@ export function launchPage(x) {
     const walletCap = capPolicy.mode === "dynamic" ? capPolicy.opening : limited ? quoteInput(W.walletCap, qd) : 0n;
     // Never fall back to the original mainnet programs for scheduled fills
     // or for USDC. Both need an exact pin for this venue and wallet mode.
-    const scheduled = !isTest(W.cluster) && (W.venue === LV.DLMM || W.venue === LV.AMM_V2 || W.fill === 1 || W.quote === LV.USDC);
-    const release = !isTest(W.cluster) && LV.scheduledProgram(pin, W.venue, limited);
+    const scheduled = !isTest(W.cluster) && (customSplit || W.venue === LV.DLMM || W.venue === LV.AMM_V2 || W.fill === 1 || W.quote === LV.USDC);
+    const release = !isTest(W.cluster) && LV.scheduledProgram(pin, W.venue, limited, customSplit);
     const native = W.venue === LV.AMM_V2 ? nativeFeePlan(W.nativeFees, release, solved?.pool, hard, validPoolShare ? bps : null, W.handover) : null;
     const token = draft ? {...draft,preview:draft.custom && !native?.configurable} : tokenPlan(W,false,native?.configurable);
     const transferFee = tok?.creatorMint?.transferFee;
@@ -1578,14 +1593,18 @@ export function launchPage(x) {
     P[0].push(...token.problems);
     if (solved && transferFee && m && netAmount(m.supply - solved.burn, transferFee, epoch) !== solved.supply)
       P[1].push("The transfer tax changes with the rounding burn. Adjust the allocation before announcing.");
-    if (solved && transferFee && netAmount(solved.pool, transferFee, epoch) === 0n)
-      P[1].push("The transfer tax leaves no tokens for the pool.");
+    if (solved) {
+      const issue = LV.openingIssue(solved.pool,native?.fees,transferFee,epoch,soft,bps,W.handover);
+      if (issue) P[1].push(issue);
+    }
     const previewOnly = (scheduled && !release) || !!native?.preview || token.preview || capPolicy.preview;
     if (capPolicy.preview) P[2].push("Dynamic wallet limits are in preview. Choose a fixed limit or no limit in step 2 to launch.");
     if (token.preview) P[4].push("Custom token controls are in preview. Save this draft or review the mint settings in step 1.");
     if (native?.preview) P[4].push("Custom pool settings are in preview. Return to the current 1% swap fee in step 3 to launch.");
     if (native?.error) P[4].push(native.error);
-    if (scheduled && !release) {
+    if (customSplit && !release) {
+      P[1].push("Custom token splits are unavailable for this venue. Choose another venue or reset the split to Auto.");
+    } else if (scheduled && !release) {
       const mode = W.quote && W.fill ? "USDC and scheduled first-come sales" : W.quote ? "USDC" : "scheduled first-come sales";
       if (W.venue === LV.AMM_V2) P[4].push("The required Lean AMM v2 program is unavailable. Choose another venue or save this draft.");
       else P[2].push(`Preview only. This venue has no matching mainnet program for ${mode}. Save your draft or choose SOL with a proportional split.`);
@@ -1636,6 +1655,8 @@ export function launchPage(x) {
       P[4].push("That venue's launch program is not deployed on this cluster.");
     // a SOL payment below the rent of an empty account into an empty account fails: the fee cuts and the protocol's share at the soft cap
     const warn = [], r0 = rentMinimum.get(W.cluster), at = (n) => `${fmt(n, 9, 9)} SOL`;
+    if (customSplit && solved && hard && soft && LV.roundsToZero({tPresale:solved.presale,hard},L.effectiveMinimum({soft,quote:W.quote,walletCapBps})))
+      warn.push("A minimum contribution rounds down to zero tokens at the hard cap. Increase the contributors’ allocation or lower the hard cap.");
     if (W.quote === 0 && soft && r0) {
       if (L.treasuryCut(soft) < r0) warn.push(`At the soft cap the treasury's cut is ${at(L.treasuryCut(soft))}, below the ${at(r0)} an empty account needs: Finalize fails if the treasury account holds nothing then.`);
       const pq = W.handover && validPoolShare ? soft - L.fee(soft) - (soft * BigInt(bps)) / 10000n : null;
@@ -1673,7 +1694,7 @@ export function launchPage(x) {
     }
     if (venue && !P[4].length && L.checkPoolTerms(venue, terms)) P[4].push(venue === LV.AMM_V2 ? "Check your Lean AMM v2 pool settings." : "These pool settings are out of the program's bounds: a trading fee from 0.01% to 10%, an anti-sniper fee starting at most at 50% and lasting at most a day.");
     const S = STEPS.map((_, i) => P.flatMap((ps, j) => (GROUP[j] === i ? ps : [])));
-    return { P, S, native, token, tok, newToken, transferFee, epoch, netSupply:supply, warn, supply, qd, solved, table, bps, validPoolShare, soft, hard, walletCap, walletCapBps, capPolicy, dynamicReady, limited, capReady, scheduled, previewOnly, release, usdcReady, start, end, protocol, terms, m, team: solved?.team ? W.team : LV.NO_TEAM, burn: solved?.burn || 0n, ok: P.every((p) => !p.length) };
+    return { P, S, native, token, tok, newToken, customSplit, contributorBps, transferFee, epoch, netSupply:supply, warn, supply, qd, solved, table, bps, validPoolShare, soft, hard, walletCap, walletCapBps, capPolicy, dynamicReady, limited, capReady, scheduled, previewOnly, release, usdcReady, start, end, protocol, terms, m, team: solved?.team ? W.team : LV.NO_TEAM, burn: solved?.burn || 0n, ok: P.every((p) => !p.length) };
   }
   const toUnix = (v) => (v ? Math.floor(new Date(v).getTime() / 1000) : null);
   /** The presale's opening from a preset: as soon as the notice allows, or in n days, on the hour; the close keeps the length. */
@@ -1808,7 +1829,7 @@ export function launchPage(x) {
       const supply=netAmount(grossSupply,pl.transferFee,pl.epoch);
       const team=pctBps(W.teamPct), protocol=W.handover?pctBps(W.protoPct):0n;
       if (!supply || team==null || team>1000n || protocol==null || protocol>=9000n || !pl.validPoolShare) return null;
-      solved=LV.solveTable(supply,supply*team/10000n,supply*protocol/10000n,pl.bps);
+      solved=LV.solveTable(supply,supply*team/10000n,supply*protocol/10000n,pl.bps,pl.contributorBps);
     }
     if (!solved) return null;
     const example=!W.soft && !W.hard && W.step===1;
@@ -2066,9 +2087,10 @@ export function launchPage(x) {
         <h3 class="sub">Team share <small>optional</small></h3>
         <p class="note">Set aside up to 10% of the token supply. Team tokens vest over 182.5 days after launch. <b>You receive none of the money raised directly.</b> ${pl.validPoolShare ? `The pool gets ${pl.bps / 100}% of the funds used.` : "Check the pool share."} Lean takes 5% of the accepted ${qn}. No sale tokens go to Lean.${W.handover && pl.validPoolShare ? " The remaining share goes to your protocol." : ""}</p>
         <div class="frow"><div class="field"><label for="wTeam">Team, % of supply (0 to 10)</label><input id="wTeam" inputmode="decimal" value="${esc(W.teamPct)}"></div>${pctBps(W.teamPct) ? `<div class="field"><label for="wTeamTo">Paid to (a wallet)</label><input id="wTeamTo" spellcheck="false" value="${esc(W.team)}" placeholder="a wallet address"></div>` : `<p class="note" style="align-self:end">No team share: no one receives team tokens.</p>`}</div>
+        ${!isTest(c) || pl.customSplit ? tokenSplitHtml(pl) : ""}
         ${pl.solved ? `<h3 class="sub">Who gets the supply</h3>${stack(pl.table.map(([k, n]) => [KIND[k][0], n, KIND[k][1]]), pl.supply)}<table class="t"><thead><tr><th>to</th><th>tokens</th><th>share</th></tr></thead><tbody>${pl.table.map(([k, n]) => `<tr><td><span class="sw" style="background:${KIND[k][1]}"></span>${KIND[k][0]}</td><td class="num">${f(n)}</td><td class="num">${pct(n, pl.supply)}</td></tr>`).join("")}
           <tr class="sum"><td>Total</td><td class="num">${f(pl.solved.supply)}</td><td class="num ${pl.table.reduce((a, [, n]) => a + n, 0n) === pl.solved.supply ? "good" : "bad"}">${pct(pl.table.reduce((a, [, n]) => a + n, 0n), pl.solved.supply)} ${pl.table.reduce((a, [, n]) => a + n, 0n) === pl.solved.supply ? "✓" : "✗"}</td></tr></tbody></table>
-          <p class="note">The token allocation uses the same proportion as the pool’s share of the raise.${pl.burn ? ` This supply does not split exactly, so the Announce transaction first burns ${pl.burn} base unit (${f(pl.burn)}) from your account.` : ""}</p>` : m ? "" : `<p class="note">Choose the token first.</p>`}
+          <p class="note">${pl.customSplit ? "Any fraction of a base unit rounds in favor of the pool." : "Auto sizes the pool’s token allocation in proportion to its share of the raise."}${pl.burn ? ` This supply does not split exactly, so the Announce transaction first burns ${pl.burn} base unit (${f(pl.burn)}) from your account.` : ""}</p>` : m ? "" : `<p class="note">Choose the token first.</p>`}
         ${economics?.body||""}
         <details class="wadv" id="pAdv"${W.handover || W.pAdv ? " open" : ""}><summary>Advanced: hand part of the launch to a protocol program</summary>
           <label class="check"><input type="checkbox" id="wHand"${W.handover ? " checked" : ""}> <span>Hand part of the supply and of the raise to a protocol program (pinned by its id and the hash of its bytes)</span></label>
@@ -2129,14 +2151,31 @@ export function launchPage(x) {
       <p class="note">To give the protocol the LP or its trading fees, choose "Your protocol program" under Liquidity above.</p>`;
   }
   /** The planned launch as the display helpers take a launch (lpFate, feeWords), and its CPMM tier. */
-  const planned = (pl) => ({ l: { venue: W.venue, quote: W.quote, launcher: me(), terms: { ...pl.terms, ...(pl.native?.error ? { ammV2Fees: null } : {}), cliff: BigInt(pl.terms.cliff ?? 0), reduction: BigInt(pl.terms.reduction ?? 0), period: BigInt(pl.terms.period ?? 0), periods: pl.terms.periods ?? 0 },
+  function tokenSplitHtml(pl) {
+    const custom = pl.customSplit, mode = custom ? "custom" : "auto";
+    const b = pl.contributorBps;
+    const pool = custom && b > 0 && b < 10000 ? (10000-b)/100 + "%" : "—";
+    const base = pl.solved ? pl.solved.presale + pl.solved.pool : null;
+    const reserved = !!(pl.solved?.team || pl.solved?.protocol);
+    return `<h3 class="sub">Token split</h3>
+      <p class="note">Divide ${reserved ? "the tokens left after team and protocol allocations" : "the deposited tokens"} between contributors and liquidity. This does not change where the ${W.quote ? "USDC" : "SOL"} goes.</p>
+      ${pick("data-split",mode,[["auto","Auto"],["custom","Custom"]])}
+      ${custom ? `<div class="frow">
+        <div class="field"><label for="wContributor">Contributors, %${reserved ? " of remainder" : ""}</label>
+          <input id="wContributor" inputmode="decimal" maxlength="6" value="${esc(W.contributorPct)}" aria-describedby="wSplitNote"></div>
+        <div class="field"><label for="wPoolPct">Liquidity pool</label>
+          <input id="wPoolPct" readonly value="${pool}"></div></div>
+        <p class="note" id="wSplitNote">More tokens in the pool lower its opening price relative to the sale price. Check both prices below.</p>` :
+        `<p class="note">${base ? `<b>${pct(pl.solved.presale, base)}</b> to contributors · <b>${pct(pl.solved.pool, base)}</b> to the pool. ` : ""}Auto targets the sale price before rounding, taxes and pool settings.</p>`}`;
+  }
+  const planned = (pl) => ({ l: { customSplit:pl.customSplit, venue: W.venue, quote: W.quote, launcher: me(), terms: { ...pl.terms, ...(pl.native?.error ? { ammV2Fees: null } : {}), cliff: BigInt(pl.terms.cliff ?? 0), reduction: BigInt(pl.terms.reduction ?? 0), period: BigInt(pl.terms.period ?? 0), periods: pl.terms.periods ?? 0 },
     lpToProtocol: W.lpTo === "proto" && !!pl.protocol && pl.terms.lpDest === pl.protocol.destination }, tier: (W.tiers || []).find((t) => t.address === W.tier) });
   /** The launch in a few sentences, with its own numbers. */
   function plainHtml(pl) {
     if (!pl.solved || !pl.soft || !pl.hard || !pl.start || !pl.end || !W.venue) return `<p class="note">Finish the steps below before announcing.</p>`;
     const d = pl.m.decimals, qn = W.quote ? "USDC" : "SOL", nm = pl.tok?.name, sy = nm?.symbol ? esc(nm.symbol) : "tokens", pp = (k) => pl.table.find(([x2]) => x2 === k)?.[1] || 0n;
     return `<div class="lplain"><p>You launch <b>${fmt(pl.supply, d)} ${sy}</b>${nm?.name ? ` (“${esc(nm.name)}”)` : ""}: <b>${pct(pp(LV.PRESALE), pl.supply)}</b> to contributors, <b>${pct(pp(LV.POOL), pl.supply)}</b> into the pool${pp(LV.TEAM) ? `, <b>${pct(pp(LV.TEAM), pl.supply)}</b> to your team over about 6 months` : ""}${pp(LV.PROTOCOL) ? `, <b>${pct(pp(LV.PROTOCOL), pl.supply)}</b> to the protocol program` : ""}.</p>
-      <p>The sale runs from <b>${date(pl.start)}</b> to <b>${date(pl.end)}</b>, in ${qn}. It launches if at least <b>${fmt(pl.soft, pl.qd)} ${qn}</b> comes in; ${W.fill ? `it stops at <b>${fmt(pl.hard, pl.qd)} ${qn}</b> (first come, first served) ${pl.scheduled ? "and can only be finalized from the scheduled close" : "and can launch as soon as it is full"}` : `above <b>${fmt(pl.hard, pl.qd)} ${qn}</b>, contributions are scaled down`}. The token's price will be between <b>${sig(price(pl.soft, pl.solved.presale, d, pl.qd))}</b> and <b>${sig(price(pl.hard, pl.solved.presale, d, pl.qd))} ${qn}</b>.</p>
+      <p>The sale runs from <b>${date(pl.start)}</b> to <b>${date(pl.end)}</b>, in ${qn}. It launches if at least <b>${fmt(pl.soft, pl.qd)} ${qn}</b> comes in; ${W.fill ? `it stops at <b>${fmt(pl.hard, pl.qd)} ${qn}</b> (first come, first served) ${pl.scheduled ? "and can only be finalized from the scheduled close" : "and can launch as soon as it is full"}` : `above <b>${fmt(pl.hard, pl.qd)} ${qn}</b>, contributions are scaled down`}. The sale price will be between <b>${sig(price(pl.soft, pl.solved.presale, d, pl.qd))}</b> and <b>${sig(price(pl.hard, pl.solved.presale, d, pl.qd))} ${qn}</b>.</p>
       ${pl.walletCap ? `<p>Each wallet’s limit is <b>${walletLabel(pl,qn,fmt)}</b> across all contributions.${pl.walletCapBps ? " It grows with gross deposits above the soft cap." : ""} The limit applies before refunds.</p>` : ""}
       <p>At launch, ${W.handover ? `${(pl.bps / 100).toFixed(2)}%` : "95%"} of the money opens a <b>${VENUE_PICK[W.venue][0]}</b> pool (${esc(feeWords(planned(pl).l, planned(pl).tier))}), and ${pl.terms.lpLock !== 2 && !pl.terms.lpDest ? "the LP goes to the destination you name" : esc(lpFate(planned(pl).l).line)}. Lean takes 5% of the accepted ${qn} and zero sale tokens.${W.handover ? ` The protocol receives the remaining ${(9500 - pl.bps) / 100}% of funds used.` : ""} <b>You receive none of the money raised</b> directly${pl.terms.lpLock === 0 && pl.terms.lpDest === me() ? ", but you earn the locked liquidity's trading fees" : ""}.</p>
       <p>Before the sale opens or once refunds open, you can reclaim the remaining vault tokens subject to any mint controls and transfer tax.</p></div>`;
@@ -2216,7 +2255,7 @@ export function launchPage(x) {
       <div class="facts"><div><span>Supply</span><b class="num">${supply ? fmt(supply, d, d) : "–"}</b></div>
       ${pl.table.map(([k, n]) => `<div><span>${KIND[k][0]}</span><b class="num">${pct(n, pl.supply)}</b></div>`).join("")}
       <div><span>Minimum – maximum</span><b class="num">${pl.soft && pl.hard ? `${fmt(pl.soft, pl.qd)} – ${fmt(pl.hard, pl.qd)} ${qn}` : "–"}</b></div>
-      ${values ? `<div><span>Starting cap · full supply</span><b class="num">${valuationText(qn,W.cluster,values.soft,values.hard)}</b></div>` : ""}
+      ${values ? `<div><span>${pl.customSplit ? "Est. opening pool FDV" : "Starting cap · full supply"}</span><b class="num">${valuationText(qn,W.cluster,values.soft,values.hard)}</b></div>` : ""}
       ${pl.walletCap ? `<div><span>Per wallet</span><b class="num">${walletLabel(pl,qn,fmt)}${pl.capReady && !pl.capPolicy.preview ? "" : " · preview"}</b></div>` : ""}
       <div><span>Opens</span><b>${pl.start ? date(pl.start) : "–"}</b></div><div><span>${pl.scheduled && W.fill ? "Earliest launch" : "Closes"}</span><b>${pl.end ? date(pl.end) : "–"}</b></div>
       <div><span>Trades on</span><b>${W.venue ? VENUE_PICK[W.venue][0] : "–"}</b></div>${pl.native ? `<div><span>Swap fee${pl.native.preview ? " · preview" : ""}</span><b>${esc(feeWords(planned(pl).l))}</b></div>` : ""}${W.handover ? `<div><span>Protocol</span><b>${pl.protocol ? `<code>${esc(short(pl.protocol.program))}</code>` : "to choose"}</b></div>` : ""}<div><span>Launch fee</span><b>5% of ${qn} used · 0 tokens</b></div></div>
@@ -2277,6 +2316,14 @@ export function launchPage(x) {
     };
     if ($("wBack")) $("wBack").onclick = () => jump(W.step - 1);
     if ($("wNext")) $("wNext").onclick = () => jump(W.step + 1);
+    soft("wContributor", "contributorPct", 220);
+    for (const btn of document.querySelectorAll("[data-split]")) btn.onclick = () => {
+      const custom = btn.dataset.split === "custom";
+      if (custom && W.contributorPct === null) W.contributorPct = (1000000 / (10000 + plan().bps)).toFixed(2);
+      if (!custom) W.contributorPct = null;
+      rerender();
+      if (custom) $("wContributor")?.select();
+    };
     soft("wTeam", "teamPct", 250); soft("wTeamTo", "team", 400); soft("wProto", "protoPct", 250); soft("wBps", "bps", 250); soft("wSoft", "soft", 250); soft("wHard", "hard", 250); soft("wHash", "phash", 300); soft("wSeed", "seed", 300);
     soft("wWalletCap", "walletCap", 250);
     soft("wWalletPct", "walletCapPct", 250);
@@ -2473,7 +2520,7 @@ export function launchPage(x) {
     const fresh = pl.newToken ? Keypair.generate() : null;
     const mint = fresh ? fresh.publicKey.toBase58() : W.mint;
     const sale = currentProject();
-    const snapshot = () => JSON.stringify([W.mint,W.tm,projectFields(sale),draftCaps(),W.teamPct,W.team,W.handover,
+    const snapshot = () => JSON.stringify([W.mint,W.tm,projectFields(sale),draftCaps(),W.contributorPct,W.teamPct,W.team,W.handover,
       W.protoPct,W.bps,W.pp,W.phash,W.seed,W.lp,W.lpTo,W.lpOther,W.tier,W.dfee,W.dyn,W.anti,W.aMin,W.aStart,W.qOnly]);
     const prior = snapshot();
     const unchanged = () => isWizard() && W.cluster === c && w === me() && W.ack && W.step === 3 &&
@@ -2481,7 +2528,7 @@ export function launchPage(x) {
     const newToken = fresh ? {...pl.newToken} : null;
     let projectRef = null, verifiedById = false;
     const prepare = () => LV.announceTx({ read: read(c), pin: pinOf(c), venue: W.venue, launcher: w, launch: kp.publicKey.toBase58(), mint, newToken, now: nowOn(c),
-        t: { quote: W.quote, start: pl.start, end: pl.end, soft: pl.soft, hard: pl.hard, walletCap: pl.walletCapBps ? 0n : pl.walletCap, walletCapBps:pl.walletCapBps, projectRef, mintMode: W.mintMode, customToken:pl.token.custom, bps: pl.bps, table: pl.table, team: pl.team, protocol: pl.protocol, burn: pl.burn, terms: pl.terms } });
+        t: { quote: W.quote, customSplit:pl.customSplit, start: pl.start, end: pl.end, soft: pl.soft, hard: pl.hard, walletCap: pl.walletCapBps ? 0n : pl.walletCap, walletCapBps:pl.walletCapBps, projectRef, mintMode: W.mintMode, customToken:pl.token.custom, bps: pl.bps, table: pl.table, team: pl.team, protocol: pl.protocol, burn: pl.burn, terms: pl.terms } });
     function checkSpace(plan,extraBytes=0) {
       let size;
       try { size = LV.txSize(plan.ixs,w) + 2 + extraBytes; } catch { size = Infinity; }
@@ -2489,7 +2536,7 @@ export function launchPage(x) {
     }
     let t;
     try {
-      await gateCappedDraft({ read: read(c), pin: pinOf(c), venue: W.venue, limited: pl.limited, scheduled: pl.scheduled, quote: W.quote });
+      await gateCappedDraft({ read: read(c), pin: pinOf(c), venue: W.venue, limited: pl.limited, scheduled: pl.scheduled, customSplit:pl.customSplit, quote: W.quote });
       if (!unchanged()) return;
       if (newToken) {
         if (hasProject(sale)) {
@@ -2536,6 +2583,7 @@ export function launchPage(x) {
         ["Sale account rent","About " + fmt(M.rent(L.LAUNCH_SIZE)+M.rent(newToken.program==="spl"?165:170)+(W.quote?M.rent(165):0n),9,9) + " SOL plus network fees"]] : []),
       ...(verifiedById ? [["IPFS status","Artwork loaded. The JSON matches its IPFS content ID, but public gateways are still catching up."]] : []),
       ["Program", short(t.program)], ["Launch account", short(kp.publicKey.toBase58())], ["Moves", `${fmt(pl.m.supply - pl.burn, d, d)} tokens to vault ${short(t.vault)}${pl.transferFee ? ` · ${fmt(pl.solved.supply,d,d)} after tax` : ""}`],
+      ...(pl.customSplit ? [["For contributors", fmt(pl.solved.presale,d,d)+" tokens"],["For the pool", fmt(pl.solved.pool,d,d)+" tokens"]] : []),
       ...t.fixes.map((f) => ["Also", f.what]),
       ...(W.mintMode === 1 ? [["Mint authority on cancellation",HANDOVER_WARNING]] : []),
       ...(pl.token.custom ? [["Mint authority", authorityLabel(W.mintMode,t.creatorMint.mintAuthority)],

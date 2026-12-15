@@ -38,7 +38,7 @@ const call=async(name,args={})=>(await post("tools/call",{name,arguments:args}))
 assert((await call("check_programs",{rpc:"https://invalid.example"})).isError);
 assert((await call("about",{cluster:"invalid"})).isError);
 const replaySchema=list.find(t=>t.name==="replay_proofs").inputSchema;
-assert.deepEqual(replaySchema.properties.family.enum,["v5","wallet_caps","scheduled","amm-v2","creator","dlmm"]);
+assert.deepEqual(replaySchema.properties.family.enum,["v5","wallet_caps","scheduled","amm-v2","creator","dlmm","split"]);
 assert((await call("replay_proofs",{family:"unknown"})).isError);
 const hostedReplay=JSON.parse((await call("replay_proofs")).content[0].text);
 assert.deepEqual(JSON.parse((await call("replay_proofs",{family:"v5"})).content[0].text),hostedReplay);
@@ -98,7 +98,7 @@ const hostedMain=LV.pinnedLaunches(win.LPM.launches,mainnet);
 const venueNames={1:"lean_amm",2:"raydium",3:"meteora",4:"lean_amm_v2",5:"meteora_dlmm"};
 const about=JSON.parse((await call("about")).content[0].text);
 assert.deepEqual(about.programs,hostedMain.programs.map(p=>({
-  program:p.program,venue:venueNames[p.venue],size:p.size,build_sha256:p.build,wallet_caps:p.venue===LV.DLMM||!!p.walletCaps,...(p.scheduled ? {scheduled:true} : {})
+  program:p.program,venue:venueNames[p.venue],size:p.size,build_sha256:p.build,...(p.customSplit?{custom_split:true}:{}),wallet_caps:!!p.customSplit||p.venue===LV.DLMM||!!p.walletCaps,...(p.scheduled ? {scheduled:true} : {})
 })));
 assert.deepEqual(steps[1].published.map(p=>p.program),hostedMain.programs.filter(p=>!p.walletCaps && !p.scheduled).map(p=>p.program));
 const hostedCaps=hostedMain.programs.filter(p=>p.walletCaps && !p.scheduled);
@@ -114,7 +114,7 @@ assert.deepEqual(hostedCapReplay.steps[1].published,hostedCaps.map(p=>({
 assert.equal(hostedCapReplay.steps[2].run.length,hostedCaps.length);
 const scheduledQuery={family:"scheduled"};
 const hostedScheduled=JSON.parse((await call("replay_proofs",scheduledQuery)).content[0].text);
-const configuredScheduled=hostedMain.programs.filter(p=>p.scheduled && [LV.AMM, LV.CPMM, LV.DAMM].includes(p.venue));
+const configuredScheduled=hostedMain.programs.filter(p=>!p.customSplit && p.scheduled && [LV.AMM, LV.CPMM, LV.DAMM].includes(p.venue));
 assert.deepEqual(hostedScheduled.steps[1].published.map(p=>p.program),configuredScheduled.map(p=>p.program));
 for(const p of configuredScheduled) assert(scheduledBuildFor(mainnet,p));
 const agentGuide=readFileSync(new URL("../agents.html",import.meta.url),"utf8");
@@ -122,14 +122,19 @@ for (const term of ["lean_amm_v2","settlement_dependency","pool_program","launch
   assert(agentGuide.includes(term));
 const creatorReplay = JSON.parse((await call("replay_proofs",{family:"creator"})).content[0].text);
 assert.equal(creatorReplay.revision,"d7ed451cd299c338b4d07352cdd3ea0e52c588ae");
-assert.deepEqual(creatorReplay.steps[1].published.map(p=>p.program),hostedMain.programs.filter(p=>p.configurableFees).map(p=>p.program));
+assert.deepEqual(creatorReplay.steps[1].published.map(p=>p.program),hostedMain.programs.filter(p=>p.configurableFees && !p.customSplit).map(p=>p.program));
 assert.equal(creatorReplay.steps[1].published.length,2);
 assert.equal(creatorReplay.steps.at(-2).run[0],"make -j1 creator-proofs");
 const nativeQuery={family:"amm-v2"};
 assert.deepEqual(scope["amm-v2"],nativeSource);
 const configuredNative=hostedMain.programs.filter(p=>p.venue===LV.AMM_V2 && !p.configurableFees);
-const configuredCreators=hostedMain.programs.filter(p=>p.venue===LV.AMM_V2 && p.configurableFees);
-assert.equal(hostedMain.programs.length,17);
+const configuredCreators=hostedMain.programs.filter(p=>!p.customSplit && p.venue===LV.AMM_V2 && p.configurableFees);
+assert.equal(hostedMain.programs.length,21);
+const splitReplay=JSON.parse((await call("replay_proofs",{family:"split"})).content[0].text);
+assert.deepEqual(splitReplay.steps[1].published.map(p=>p.program),hostedMain.programs.filter(p=>p.customSplit).map(p=>p.program));
+assert.equal(splitReplay.steps[1].published.length,4);
+assert.equal(splitReplay.steps[1].run[0],"make -j1 check-split-built");
+assert.equal(splitReplay.steps.at(-2).run[0],"make -j1 split-proofs");
 const dlmmReplay=JSON.parse((await call("replay_proofs",{family:"dlmm"})).content[0].text);
 assert.equal(dlmmReplay.steps[1].published.length,1);
 assert.equal(dlmmReplay.steps[1].published[0].program,about.meteora_dlmm.launch_program);
@@ -1089,6 +1094,42 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
         assert(explicit.ok);
         assert.equal(parse(draftOf(explicit)).venue,venue==="raydium"?LV.CPMM:LV.DAMM);
         assert.equal(explicit.wallet_cap_bps,undefined);
+      }
+      const splits=win.LPM.launches[mainnet].scheduled.split;
+      for (const [key,pin] of Object.entries(splits)) {
+        const so=artifact("build/lean_launch_split_"+(key==="ammV2Fees"?"creator":key)+".so");
+        assert.deepEqual(install(pin.program,so),pin);
+      }
+      const flexible=localServer(win.LPM.launches[mainnet],mainnet);
+      for(const contributor_bps of [0,10000,"100",0.01,null,-1])
+        await reject(flexible,"plan_presale",{...implicit,contributor_bps},/contributor_bps/);
+      await reject(creatorServer,"build_announce",{...implicit,contributor_bps:7000},/unavailable/);
+      for (const [venue,name] of [["lean_amm_v2","ammV2Fees"],["raydium","cpmm"],["meteora","damm"],["meteora_dlmm","dlmm"]]) {
+        for(const usdc of [false,true]) {
+          const q=usdc?{min_usdc:"5",max_usdc:"9"}:{min_sol:"2",max_sol:"5"};
+          const request={wallet,mint:saleMint,...q,venue,contributor_bps:7000,team_pct:10,team_wallet:wallet,
+            ...(usdc?{wallet_cap_usdc:"3"}:venue==="lean_amm_v2"?{wallet_cap_bps:0}:{})};
+          const plan=await readResult(flexible,"plan_presale",request);
+          assert(plan.ok,plan.problems.join(" "));
+          assert.equal(plan.launch_program,splits[name].program);
+          assert.equal(plan.split.contributor_bps,7000);
+          assert.equal(plan.split.pool_token_bps,3000);
+          assert.equal(plan.split.rounding_burn_base_units,"0");
+          assert(plan.opening_pool_fdv.soft>plan.starting_fdv.soft);
+          const payload=payloadOf(plan);
+          assert.equal(payload.v,7);
+          assert.equal(parse(draftOf(plan)).contributorPct,"70");
+          for(const patch of [{contributorBps:0},{contributorBps:undefined},{v:3}])
+            assert.throws(()=>parse("#draft="+Buffer.from(JSON.stringify({...payload,...patch})).toString("base64url")));
+          // The standalone DLMM dependency is covered by its own fixture.
+          if (venue==="meteora_dlmm") continue;
+          const built=await readResult(flexible,"build_announce",request);
+          const tx=VersionedTransaction.deserialize(Buffer.from(built.transaction_base64,"base64"));
+          const ix=tx.message.compiledInstructions.at(-1), data=Buffer.from(ix.data);
+          assert.equal(String(tx.message.staticAccountKeys[ix.programIdIndex]),splits[name].program);
+          assert.equal(data.readBigUInt64LE(34),9500n);
+          assert.deepEqual([47,56,65].map(i=>data.readBigUInt64LE(i)),[63n,27n,10n].map(x=>x*whole/100n));
+        }
       }
       const reviewedBytes=Buffer.from("reviewed fixture"),seed=Buffer.from("treasury");
       const reviewed=install(addr("reviewed protocol"),reviewedBytes,16);

@@ -13,6 +13,7 @@ import * as LM from './launchmint.js';
 import { VENUE_V2, V2_AMM, verifyV2, announceV2, isV2FeeBuild } from './ammV2.js';
 import { addTokenHook } from './creatorHook.js';
 import { inspectCreatorMint, netAmount } from './creatorToken.js';
+import { splitBuilds } from './splitBuilds.js';
 import { mintOf } from './farmverify.js';
 import { checkRecord } from './verify.js';
 
@@ -68,7 +69,8 @@ export const destination = (seed, bump, program) => M.b58encode(M.sha256(Uint8Ar
  * one base unit) goes to the team if it has a share, else to the protocol if it has one; else that unit is burned
  * from the launcher's account in the Announce transaction (`burn`), so that the table is the whole supply. Never to a
  * 0% team. → { presale, pool, team, protocol, burn, supply } or null if it cannot be made. */
-export function solveTable(supply, team, protocol, bps) {
+export function solveTable(supply, team, protocol, bps, contributorBps = null) {
+  if (contributorBps !== null) return L.splitTable(supply, team, protocol, contributorBps);
   const S = BigInt(supply), T = BigInt(team), P = BigInt(protocol), B = BigInt(bps), R = S - T - P;
   if (R <= 0n || B <= 0n) return null;
   let p = (R * 10000n) / (10000n + B);
@@ -79,6 +81,21 @@ export function solveTable(supply, team, protocol, bps) {
   return T ? { presale: p, pool, team: T + left, protocol: P, burn: 0n, supply: S } : P ? { presale: p, pool, team: 0n, protocol: P + left, burn: 0n, supply: S }
     : { presale: p, pool, team: 0n, protocol: 0n, burn: left, supply: S - left };
 }
+/** Validate the actual pool deposit at the minimum possible successful
+ * raise. Fee schedules and the mint must be read again before Announce. */
+export function openingIssue(pool, fees, transferFee, epoch, soft, bps, protocol) {
+  const net = netAmount(pool, transferFee, epoch);
+  if (!net) return 'The transfer tax leaves no tokens for the pool.';
+  if (fees && soft && bps) {
+    const quote = L.poolQuote({protocol,poolBps:BigInt(bps)},soft);
+    if ((net + fees.virtualA) * (quote + fees.virtualB) < 1000000n)
+      return 'The opening pool would have too little liquidity at the soft cap. Increase its token allocation or raise the minimum.';
+  }
+  return null;
+}
+export const receiptWarning = 'At the hard cap, this receipt could round down to zero tokens. Higher demand or a transfer tax can reduce the claim further.';
+export const roundsToZero = (l, amount) => amount > 0n && l.tPresale * amount < (l.raised > l.hard ? l.raised : l.hard);
+
 /** The team recipient Announce records when the team has no share: the System program's address (no one can hold a
  * token account for it; nothing is ever paid). lean-launch INTERFACE.md §4.1 allows it, or the launcher. */
 export const NO_TEAM = M.SYSTEM;
@@ -121,6 +138,16 @@ export function pinnedLaunches(pins, cluster) {
         ...(configurableFees ? {configurableFees:true} : {}), build: published ? a.build : null, size: published ? a.size : null });
     }
   }
+  // An optional wallet limit is encoded in Announce. A single verified
+  // split program per venue handles both receipt layouts.
+  if (cluster === 'mainnet-beta') for (const [name, a] of Object.entries(p.scheduled?.split ?? {})) {
+    const venue = VENUE_KEYS[name], expected = splitBuilds[venue];
+    if (!['ammV2Fees','cpmm','damm','dlmm'].includes(name) || !expected || !M.isKey(a?.program) ||
+        a.size !== expected[0] || a.build !== expected[1] || programs.some(q => q.program === a.program))
+      fail('Invalid custom token split program or build.');
+    programs.push({ program:a.program, venue, scheduled:true, customSplit:true, size:a.size, build:a.build,
+      ...(venue === AMM_V2 ? {configurableFees:true} : {}) });
+  }
   // Keep the native selection even when the RPC filters out a missing
   // deployment. A partial configuration cannot authorize a v1 fallback.
   const custom = programs.some(p => p.configurableFees);
@@ -133,12 +160,15 @@ export const capProgram = (pin, venue) => pin?.programs?.find((p) => p.venue ===
 // settlement time, even when the two releases use identical account layouts.
 const validScheduled = p => p?.scheduled === true && M.isKey(p.program) &&
   /^[a-f0-9]{64}$/.test(p.build || '') && Number.isSafeInteger(p.size) && p.size > 0;
-export function scheduledProgram(pin, venue, limited = false) {
+export function scheduledProgram(pin, venue, limited = false, customSplit = false) {
+  if (customSplit) return pin?.cluster === 'mainnet-beta' && pin.programs?.find(p => validScheduled(p) &&
+    p.venue === venue && p.customSplit === true && p.size === splitBuilds[venue]?.[0] &&
+    p.build === splitBuilds[venue]?.[1] && !!p.configurableFees === (venue === AMM_V2)) || null;
   // Keep the release choice through RPC filtering, even if both new
   // programs are unavailable. Never downgrade a creator's transaction.
   const custom = venue === AMM_V2 && (pin?.custom || pin?.programs?.some(p=>p.configurableFees));
   return pin?.cluster === 'mainnet-beta' && pin.programs?.find(p => validScheduled(p) &&
-    p.venue === venue && (venue === DLMM || !!p.walletCaps === !!limited) && !!p.configurableFees === !!custom) || null;
+    !p.customSplit && p.venue === venue && (venue === DLMM || !!p.walletCaps === !!limited) && !!p.configurableFees === !!custom) || null;
 }
 export function creationVenues(pin) {
   const native = pin?.cluster === 'mainnet-beta' && (pin.native || pin.programs.some(p => p.venue === AMM_V2 && p.scheduled));
@@ -151,7 +181,7 @@ export function nativeRelease(pin, program) {
   if (pin?.cluster !== 'mainnet-beta' || !validScheduled(p) || p.venue !== AMM_V2 ||
       !!p.configurableFees !== isV2FeeBuild('mainnet',p))
     fail('Unsupported settlement venue or wallet limit for this native Fair Launch release.');
-  return {cluster:'mainnet', program, walletCaps:!!p.walletCaps, ...(p.configurableFees ? {configurableFees:true} : {})};
+  return {cluster:'mainnet', program, walletCaps:!!p.walletCaps, ...(p.customSplit ? {customSplit:true} : {}), ...(p.configurableFees ? {configurableFees:true} : {})};
 }
 // The AMM may be upgraded. Recheck its complete allocation with the frozen
 // Launch program at every funding action, independently of the gate cache.
@@ -272,7 +302,12 @@ export async function readLaunches({ read, pin, addresses }) {
         if (l.quote !== SOL && l.quote !== USDC || l.quoteDecimals !== (l.quote === USDC ? 6 : 9))
           fail('The launch currency or decimals do not match the program.');
       } else if (pin.cluster === 'mainnet-beta' && l.quote !== SOL) fail('Unexpected quote currency for a legacy sale.');
-      if ((prog.venue !== DLMM && Boolean(l.walletCap) !== (prog.walletCaps === true)) ||
+      if (prog.customSplit) {
+        if (scheduledProgram(pin,prog.venue,false,true)?.program !== la.owner)
+          fail('Unrecognized custom token split program.');
+        l.raw.customSplit = l.customSplit = true;
+      }
+      if ((!prog.customSplit && prog.venue !== DLMM && Boolean(l.walletCap) !== (prog.walletCaps === true)) ||
           (!l.walletCapBps && l.walletCap && (l.walletCap < MIN[l.quote] || l.walletCap > l.hard))) {
         fail('The wallet limit does not match the pinned Fair Launch program.');
       }
@@ -756,7 +791,10 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, new
   needPin(pin);
   if (!creationVenues(pin).includes(venue)) fail('Unsupported settlement venue. No transaction can be prepared.');
   if (![SOL, USDC].includes(t.quote)) fail('Choose SOL or USDC.');
-  const scheduled = pin.cluster === 'mainnet-beta' && (venue === DLMM || venue === AMM_V2 || t.quote === USDC || Number(t.terms?.fill) === 1);
+  const customSplit = t.customSplit === true;
+  if (customSplit && !scheduledProgram(pin,venue,false,true))
+    fail('Custom token splits are unavailable for this venue. No transaction was prepared.');
+  const scheduled = pin.cluster === 'mainnet-beta' && (customSplit || venue === DLMM || venue === AMM_V2 || t.quote === USDC || Number(t.terms?.fill) === 1);
   const cap = BigInt(walletCap);
   if (!Number.isInteger(walletCapBps) || walletCapBps < 0 || walletCapBps > 10000 ||
       (t.walletCapBps != null && walletCapBps !== t.walletCapBps) || (walletCapBps && (cap || ![AMM_V2,DLMM].includes(venue))))
@@ -764,7 +802,7 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, new
   if (t.walletCap != null && cap !== BigInt(t.walletCap)) fail('The wallet limits disagree. Review the terms.');
   if (cap && (cap < MIN[t.quote] || cap > BigInt(t.hard))) fail('The wallet limit must be between the minimum deposit and the hard cap.');
   const prog = scheduled
-    ? scheduledProgram(pin, venue, !!(cap || walletCapBps)) || fail(t.quote === USDC
+    ? scheduledProgram(pin, venue, !!(cap || walletCapBps), customSplit) || fail(t.quote === USDC
       ? 'This venue currently supports SOL launches only. USDC is a preview.'
       : 'Scheduled first-come launches are in preview. An early-settling program will not be substituted.')
     : cap ? capProgram(pin, venue) || fail('Wallet limits are in preview. This venue has no active capped program.')
@@ -782,10 +820,16 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, new
   const creation = newToken ? LM.createToken({...newToken,launcher,mint}) : null;
   if (creation) tok.ata = creation.ata;
   const m = tok.mint, burnt = BigInt(t.burn || 0);
+  if (customSplit && burnt) fail('A custom token split must allocate every unit without a rounding burn.');
   if (burnt < 0n || burnt > 1n) fail('At most one base unit is burned to make the table exact.');
   const supply = netAmount(m.supply - burnt, tok.creatorMint?.transferFee, tok.epoch);
-  const code = L.checkTerms({ now: now + 30, notice: pin.notice, start: t.start, end: t.end, soft: t.soft, hard: t.hard, poolBps: t.bps, table: t.table, supply, protocol: t.protocol, protocolDataLen: t.protocol ? (await checkProtocol({ read, program: t.protocol.program })).size + 45 : undefined });
+  const code = L.checkTerms({ customSplit:prog.customSplit === true, now: now + 30, notice: pin.notice, start: t.start, end: t.end, soft: t.soft, hard: t.hard, poolBps: t.bps, table: t.table, supply, protocol: t.protocol, protocolDataLen: t.protocol ? (await checkProtocol({ read, program: t.protocol.program })).size + 45 : undefined });
   if (code) fail(`The terms are out of the program's rules: ${L.ERRORS[code]}.`);
+  if (customSplit) {
+    const pool = t.table.reduce((sum,[k,n])=>k === POOL ? sum + BigInt(n) : sum,0n);
+    const issue = openingIssue(pool, t.terms.ammV2Fees, tok.creatorMint?.transferFee, tok.epoch, t.soft, t.bps, t.protocol);
+    if (issue) fail(issue);
+  }
   const pt = L.checkPoolTerms(venue, t.terms);
   if (pt) fail(`The pool and LP terms are out of the program's rules: ${L.ERRORS[pt]}.`);
   if (venue === CPMM && !cpmmConfigOk((await read([b58(t.terms.config)]))[0], netKey(pin))) fail('That Raydium fee tier is not a CPMM config open to new pools on this cluster.');

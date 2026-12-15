@@ -10,6 +10,8 @@ import { newWorld, addr, setProgram, setAccount } from "../../server/test/world.
 import { tokenAccountBytes,mintBytes } from "../../server/test/farmworld.mjs";
 import { addLaunch } from "../../server/test/launchworld.mjs";
 import * as L from "../src/launch.js";
+import {CREATOR_TABLE,creatorAddresses} from "../src/ammV2.js";
+import {FIXED_V2_FEES} from "../src/ammV2Fees.js";
 import * as LV from "../src/launchverify.js";
 import * as M from "../src/market.js";
 const {chromium}=await import(process.env.PLAYWRIGHT_CORE || "playwright-core");
@@ -79,13 +81,13 @@ const source=(await build({stdin:{contents:entry,resolveDir:web},write:false,bun
 const tab=await browser.newPage({serviceWorkers:"block"});
 await tab.route("**/*",r=>r.request().url().endsWith("f.js")?r.fulfill({contentType:"text/javascript",body:source}):r.fulfill({contentType:"text/html",body:'<script type="module" src="/f.js"></script>'}));
 await tab.goto("https://example.test/");await tab.waitForFunction(()=>!!window.go);
-for(const quote of [0,1]) for(const limited of [false,true]){
- const w=newWorld(), now=Math.floor(Date.now()/1000),program=(limited?pins.capped:pins).ammV2.program;
+for(const split of [false,true]) for(const quote of [0,1]) for(const limited of [false,true]){
+ const w=newWorld(), now=Math.floor(Date.now()/1000),program=split?pins.split.ammV2Fees.program:(limited?pins.capped:pins).ammV2.program;
  const loader=(program,so,pad=0)=>{
     const old=setProgram(w,program,{so,pad}), pd=String(L.programData(program));
     w.accounts.get(program).data.set(M.key(pd),4);w.accounts.set(pd,w.accounts.get(old));
  };
- loader(program,readFileSync(root+"/build/lean_launch_amm_v2"+(limited?"_capped":"")+".so"));
+ loader(program,readFileSync(root+"/build/lean_launch_"+(split?"split_creator":"amm_v2"+(limited?"_capped":""))+".so"));
  const amm=readFileSync(root+"/tests/fixtures/lean_amm_v2.so");loader(LV.NATIVE_AMM,amm,amm.length);
  const account=(key,owner,data)=>setAccount(w,key,{owner,data,lamports:10000000});
  const clock=Buffer.alloc(40);clock.writeBigUInt64LE(1000n,0);clock.writeBigInt64LE(BigInt(now),32);
@@ -95,15 +97,15 @@ for(const quote of [0,1]) for(const limited of [false,true]){
    account(owner,M.SYSTEM,Buffer.alloc(0));
    account(M.ataAddress(owner,net.usdc,M.TOKEN),M.TOKEN,tokenAccountBytes({owner,mint:net.usdc,amount:1n}));
  }
- const table=L.altAddresses(L.NETS.mainnet), lut=Buffer.alloc(56+table.length*32);
+ const table=split?creatorAddresses():L.altAddresses(L.NETS.mainnet), lut=Buffer.alloc(56+table.length*32);
  lut.writeUInt32LE(1);lut.writeBigUInt64LE((1n<<64n)-1n,4);
  table.forEach((pk,i)=>lut.set(pk.toBytes(),56+32*i));
- account(L.ALTS.mainnet,"AddressLookupTab1e1111111111111111111111111",lut);
- const sale=addLaunch(w,{program,net,name:"fixture",usdc:quote?net.usdc:null,token:{spl:true,name:"Test",symbol:"T",decimals:6},
-    l:{venue:4,terms:{lpLock:0,fill:1},announced:now-100000,start:now-1000,end:now-50,deadline:now+172750,
-       soft:10000000n,hard:50000000n,raised:50000000n,open:1,poolBps:9500,table:[{kind:1,amount:10000000000n},{kind:2,amount:9500000000n}]}});
+ account(split?CREATOR_TABLE:L.ALTS.mainnet,"AddressLookupTab1e1111111111111111111111111",lut);
+ const sale=addLaunch(w,{program,net,name:split?"split":"fixture",usdc:quote?net.usdc:null,token:{spl:true,name:"Test",symbol:"T",decimals:6},
+    l:{venue:4,terms:{lpLock:0,fill:1,...(split?{ammV2Fees:FIXED_V2_FEES}:{})},announced:now-100000,start:now-1000,end:now-50,deadline:now+172750,
+       soft:10000000n,hard:50000000n,raised:50000000n,open:1,poolBps:9500,table:[{kind:1,amount:split?13000000000n:10000000000n},{kind:2,amount:split?6500000000n:9500000000n}]}});
  if (limited) w.accounts.get(sale.launch).data.writeUInt32LE(50000000,356);
  const accounts=[...w.accounts].map(([k,a])=>[k,{...a,data:a.data.toString('base64'),lamports:String(a.lamports)}]);
- console.log(quote?"USDC":"SOL",limited?"capped":"regular",await tab.evaluate(data=>window.go(data),{accounts,program,pins,launch:sale.launch}));
+ console.log(split?"custom split":"auto",quote?"USDC":"SOL",limited?"capped":"regular",await tab.evaluate(data=>window.go(data),{accounts,program,pins,launch:sale.launch}));
 }
 } finally {await browser.close()}

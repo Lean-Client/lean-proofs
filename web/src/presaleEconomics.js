@@ -38,6 +38,9 @@ function terms(l) {
   const tPresale = uint(a?.presale ?? l.tPresale), tPool = uint(a?.pool ?? l.tPool);
   const tTeam = uint(a?.team ?? l.tTeam ?? 0n), tProtocol = uint(a?.protocol ?? l.tProtocol ?? 0n);
   const poolBps = uint(l.poolBps ?? l.bps ?? (protocol ? null : 9500n));
+  // A draft opts in explicitly. On live sales the pinned release supplies
+  // this capability. Never infer it from a malformed legacy allocation.
+  const customSplit = l.customSplit === true;
   if (!tPresale || !tPool || tTeam === null || tProtocol === null || !poolBps) return null;
   // announceTerms uses the supply after any one-unit burn by solveTable.
   const supply = tPresale + tPool + tTeam + tProtocol;
@@ -53,14 +56,16 @@ function terms(l) {
       (a?.supply != null && uint(a.supply) !== supply) ||
       (a && l.m?.supply != null && uint(l.netSupply ?? l.m.supply) !== supply + burn) ||
       tPresale < L.MIN_PRESALE || tPool < L.MIN_POOL || tTeam > supply / 10n ||
-      poolBps > 9500n || tPool !== tPresale * poolBps / 10000n ||
+      poolBps > 9500n || (!customSplit && tPool !== tPresale * poolBps / 10000n) ||
       (!protocol && (poolBps !== 9500n || tProtocol))) return null;
   if (l.state != null && ![L.ANNOUNCED, L.FINALIZED, L.RECLAIMED].includes(l.state)) return null;
   if (l.state === L.FINALIZED && (raised < soft || uint(l.used) !== min(raised, hard))) return null;
   const valuationSupply = uint(l.grossSupply ?? l.m?.supply ?? supply + burn);
   if (valuationSupply == null || valuationSupply < burn) return null;
+  if (a && l.grossSupply != null && netAmount(valuationSupply-burn, tax, epoch) !== supply) return null;
   if (l.venue === 5 && (!L.validDlmmTerms(l.terms) || netPool < 1000000n || soft*poolBps < 9000000000n)) return null;
-  return { binStep:l.venue === 5 ? l.terms.binStep : null, soft, hard, raised, fill, protocol, quote, walletCap, walletCapBps, poolBps, supply, burn, tPresale, tPool, tTeam, tProtocol,
+  return { customSplit, damm:l.venue === L.VENUE.damm, binStep:l.venue === 5 ? l.terms.binStep : null,
+    soft, hard, raised, fill, protocol, quote, walletCap, walletCapBps, poolBps, supply, burn, tPresale, tPool, tTeam, tProtocol,
     virtualA, virtualB, netPool, tax, epoch, valuationSupply:valuationSupply-burn,
     tokenUnit: 10n ** d, quoteUnit: 10n ** qd, decimals: Number(d), quoteDecimals: Number(qd) };
 }
@@ -85,11 +90,12 @@ export function quoteValuations(l) {
   return v && {soft:quoteAmount(v.soft),hard:quoteAmount(v.hard),current:quoteAmount(v.current)};
 }
 
-// Estimate the opening pool separately from the sale. Only real reserves
-// are funded. Virtual balances change the ratio, and the transfer tax can
-// change the number of real tokens deposited. Reprice at the current epoch.
+// Custom token allocations are independent of the pool's share of the
+// raise, even for constant-product pools without virtual balances or tax.
+const separateOpening = l => l?.customSplit === true || l?.venue === 5 ||
+  (l?.venue === 4 && !!l.terms?.ammV2Fees);
 export function openingValuations(l) {
-  if (l?.venue !== 5 && (l?.venue !== 4 || !l.terms?.ammV2Fees)) return launchValuations(l);
+  if (!separateOpening(l)) return launchValuations(l);
   const t=terms(l);
   if (!t?.netPool) return null;
   const at=used=>scenario(t,used,0n).poolFdv;
@@ -98,7 +104,7 @@ export function openingValuations(l) {
 }
 
 export function quotePoolValuations(l) {
-  if (l?.venue !== 5 && (l?.venue !== 4 || !l.terms?.ammV2Fees)) return null;
+  if (!separateOpening(l)) return null;
   const v=openingValuations(l);
   return v && {soft:quoteAmount(v.soft),hard:quoteAmount(v.hard),current:quoteAmount(v.current)};
 }
@@ -136,6 +142,12 @@ function scenario(t, demand, contribution, phase = 'draft') {
   const poolQuote = L.poolQuote(t, used);
   const poolFunded = !!(poolQuote && t.netPool);
   let poolPrice = poolFunded ? spot(t, poolQuote + t.virtualB, t.netPool + t.virtualA) : null;
+  if (poolFunded && t.damm && t.customSplit) {
+    // Model the default whole-range position used by the SDK. The
+    // finalizer supplies this square-root price in Q64.64 format.
+    const { sqrtPrice } = L.dammLiquidity(t.netPool, poolQuote);
+    poolPrice = spot(t, sqrtPrice * sqrtPrice, 1n << 128n);
+  }
   if (t.binStep) poolPrice = poolQuote >= 900000n
     ? spot(t, L.dlmmPrice(t.binStep,L.dlmmBin(t.binStep,t.netPool,poolQuote)),1n<<64n) : null;
   // At least this many distinct wallets must have contributed to reach the

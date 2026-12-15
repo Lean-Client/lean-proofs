@@ -139,7 +139,7 @@ const earlyPins={
 };
 export function replayPlan(prog,evidence,token,presale,percentage){
   if(!evidence)return null;
-  const family=prog.venue===LV.DLMM?"dlmm":prog.configurableFees?"creator":prog.venue===LV.AMM_V2?"amm-v2":prog.scheduled?"scheduled":prog.walletCaps?"wallet_caps":"v5";
+  const family=prog.customSplit?"split":prog.venue===LV.DLMM?"dlmm":prog.configurableFees?"creator":prog.venue===LV.AMM_V2?"amm-v2":prog.scheduled?"scheduled":prog.walletCaps?"wallet_caps":"v5";
   if(!prog.scheduled) {
     const row=earlyPins[prog.program];
     if(!row || row[0]!==family || row[1]!==prog.build || row[2]!==prog.size)return null;
@@ -152,9 +152,9 @@ export function replayPlan(prog,evidence,token,presale,percentage){
       applicable?evidence.status:"This uncapped creator release has a reproducible build and runtime tests. The wallet-limit theorems do not apply.",
     assumptions:applicable?evidence.assumptions:null,limits:evidence.limits,
     instructions:{tool:"replay_proofs",arguments:{family,cluster}},
-    local:{repository:"https://github.com/Lean-Client/lean-launch",runner_revision:family==="dlmm"?"d54a2f26ebf8f2936d602c8dfce3c6c95e9826d7":"d00a71017449bee752fa5fe7c59142220e95872c",
+    local:{repository:"https://github.com/Lean-Client/lean-launch",runner_revision:family==="split"?evidence.runner:family==="dlmm"?"d54a2f26ebf8f2936d602c8dfce3c6c95e9826d7":"d00a71017449bee752fa5fe7c59142220e95872c",
       command:"node scripts/replay-fair-launch.mjs "+presale+" "+prog.program+" "+token.mint,
-      guide:family==="dlmm"?evidence.guide:"https://github.com/Lean-Client/lean-launch/blob/d00a71017449bee752fa5fe7c59142220e95872c/REVIEW.md",
+      guide:family==="split"||family==="dlmm"?evidence.guide:"https://github.com/Lean-Client/lean-launch/blob/d00a71017449bee752fa5fe7c59142220e95872c/REVIEW.md",
       rule:"Review the pinned runner and use an isolated local checkout. Compare the result with this sale, mint, program, revision and hash. Only report completed proofs after a successful run and inspection of the axiom output."}};
 }
 
@@ -200,6 +200,7 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   if(t.transferHook || t.transferHookAuthority)flag("hook","risk","A transfer hook can reject deposits or claims. Review the hook program and who can replace it.");
   if(t.transferFee)flag("tax","risk","Transfers can reduce pool funding and net claims. Inspect both tax schedules and the fee authorities.");
   if(l.quote===LV.USDC)flag("quote_freeze","review","A USDC account freeze can prevent contributions, settlement or refunds.");
+  if(l.customSplit)flag("token_split","review","Compare the sale price with the opening pool price. The token allocation is independent of the quote allocation.");
   if(l.tTeam)flag("team","review","The team has an allocation. Review the amount and vesting terms.");
   if(!l.walletCap)flag("no_cap","review","There is no per-wallet limit on deposits.");
   if(l.terms.ammV2Fees?.schedule)flag("fee_schedule","review","The base swap fee changes over time. Check the opening rate and decline schedule.");
@@ -247,6 +248,7 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
     funding_balances:funding?{token_base_units:r.vault.amount,announced_base_units:required,quote_base_units:quote,
       recorded_deposits_base_units:l.raised,quote_includes_rent:!r.usdc}:null,
     protocol:f.protocol?{...f.protocol,verified_handover:protocolOK}:null,window:f.window,raise:f.raise,split:f.split,
+    ...(l.customSplit?{sale_fdv:f.starting_fdv,opening_pool_fdv:f.opening_pool_fdv}:{}),
     pool:{...f.pool,base_opening_fee_bps:knownFee?fee/100000:null,announced_lock_or_burn:locked},
     directory_targets:readers,follow_up_on_lean_mcp:next,
     directory_hash_basis:"The Directory strips trailing zeroes from ProgramData code. Release hashes cover the exact executable file.",

@@ -27,8 +27,16 @@ const identity = {program:LV.scheduledProgram(pin,4)?.program,launch:addr("fixtu
 test("native pins replace creation, retain v1 sales and never downgrade partial releases",async()=>{
   assert.ok(identity.program);
   assert.deepEqual(LV.creationVenues(pin),[4,2,3,5]);
-  assert.equal(pin.programs.length,17);
-  assert.equal(pin.programs.filter(p=>p.configurableFees).length,2);
+  assert.equal(pin.programs.length,21);
+  assert.equal(pin.programs.filter(p=>p.configurableFees).length,3);
+  for (const venue of [2,3,4,5]) {
+    const custom = LV.scheduledProgram(pin,venue,false,true);
+    assert.equal(custom.customSplit,true);
+    assert.equal(custom,LV.scheduledProgram(pin,venue,true,true));
+    assert.notEqual(custom.program,LV.scheduledProgram(pin,venue,true).program);
+    const partial={...pin,programs:pin.programs.filter(p=>p!==custom)};
+    await assert.rejects(LV.announceTx({pin:partial,venue,t:{customSplit:true,quote:0}}),/Custom token splits are unavailable/);
+  }
   assert.equal(LV.scheduledProgram(pin,4,true).configurableFees,true);
   assert.equal(LV.scheduledProgram(pin,4,false).configurableFees,true);
   assert.equal(pin.programs.filter(p=>p.venue===4 && !p.configurableFees).length,2);
@@ -188,4 +196,24 @@ test("native Announce and contribution against mainnet artifacts "+[custom,limit
   bad[90]^=1;
   clock.writeBigInt64LE(BigInt(now+500),32); account(LV.CLOCK,"Sysvar1111111111111111111111111111111111111",clock);
   await assert.rejects(LV.finalizeTx(ask),/two-step/);
+});
+
+test("token split conserves spendable units and the quote rule stays independent",()=>{
+  const supply=10_000_000_003n;
+  for(const bps of [1,2000,5000,7000,9999]) {
+    const s=LV.solveTable(supply,1_000_000_000n,500_000_000n,8000,bps);
+    assert.equal(s.presale+s.pool+s.team+s.protocol,supply);
+    assert.equal(s.burn,0n);
+    assert.equal(s.presale,8_500_000_003n*BigInt(bps)/10000n);
+  }
+  for(const n of [-1,0,10000,0.2,'7']) assert.equal(L.splitTable(supply,0n,0n,n),null);
+  const t={now:0,notice:0,start:1,end:2,soft:1,hard:2,table:[[1,7_000_000n],[2,3_000_000n]],supply:10_000_000n,poolBps:9500};
+  assert.equal(L.checkTerms(t),3);
+  assert.equal(L.checkTerms({...t,customSplit:true}),null);
+  assert.equal(L.checkTerms({...t,customSplit:true,poolBps:9400}),16);
+  assert.equal(L.checkTerms({...t,customSplit:true,supply:10_000_001n}),16);
+  const tax={bps:9999,maxFee:10_000n};
+  assert.match(LV.openingIssue(10000n,{virtualA:0n,virtualB:0n},tax,null,1000000n,9500,null),/little liquidity/);
+  assert.equal(LV.openingIssue(10000n,{virtualA:1n,virtualB:0n},tax,null,1000000n,9500,null),null);
+  assert.equal(LV.roundsToZero({tPresale:1_000_000n,hard:20_000_000_000_000n},10_000_000n),true);
 });

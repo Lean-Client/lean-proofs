@@ -53,11 +53,17 @@ export function readDraft(hash, cluster) {
   // v4 always uses scheduled Lean AMM v2, even for proportional SOL.
   // v5 requires the full fee record. A legacy importer must reject the link
   // instead of silently creating a fixed-fee or authority-revoking sale.
-  const dlmm = d?.v === 6, configurable = d?.v === 5, native = dlmm || configurable || d?.v === 4, preview = native || d?.v === 3, capped = d?.v === 2;
+  // v7 makes a missing or ignored split a hard error on older clients.
+  const split = d?.v === 7;
+  if (split && (![2,3,4,5].includes(d.venue) || !Number.isInteger(d.contributorBps) ||
+      d.contributorBps < 1 || d.contributorBps > 9999)) throw Error("Invalid token split");
+  const dlmm = d?.v === 6 || (split && d.venue === 5), configurable = d?.v === 5 || (split && d.venue === 4);
+  const native = dlmm || configurable || d?.v === 4, preview = native || d?.v === 3 || split, capped = d?.v === 2;
   const extras = dlmm ? ["dlmmStep","walletCapBps"] : configurable ? ["ammV2Fees", "mintMode", "customToken", "walletCapBps"] : [];
+  if (split) extras.push("contributorBps");
   if ((!preview && !capped && d?.v !== 1) ||
       !only(d, preview ? [...fields, "walletCap", "quote", ...extras] : capped ? [...fields, "walletCap"] : fields) ||
-      (preview && (cluster !== "mainnet-beta" || ![0,1].includes(d.quote) || (!native && d.quote === 0 && d.fill !== 1))) ||
+      (preview && (cluster !== "mainnet-beta" || ![0,1].includes(d.quote) || (!native && !split && d.quote === 0 && d.fill !== 1))) ||
       d.cluster !== cluster || (native ? d.venue !== (dlmm ? 5 : 4) || d.lp === 2 || d.tier !== null || d.anti || d.dyn || d.qOnly : ![1,2,3].includes(d.venue)) ||
       ![0,1].includes(d.fill) || ![0,1,2].includes(d.lp) || !["me","other"].includes(d.lpTo) ||
       !time(d.start) || !time(d.end) || d.end <= d.start ||
@@ -66,7 +72,7 @@ export function readDraft(hash, cluster) {
       (d.team !== "" && !addr(d.team)) || (d.lpOther !== "" && !addr(d.lpOther)) ||
       (d.lpTo === "other" && !addr(d.lpOther)) || (d.tier !== null && !addr(d.tier))) throw Error("Invalid terms");
   const { teamPct,team,soft,hard,venue,fill,lp,lpTo,lpOther,tier,dfee,anti,aStart,aMin,dyn,qOnly } = d;
-  const out = { teamPct,team,soft,hard,venue,fill,lp,lpTo,lpOther,tier,dfee,anti,aStart,aMin,dyn,qOnly,
+  const out = { ...(split ? {contributorPct:String(d.contributorBps/100)} : {}), teamPct,team,soft,hard,venue,fill,lp,lpTo,lpOther,tier,dfee,anti,aStart,aMin,dyn,qOnly,
     start: local(d.start), end: local(d.end), len: d.end-d.start, openPick: null, lenPick: null };
   if (dlmm) {
     if (!/^\d+(?:\.\d{1,2})?$/.test(dfee) || !validDlmmTerms({binStep:d.dlmmStep,baseFeeBps:Math.round(Number(dfee)*100)}) ||

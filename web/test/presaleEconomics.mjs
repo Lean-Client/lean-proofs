@@ -5,7 +5,8 @@ import * as L from '../src/launch.js';
 import * as LV from '../src/launchverify.js';
 import { presaleView } from '../src/presaleView.js';
 import { quoteRate, dollarRange, valuationText } from '../src/launchUsd.js';
-import { presaleEconomics, poolCurve, formatRatio, quoteValuations, launchValuations } from '../src/presaleEconomics.js';
+import { presaleEconomics, poolCurve, formatRatio, quoteValuations, launchValuations,
+  openingValuations, quotePoolValuations } from '../src/presaleEconomics.js';
 
 const SOL = 1_000_000_000n, USDC = 1_000_000n, MAX = (1n << 64n) - 1n;
 const presale = 100_000_000n * 1_000_000n, pool = 95_000_000n * 1_000_000n;
@@ -386,6 +387,95 @@ test('starting valuation uses full allocations and only accepted funds', () => {
   const vals=launchValuations(launch);
   for(const k of ['soft','hard','current']) assert.deepEqual(vals[k],preview()[k].fdv);
   assert.equal(valuationText("SOL","devnet",vals.soft,vals.hard),"20 – 200 SOL");
+});
+
+const split = { ...launch, scheduled:true, venue:LV.CPMM, customSplit:true, tTeam:0n,
+  tPresale:120_000_000_000_000n, tPool:80_000_000_000_000n, terms:{ fill:0, lpLock:L.LP.locked } };
+
+test('a creator split changes sale and opening prices independently without changing the raise fee or refunds', () => {
+  const scenario = presaleEconomics(split, { raise:120n*SOL, contribution:12n*SOL }).selected;
+  assert.equal(scenario.soldBps,6000n);
+  assert.equal(scenario.receipt.tokens,split.tPresale/10n);
+  assert.equal(scenario.receipt.back,2n*SOL);
+  assert.equal(scenario.poolQuote,95n*SOL);
+  assert.equal(scenario.fee,5n*SOL);
+  assert.equal(formatRatio(scenario.price),'0.00000083333');
+  assert.equal(formatRatio(scenario.poolPrice),'0.0000011875');
+  assert.equal(formatRatio(scenario.fdv),'166.67');
+  assert.equal(formatRatio(scenario.poolFdv),'237.5');
+  assert.deepEqual(quotePoolValuations(split),{soft:23.75,hard:237.5,current:28.5});
+  assert.equal(quoteValuations(split).current,20);
+  assert.equal(poolCurve(split,split.hard).points.at(-1).tokensOut,split.tPool/2n);
+  assert.equal(quotePoolValuations({...split,raised:0n}).current,null);
+  assert.equal(quotePoolValuations(launch),null);
+});
+
+test('only an explicit custom split permits non-parity, preserving totals, pool and buyer minima and handover rules', () => {
+  for (const bad of [{ customSplit:false }, { customSplit:undefined }, { customSplit:'true' },
+    { tPresale:L.MIN_PRESALE-1n }, { tPool:L.MIN_POOL-1n }, { tPool:MAX },
+    { tTeam:split.tPool }, { tProtocol:1n }, { poolBps:9400n }, { poolBps:9501n, protocol:true }])
+    assert.equal(presaleEconomics({...split,...bad}),null);
+  const solved={ presale:split.tPresale, pool:split.tPool, team:0n, protocol:0n,
+    supply:split.tPresale+split.tPool, burn:0n };
+  const draft={...split,state:undefined,solved,grossSupply:solved.supply};
+  assert.ok(presaleEconomics(draft));
+  assert.equal(presaleEconomics({...draft,grossSupply:solved.supply+1n}),null);
+  assert.equal(presaleEconomics({...draft,solved:{...solved,pool:solved.pool-1n}}),null);
+  const m=presaleEconomics({...split,protocol:true,poolBps:8000n,tTeam:presale/10n,
+    tProtocol:presale/10n,tPool:60_000_000_000_000n});
+  assert.deepEqual([m.saleBps,m.poolSupplyBps,m.teamBps,m.protocolBps],[6000n,3000n,500n,500n]);
+  assert.deepEqual([m.hard.poolQuote,m.hard.fee,m.hard.protocolQuote],[80n*SOL,5n*SOL,15n*SOL]);
+});
+
+test('custom split cap cards show the price gap in either direction and distinct USD conversion inputs', () => {
+  const yes=presaleView({...split,cluster:'mainnet-beta'},{key:'premium',now:150}).body;
+  assert.match(yes,/Sale price/);
+  assert.match(yes,/Sale FDV/);
+  assert.match(yes,/Est. pool price/);
+  assert.match(yes,/Est. pool FDV/);
+  assert.match(yes,/42.5% above sale price/);
+  assert.match(yes,/data-native="166.667 SOL"/);
+  assert.match(yes,/data-native="237.5 SOL"/);
+  assert.match(yes,/95% of the accepted raise/);
+  const low=presaleView({...split,tPresale:split.tPool,tPool:split.tPresale},{key:'discount'}).body;
+  assert.match(low,/36.67% below sale price/);
+  const equal=presaleView({...launch,customSplit:true},{key:'same'}).body;
+  assert.match(equal,/Matches sale price/);
+});
+
+test('custom native pool FDV uses the current transfer tax, virtual balances and gross supply', () => {
+  const grossSupply=200_000_000_000_000n, transferFee={bps:100,maxFee:MAX};
+  const solved={ presale:148_500_000_000_000n, pool:49_500_000_000_000n, team:0n, protocol:0n,
+    supply:198_000_000_000_000n, burn:0n };
+  const draft={...split,state:undefined,venue:LV.AMM_V2,solved,grossSupply,transferFee,
+    terms:{...split.terms,ammV2Fees:{virtualA:995_000_000_000n,virtualB:5n*SOL}}};
+  const m=presaleEconomics(draft);
+  assert.equal(m.supply,solved.supply);
+  assert.equal(m.valuationSupply,grossSupply);
+  assert.equal(m.hard.netPoolTokens,49_005_000_000_000n);
+  assert.equal(formatRatio(m.hard.poolPrice),'0.000002');
+  assert.equal(formatRatio(m.hard.fdv),'134.68');
+  assert.equal(quotePoolValuations(draft).hard,400);
+  const {body}=presaleView(draft,{key:'tax-preview'});
+  assert.match(body,/75% of deposited tokens/);
+  assert.match(body,/virtual reserves/);
+  assert.match(body,/tokens received after tax/);
+  assert.equal(presaleEconomics({...draft,transferFee:null}),null);
+});
+
+test('USDC splits estimate DAMM from the SDK settlement price and DLMM from the starting bin', () => {
+  const s={...split,quote:LV.USDC,quoteDecimals:6,soft:10n*USDC,hard:100n*USDC,raised:50n*USDC};
+  const damm={...s,venue:LV.DAMM};
+  const {sqrtPrice}=L.dammLiquidity(s.tPool,95n*USDC);
+  const {poolPrice}=presaleEconomics(damm).hard;
+  assert.deepEqual(poolPrice,[sqrtPrice*sqrtPrice*USDC,(1n<<128n)*USDC]);
+  assert.deepEqual(openingValuations(damm).hard,presaleEconomics(damm).hard.poolFdv);
+  const dlmm={...s,venue:LV.DLMM,terms:{...s.terms,binStep:50,baseFeeBps:35}};
+  const bin=L.dlmmBin(50,s.tPool,95n*USDC);
+  const m=presaleEconomics(dlmm);
+  assert.deepEqual(m.hard.poolPrice,[L.dlmmPrice(50,bin)*USDC,(1n<<64n)*USDC]);
+  assert.deepEqual(openingValuations(dlmm).current,m.current.poolFdv);
+  assert.equal(presaleEconomics({...dlmm,tPool:999999n}),null);
 });
 test('USD estimates require the timestamp, mint and unit scale of the chosen quote', () => {
   const now=1893456000000,sol="So11111111111111111111111111111111111111112",usdc=L.NETS.mainnet.usdc;
