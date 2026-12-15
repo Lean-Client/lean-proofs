@@ -360,3 +360,36 @@ test("limits a single signer across different IP addresses", async () => {
   for (let i=0; i<10; i++) assert.equal((await request(project,{identity})).code,200);
   await reject(project,429,{identity});
 });
+
+import {rawId,projectDocument,matchPinnedDocument,publicRead} from "../src/projectUpload.js";
+test("CID-only readback serves verified JSON and raster art without credentials",async()=>{
+  assert.equal(await rawId(Buffer.from("hello world")),"bafkreifzjut3te2nhyekklss27nh3k72ysco7y32koao5eei66wof36n5e");
+  const image=Buffer.from(png,"base64"),imageId=await rawId(image),url=IPFS+imageId;
+  const metadata=projectDocument({...project,description:"Test"},url,"image/png");
+  const json=Buffer.from(JSON.stringify(metadata)),id=await rawId(json);
+  const result={uri:IPFS+id,image:url};
+  assert.equal(publicRead("https://example.org/x"),"");
+  assert.deepEqual(await matchPinnedDocument(result,{...project,description:"Test"}),metadata);
+  assert.equal(await matchPinnedDocument(result,{...project,description:"Changed"}),null);
+  const get=async cid=>{
+    const res={headers:{},setHeader(k,v){this.headers[k]=v},status(code){this.code=code;return this},end(file){this.file=file}};
+    await handler({method:"GET",query:{cid},headers:{host:HOST,"x-vercel-forwarded-for":"192.0.2.61"}},res);
+    return res;
+  };
+  for(const bad of ["x",id+"/a",id+"?other",["x"],"https://example.org"]) assert.equal((await get(bad)).code,400);
+  assert.equal(calls.length,0);
+  for(const [cid,body] of [[id,json],[imageId,image]]){
+    upstream=async()=>new Response(body);
+    const res=await get(cid);
+    assert.equal(res.code,200);assert.deepEqual(res.file,body);
+    assert.equal(res.headers["Access-Control-Allow-Origin"],"*");
+    assert.match(res.headers["Content-Type"],body===json?/application\/json/:/image\/png/);
+    const [target,opts]=calls.at(-1);
+    assert.equal(target,IPFS+cid);
+    assert(!opts.headers);assert.equal(opts.redirect,"error");
+  }
+  upstream=async()=>new Response("wrong bytes");
+  assert.equal((await get(id)).code,502);
+  upstream=async()=>new Response("",{status:429});
+  assert.equal((await get(id)).code,503);
+});

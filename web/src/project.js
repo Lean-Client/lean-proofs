@@ -1,3 +1,4 @@
+import {publicRead} from "./projectUpload.js";
 // Public token metadata. The token mint, name, supply, cap and all signing facts always
 // come from the on-chain reader. Off-chain content is limited to artwork, prose and links.
 const VOLUME = "https://lean-amm-api-production.up.railway.app";
@@ -27,6 +28,13 @@ export function publicLink(s, field = "website") {
   return value;
 }
 
+function mirrors(path) {
+  const urls=GATEWAYS.map(g=>g+path);
+  const backup=publicRead(path);
+  if (backup) urls.splice(1,0,backup);
+  return urls;
+}
+
 function ipfsPath(s) {
   const slash = s.indexOf("/"), id = slash < 0 ? s : s.slice(0, slash);
   if (!CID.test(id)) return "";
@@ -46,7 +54,7 @@ export function assetUrls(raw, base) {
   }
   if (/^ipfs:\/\//i.test(s)) {
     const p = ipfsPath(s.replace(/^ipfs:\/\/(?:ipfs\/)?/i, ""));
-    return p ? GATEWAYS.map(g => g + p) : [];
+    return p ? mirrors(p) : [];
   }
   if (base && !/^[a-z][a-z+\-.]*:|^\/\//i.test(s)) {
     try { s = new URL(s, base).href; } catch { return []; }
@@ -55,7 +63,7 @@ export function assetUrls(raw, base) {
   if (!u) return [];
   if (/^(?:gateway\.pinata\.cloud|ipfs\.io|dweb\.link|cloudflare-ipfs\.com)$/.test(u.hostname) && u.pathname.startsWith("/ipfs/")) {
     const p = ipfsPath(u.pathname.slice(6));
-    if (p) return [...new Set([u.href, ...GATEWAYS.map(g => g + p)])];
+    if (p) return [...new Set([u.href, ...mirrors(p)])];
   }
   return [u.href];
 }
@@ -106,11 +114,13 @@ async function jsonBody(response) {
   } finally { await reader.cancel().catch(() => {}); }
 }
 const cache = new Map();
-async function resolve(uri, request) {
+async function resolve(uri, request, pinnedDocument) {
   const list = assetUrls(uri);
   if (!list.length) throw Error("Use a public HTTPS, IPFS or Arweave metadata file.");
   if (/\.(?:png|jpe?g|webp|gif)(?:[?#]|$)/i.test(list[0])) return { urls: list, direct: true };
-  for (const url of list) {
+  // A matched upload can use the exact document after public Pinata and
+  // our independent read path both fail. Existing URLs use all gateways.
+  for (const url of pinnedDocument ? list.slice(0,2) : list) {
     const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 4800);
     try {
       // Public gateways commonly redirect a CID to a per-file subdomain.
@@ -130,9 +140,11 @@ async function resolve(uri, request) {
     } catch { /* Try another gateway without propagating untrusted response text. */ }
     finally { clearTimeout(timer); }
   }
+  if (pinnedDocument) return {...displayFields(pinnedDocument,uri),byContentId:true};
   throw Error("The project JSON could not be read. Check public access and browser permissions, then retry.");
 }
-export function readProject(uri, { fresh = false, request = fetch } = {}) {
+export function readProject(uri, { fresh = false, request = fetch, pinnedDocument = null } = {}) {
+  if (pinnedDocument) return resolve(uri,request,pinnedDocument);
   const saved = cache.get(uri);
   if (!fresh && saved && saved.until > Date.now()) return saved.promise;
   const promise = resolve(uri, request);

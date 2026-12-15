@@ -22,7 +22,7 @@ import * as L from "./launch.js";
 import * as LV from "./launchverify.js";
 import * as LM from "./launchmint.js";
 import { hydrateBadges, verifyMetadata, drawProject } from "./project.js";
-import { emptyProject, bindProject, fields as projectFields, hasProject, projectEditor, projectProblem, previewProfile, publishProject } from "./projectForm.js";
+import { emptyProject, bindProject, fields as projectFields, hasProject, projectEditor, projectProblem, previewProfile, published, publishProject } from "./projectForm.js";
 
 import { nativeSource, nativeSourceFor, creatorSource, creatorSourceFor } from "./ammV2Evidence.js";
 import { netAmount } from "./creatorToken.js";
@@ -1721,10 +1721,11 @@ export function launchPage(x) {
       const issue = projectProblem(p);
       if (issue) throw Error(issue);
       const show = [["Project", `${name} (${symbol})`], ["Artwork", p.image ? "Selected image" : p === W.saleProject ? "Keep the original token image" : "Use symbol monogram"], ...projectFacts(p)];
-      if (!await x.confirmTx("Publish project details", show, "Sign a wallet message to publish these files on IPFS through Pinata. This costs no SOL. They may remain public even if you cancel the transaction.")) return null;
+      const retry=published(p,name,symbol);
+      if (!retry && !await x.confirmTx("Publish project details", show, "Sign a wallet message to publish these files on IPFS through Pinata. This costs no SOL. They may remain public even if you cancel the transaction.")) return null;
       if (!unchanged()) return null;
       const el = $("prPending") || $("wProblems");
-      if (el) el.textContent = "Approve the upload message, then wait while we check the files…";
+      if (el) el.textContent = retry ? "Checking your saved IPFS files…" : "Approve the upload message, then wait while we check the files…";
       const result = await publishProject(p, name, symbol, x.signProject, unchanged);
       if (!unchanged()) return null;
       if (el?.isConnected) el.textContent = "Project files checked. Review the transaction in your wallet.";
@@ -2478,7 +2479,7 @@ export function launchPage(x) {
     const unchanged = () => isWizard() && W.cluster === c && w === me() && W.ack && W.step === 3 &&
       sale === currentProject() && prior === snapshot();
     const newToken = fresh ? {...pl.newToken} : null;
-    let projectRef = null;
+    let projectRef = null, verifiedById = false;
     const prepare = () => LV.announceTx({ read: read(c), pin: pinOf(c), venue: W.venue, launcher: w, launch: kp.publicKey.toBase58(), mint, newToken, now: nowOn(c),
         t: { quote: W.quote, start: pl.start, end: pl.end, soft: pl.soft, hard: pl.hard, walletCap: pl.walletCapBps ? 0n : pl.walletCap, walletCapBps:pl.walletCapBps, projectRef, mintMode: W.mintMode, customToken:pl.token.custom, bps: pl.bps, table: pl.table, team: pl.team, protocol: pl.protocol, burn: pl.burn, terms: pl.terms } });
     function checkSpace(plan,extraBytes=0) {
@@ -2501,12 +2502,14 @@ export function launchPage(x) {
           const metadata = await publishForReview(sale,newToken.name,newToken.symbol,unchanged);
           if (!metadata) return;
           newToken.uri = metadata.uri;
+          verifiedById = metadata.byContentId;
         } else if (newToken.uri) await verifyMetadata(newToken.uri,{requireImage:true});
         if (!unchanged()) return;
       } else if (customSale()) {
         const profile = await publishForReview(sale, ...profileTitle(), unchanged);
         if (!profile || !unchanged()) return;
         projectRef = profile.ref;
+        verifiedById = profile.byContentId;
       }
       t = await prepare();
       if (!unchanged()) return;
@@ -2531,6 +2534,7 @@ export function launchPage(x) {
         ["Mint authority",authorityLabel(W.mintMode,w)],["Freeze authority",newToken.extensions.freezeAuthority || "None"],
         ["Token account rent","About " + fmt(t.creation.lamports,9,9) + " SOL" + (newToken.program==="spl" ? " plus Metaplex fees" : "")],
         ["Sale account rent","About " + fmt(M.rent(L.LAUNCH_SIZE)+M.rent(newToken.program==="spl"?165:170)+(W.quote?M.rent(165):0n),9,9) + " SOL plus network fees"]] : []),
+      ...(verifiedById ? [["IPFS status","Artwork loaded. The JSON matches its IPFS content ID, but public gateways are still catching up."]] : []),
       ["Program", short(t.program)], ["Launch account", short(kp.publicKey.toBase58())], ["Moves", `${fmt(pl.m.supply - pl.burn, d, d)} tokens to vault ${short(t.vault)}${pl.transferFee ? ` · ${fmt(pl.solved.supply,d,d)} after tax` : ""}`],
       ...t.fixes.map((f) => ["Also", f.what]),
       ...(W.mintMode === 1 ? [["Mint authority on cancellation",HANDOVER_WARNING]] : []),

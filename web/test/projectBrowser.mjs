@@ -114,6 +114,8 @@ try {
     let badArt = true, mismatch = false, imageBytes, project, inject = "";
     await ctx.route("**/*",async route => {
       const req=route.request(), u=new URL(req.url());
+      if (u.origin === "https://launch.leanclient.app" && u.pathname === "/project" && req.method()==="GET")
+        return route.fulfill({status:503,headers,body:""});
       if (u.origin === "https://launch.leanclient.app" && u.pathname === "/project") {
         if (req.method()==="OPTIONS") return route.fulfill({status:204,headers:{...headers,
           "access-control-allow-methods":"POST","access-control-allow-headers":"*"}});
@@ -279,7 +281,7 @@ try {
     assert.equal(await p.locator("#txDialog[open]").count(),0);
     badArt=false;
     mismatch=true;
-    await publish();
+    await p.click("#wGo");
     await p.waitForFunction(()=>document.getElementById("wProblems").textContent.includes("do not match"));
     assert.equal(await count(p),0,"mismatched published links must block the wallet");
     assert.equal(await p.locator("#txDialog[open]").count(),0);

@@ -1,4 +1,4 @@
-import { uploadProject } from "./projectUpload.js";
+import { uploadProject, matchPinnedDocument } from "./projectUpload.js";
 import { publicLink, assetUrls, projectRef, verifyMetadata, drawProject } from "./project.js";
 
 export const emptyProject = () => ({
@@ -173,9 +173,19 @@ export async function publishProject(p, name, symbol, sign, unchanged, request =
     if (key !== keyOf(p, name, symbol)) throw Error("The project changed. Review the updated details.");
     p.saved = { key, result };
   }
-  const info = await verifyMetadata(result.uri, { requireImage: true, request });
+  // Never sign another upload message on a gateway retry. Recover exactly
+  // the bytes submitted with the original artwork or generated monogram.
+  const pinnedDocument = await matchPinnedDocument(result,{...body,image:p.image || initials(body.symbol)});
+  let info;
+  try {
+    info = await verifyMetadata(result.uri, {requireImage:true,request,pinnedDocument});
+  } catch (error) {
+    if (error.message.includes("JSON could not be read"))
+      throw Error("Your files are pinned. Public IPFS gateways have not returned the JSON yet. Retry here to check the same files without uploading again.");
+    throw error;
+  }
   if (!info.urls.some(u => u === result.image) || ["name","symbol","description","website","telegram","twitter"].some(k => info[k] !== body[k])) {
     throw Error("The published image or project details do not match your preview. Check the details and try again.");
   }
-  return result;
+  return {...result,byContentId:!!info.byContentId};
 }

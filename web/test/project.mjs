@@ -76,3 +76,38 @@ await assert.rejects(verifyMetadata("https://example.org/image.png"),/image link
 for(const txt of ["{","[]",JSON.stringify({description:"z".repeat(262144)})])
  await assert.rejects(readProject("https://example.org/meta",{fresh:true,request:async()=>new Response(txt)}));
 console.log("Project metadata passed gateway failover, profiles, URI normalization, caching, public links, mint binding, data limits and invalid files.");
+
+// Newly pinned JSON can be reconstructed only if it matches the CID, and
+// the separately published artwork must still open.
+import {projectDocument,rawId,publicRead} from "../src/projectUpload.js";
+import {publishProject} from "../src/projectForm.js";
+{
+  const image="https://gateway.pinata.cloud/ipfs/"+await rawId(Buffer.from("art"));
+  const draft={...emptyProject(),image:"data:image/png;base64,YXJ0",description:"Verifiable planets"};
+  const body={...fields(draft),name:"Orbit",symbol:"ORB"};
+  const doc=projectDocument(body,image,"image/png");
+  const id=await rawId(Buffer.from(JSON.stringify(doc)));
+  const link="https://gateway.pinata.cloud/ipfs/"+id;
+  const backup=publicRead(image.split("/").pop());
+  let posts=0, approvals=0, loaded=false;
+  const mock=async (url,init)=>{
+    if(init.method==="POST"){posts++;return Response.json({uri:link,image});}
+    return new Response("rate limited",{status:429});
+  };
+  const approve=async()=>{approvals++;return {};};
+  const run=()=>publishProject(draft,"Orbit","ORB",approve,()=>true,mock);
+  globalThis.location={origin:"https://leanclient.app"};
+  globalThis.Image=class{
+    set src(value){this.naturalWidth=this.naturalHeight=1;queueMicrotask(()=>loaded&&value===backup?this.onload():this.onerror());}
+    removeAttribute(){}
+  };
+  try {
+    await assert.rejects(run(),/image could not be opened/);
+    loaded=true;
+    const file=await run();
+    assert.equal(file.uri,link);assert(file.byContentId);
+    assert.equal(approvals,1);assert.equal(posts,1);
+    draft.description="Changed";
+    await assert.rejects(run(),/gateways/);
+  } finally {delete globalThis.Image;delete globalThis.location;}
+}

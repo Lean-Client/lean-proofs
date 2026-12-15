@@ -1,7 +1,7 @@
 // One upload service for the AMM and Launch origins. Never follow user URLs.
 import { createHash } from "node:crypto";
 import { ed25519 } from "@noble/curves/ed25519";
-import { canonical, approval, pinned } from "../src/projectUpload.js";
+import { canonical, approval, pinned, projectDocument, rawId, rawPin } from "../src/projectUpload.js";
 import { isIP } from "node:net";
 import { crc32 } from "node:zlib";
 
@@ -263,11 +263,7 @@ async function pin(bytes, filename, type, jwt, signal) {
 async function upload({ clean, file }, jwt) {
   const signal = AbortSignal.timeout(25000);
   const image = await pin(file.bytes, "image." + file.ext, file.mime, jwt, signal);
-  const { name, symbol, description, website, twitter, telegram } = clean;
-  const links = Object.fromEntries(Object.entries({ website, twitter, telegram }).filter(([, link]) => link));
-  const metadata = { name, symbol, description, image, showName: true, ...links,
-    ...(website && { external_url: website }),
-    extensions: links, properties: { category: "image", files: [{ uri: image, type: file.mime }] } };
+  const metadata = projectDocument(clean,image,file.mime);
   const uri = await pin(JSON.stringify(metadata), "metadata.json", "application/json", jwt, signal);
   if (uri === image) throw Error();
   return { uri, image };
@@ -286,11 +282,49 @@ function publish(data, jwt, digest) {
   return result;
 }
 
+// Public, read-only fallback for single-block IPFS metadata and raster art.
+// The only upstream is the fixed public gateway. Never forward headers, use
+// storage credentials, follow redirects or serve unverified gateway responses.
+async function readPin(req,res) {
+  const id=req.query.cid;
+  if (!rawPin(id) || Object.keys(req.query).length!==1) return res.status(400).end();
+  res.setHeader("Access-Control-Allow-Origin","*");
+  res.setHeader("Content-Security-Policy","default-src 'none'; sandbox");
+  const release=admit("read:"+client(req));
+  if (typeof release!=="function") return res.status(release).end();
+  try {
+    const upstream=await fetch(IPFS+id,{redirect:"error",credentials:"omit",signal:AbortSignal.timeout(4200)});
+    if(!upstream.ok || Number(upstream.headers.get("content-length"))>MAX_FILE || !upstream.body) {
+      await upstream.body?.cancel();
+      return res.status(503).end();
+    }
+    const chunks=[];
+    let size=0;
+    for await(const bytes of upstream.body) {
+      if((size+=bytes.length)>MAX_FILE) return res.status(413).end();
+      chunks.push(bytes);
+    }
+    const file=Buffer.concat(chunks);
+    if(!size || await rawId(file)!==id) return res.status(502).end();
+    const type=Object.keys(FORMATS).find(kind=>FORMATS[kind](file));
+    if(!type) {
+      if(size>65536) return res.status(415).end();
+      const doc=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(file));
+      if(!doc || typeof doc.name!=="string" || typeof doc.symbol!=="string" || !pinned(doc.image)) return res.status(415).end();
+    }
+    res.setHeader("Content-Type",type ? "image/"+type : "application/json; charset=utf-8");
+    res.setHeader("Cache-Control","public, max-age=86400, s-maxage=604800, immutable");
+    return res.status(200).end(file);
+  } catch { return res.status(503).end(); }
+  finally { release(); }
+}
+
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
   const fail = (status, error) => res.status(status).json({ error });
   const h = req.headers;
+  if (h.host===HOST && req.method==="GET" && req.query?.cid!=null) return readPin(req,res);
   res.setHeader("Vary", "Origin");
   if (h.host !== HOST || !ORIGINS.has(h.origin) ||
       (h["sec-fetch-site"] && !["same-origin", "same-site"].includes(h["sec-fetch-site"]))) {
