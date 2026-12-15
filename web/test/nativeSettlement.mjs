@@ -156,6 +156,21 @@ test("native Announce and contribution against mainnet artifacts "+[custom,limit
   assert.equal(ann.ixs.at(-1).data[0],quote);
   assert.equal(ann.ixs.at(-1).data.length,limited?312:304);
   assert.ok(LV.txSize(ann.ixs,payer)<=1232);
+  assert(!ann.creation);
+  const fresh = addr("fresh mint");
+  const newToken = {name:"Launch",symbol:"TEST",program:fill?"spl":"2022",decimals:6,supply,lock:true,uri:"ipfs://test"};
+  const atomic = await LV.announceTx({read,pin,launcher:payer,launch:identity.launch,mint:fresh,newToken,t,now,venue:4});
+  assert.equal(atomic.creation.mint,fresh);
+  assert.equal(String(atomic.ixs[0].keys[1].pubkey),fresh);
+  assert.equal(String(atomic.ixs.at(-1).keys[4].pubkey),fresh);
+  assert.equal(String(atomic.ixs.at(-1).programId),program);
+  const issuance=atomic.ixs[atomic.creation.ixs.length-1];
+  assert.equal(issuance.data[0],7);
+  assert.equal(Buffer.from(issuance.data).readBigUInt64LE(1),supply);
+  assert.equal(String(issuance.keys[1].pubkey),String(atomic.ixs.at(-1).keys[2].pubkey));
+  assert.equal(atomic.ixs[atomic.creation.ixs.length].data[0],6);
+  assert.equal(atomic.fixes.length,1);
+  await assert.rejects(LV.announceTx({read,pin,launcher:payer,launch:identity.launch,mint:fresh,t,now,venue:4}),/not a token mint/);
   const sale=addLaunch(w,{program,net,name:"fixture",usdc:quote?net.usdc:null,token:{name:"Test",symbol:"T",decimals:6},
     l:{venue:4,terms,announced:now-100000,start:now-1000,end:now+500,deadline:now+173300,soft:t.soft,hard:t.hard,raised:5n*u,
       poolBps:9500,table:table.map(([kind,amount])=>({kind,amount}))}});

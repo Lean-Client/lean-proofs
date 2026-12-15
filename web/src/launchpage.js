@@ -1531,8 +1531,21 @@ export function launchPage(x) {
   const pctBps = (s) => { const v = parse(s, 2); return v == null ? null : v; }; // "2.5" → 250 (basis points)
   /** Everything the form holds, as the program will read it, and what is wrong with it, by step. */
   function plan() {
-    const pin = pinOf(W.cluster), m = W.tok?.mint, supply = W.tok?.netSupply ?? m?.supply ?? 0n, qd = W.quote ? 6 : 9, P = Array.from({ length: 8 }, () => []);
-    if (!m) P[0].push(W.tm.mode === "new" ? "Create a token or enter a mint address." : "Enter the token’s mint address."); else P[0].push(...W.tok.problems); if (m && W.tok.unread && me()) P[0].push("Reading the token for this wallet…");
+    const pin = pinOf(W.cluster), qd = W.quote ? 6 : 9, P = Array.from({ length: 8 }, () => []);
+    const draft = creating() ? tokenPlan(W,true,true) : null;
+    const tm = W.tm, decimals = Number(tm.decimals);
+    const newToken = draft && {program:tm.program,name:tm.name.trim(),symbol:tm.symbol.trim(),uri:tm.uri.trim(),
+      decimals,supply:Number.isInteger(decimals) && decimals>=0 && decimals<=9 ? parse(tm.supply,decimals) : null,
+      lock:tm.lock,extensions:draft.extensions};
+    const tok = newToken ? LV.plannedToken(newToken,me(),W.mintMode,draft.custom) : W.tok;
+    const m = tok?.mint, supply = tok?.netSupply ?? m?.supply ?? 0n;
+    if (newToken) {
+      const issue = projectProblem(W.newProject,newToken.uri);
+      if (issue) P[0].push(issue);
+    }
+    if (tok?.problems?.length) P[0].push(...tok.problems);
+    else if (!m) P[0].push("Enter the token’s mint address.");
+    if (m && tok.unread && me()) P[0].push("Reading the token for this wallet…");
     if (W.tm.mode === "old") {
       const issue = projectProblem(W.saleProject);
       if (issue) P[0].push(issue);
@@ -1559,9 +1572,9 @@ export function launchPage(x) {
     const scheduled = !isTest(W.cluster) && (W.venue === LV.DLMM || W.venue === LV.AMM_V2 || W.fill === 1 || W.quote === LV.USDC);
     const release = !isTest(W.cluster) && LV.scheduledProgram(pin, W.venue, limited);
     const native = W.venue === LV.AMM_V2 ? nativeFeePlan(W.nativeFees, release, solved?.pool, hard, validPoolShare ? bps : null, W.handover) : null;
-    const token = tokenPlan(W, creating(), native?.configurable);
-    const transferFee = creating() ? token.extensions.transferFee : W.tok?.creatorMint?.transferFee;
-    const epoch = W.tok?.epoch;
+    const token = draft ? {...draft,preview:draft.custom && !native?.configurable} : tokenPlan(W,false,native?.configurable);
+    const transferFee = tok?.creatorMint?.transferFee;
+    const epoch = tok?.epoch;
     P[0].push(...token.problems);
     if (solved && transferFee && m && netAmount(m.supply - solved.burn, transferFee, epoch) !== solved.supply)
       P[1].push("The transfer tax changes with the rounding burn. Adjust the allocation before announcing.");
@@ -1660,7 +1673,7 @@ export function launchPage(x) {
     }
     if (venue && !P[4].length && L.checkPoolTerms(venue, terms)) P[4].push(venue === LV.AMM_V2 ? "Check your Lean AMM v2 pool settings." : "These pool settings are out of the program's bounds: a trading fee from 0.01% to 10%, an anti-sniper fee starting at most at 50% and lasting at most a day.");
     const S = STEPS.map((_, i) => P.flatMap((ps, j) => (GROUP[j] === i ? ps : [])));
-    return { P, S, native, token, transferFee, epoch, netSupply:supply, warn, supply, qd, solved, table, bps, validPoolShare, soft, hard, walletCap, walletCapBps, capPolicy, dynamicReady, limited, capReady, scheduled, previewOnly, release, usdcReady, start, end, protocol, terms, m, team: solved?.team ? W.team : LV.NO_TEAM, burn: solved?.burn || 0n, ok: P.every((p) => !p.length) };
+    return { P, S, native, token, tok, newToken, transferFee, epoch, netSupply:supply, warn, supply, qd, solved, table, bps, validPoolShare, soft, hard, walletCap, walletCapBps, capPolicy, dynamicReady, limited, capReady, scheduled, previewOnly, release, usdcReady, start, end, protocol, terms, m, team: solved?.team ? W.team : LV.NO_TEAM, burn: solved?.burn || 0n, ok: P.every((p) => !p.length) };
   }
   const toUnix = (v) => (v ? Math.floor(new Date(v).getTime() / 1000) : null);
   /** The presale's opening from a preset: as soon as the notice allows, or in n days, on the hour; the close keeps the length. */
@@ -1880,19 +1893,14 @@ export function launchPage(x) {
       } catch { draftBar("Could not delete the saved draft."); }
     };
   }
-  function updateSavedWizard(saved, complete) {
+  function clearSavedWizard(saved) {
     if (!saved) return;
     try {
       const { cluster, wallet, updated } = saved;
       if (loadDraft(cluster, wallet, draftTime)?.updated !== updated) return;
-      if (complete) localStorage.removeItem(draftKey(cluster, wallet));
-      else {
-        const record = saveDraft({...W,capMode:plan().capPolicy.mode}, wallet, Math.floor(Date.now() / 1000));
-        saved.updated = record.updated;
-        draftNotice = "Draft updated with the created mint. Resume will use that mint.";
-      }
+      localStorage.removeItem(draftKey(cluster, wallet));
     } catch {
-      toast("Local draft", "Could not update the saved draft. Check the existing mint before creating another token.", "bad");
+      toast("Local draft", "Launch confirmed. Could not remove this local draft. Check your launches before reusing it.", "bad");
     }
   }
   function renderNew(cluster) {
@@ -1958,12 +1966,12 @@ export function launchPage(x) {
     const nav = W.step === 0 && creating() ? "" : `<div class="wnav">
       ${W.step ? '<button class="go ghost" id="wBack" type="button">Back</button>' : ""}
       ${!review ? `<button class="go" id="wNext" type="button">Next · ${STEPS[W.step + 1]} ${icon("arrow")}</button>`
-        : `<button class="go" id="wGo" type="button"${pl.ok && W.ack ? "" : " disabled"}>Announce Fair Launch</button>`}
+        : `<button class="go" id="wGo" type="button"${pl.ok && W.ack ? "" : " disabled"}>${creating() ? "Create token & announce" : "Announce Fair Launch"}</button>`}
       </div>`;
     $("launch").innerHTML = `<a class="back" href="${HOME}">← Fair Launches</a>
       <div class="bhead wizard-head">
         <div class="wtitle"><h1>${createTitle}</h1>${clusterChip(c)}</div>
-        <p class="lsub">Set your supply, pricing and pool. Announce in step 4. Creating a new token requires a separate transaction in step 1.</p>
+        <p class="lsub">Set your supply, pricing and pool. Create the token and announce the Fair Launch in one transaction at the final review.</p>
         ${clusters().filter((k) => k.cluster !== c).map((k) => `<a href="${B}/new/${esc(k.cluster)}">Start over on ${esc(clusterName(k.cluster))}${isTest(k.cluster) ? " (test tokens)" : " (real funds)"} →</a>`).join("")}
       </div>
       <div class="wizard-draft" id="wizardDraft"></div>
@@ -2003,7 +2011,7 @@ export function launchPage(x) {
     if (showPrice) $("wSoft")?.focus({preventScroll:true});
   }
   function problemsHtml(pl) {
-    if (W.step === 0 && !pl.m) return ""; // The token editor has its own validation.
+    if (W.step === 0 && (creating() || !pl.m)) return ""; // The token editor has its own validation.
     const steps = W.step === 3 ? pl.S.slice(0, 3).map((issues, i) => issues.length ?
       `<button type="button" class="wfix" data-fix="${i}"><b>${STEPS[i]}</b><span>${esc(issues[0])}</span>${icon("chevron")}</button>` : "").join("") : "";
     const messages = W.step === 1 ? pl.P[5] : pl.S[W.step];
@@ -2013,7 +2021,7 @@ export function launchPage(x) {
   const check = (ok, text) => `<div class="ck ${ok === true ? "good" : ok === false ? "bad" : "none"}"><i>${ok === true ? "✓" : ok === false ? "✗" : "·"}</i><span>${text}</span></div>`;
   const pick = (attr, cur, opts) => `<div class="lquick">${opts.map(([v, label]) => `<button type="button" ${attr}="${esc(v)}" aria-pressed="${String(cur) === String(v)}">${label}</button>`).join("")}</div>`;
   function stepHtml(pl,economics) {
-    const t = W.tok, m = t?.mint, c = W.cluster, qn = W.quote ? "USDC" : "SOL", d = m?.decimals ?? 0, f = (n) => fmt(n, d, 2), pin = pinOf(c);
+    const t = creating() ? null : W.tok, m = pl.m, c = W.cluster, qn = W.quote ? "USDC" : "SOL", d = m?.decimals ?? 0, f = (n) => fmt(n, d, 2), pin = pinOf(c);
     const s = [
       () => `<h3>Choose your token</h3>
         <p class="fl-guide">Use an existing mint or create a token here. You can preview pricing before creating a mint.</p>
@@ -2026,7 +2034,7 @@ export function launchPage(x) {
           ${check(pl.token.custom ? null : m.program !== "2022" || !m.extensions.some((e) => e !== "metadata pointer" && e !== "token metadata"), m.program === "2022" ? `Extensions: ${m.extensions.length ? esc(m.extensions.join(", ")) : "none"}${pl.token.custom ? "" : " (metadata pointer and token metadata only)"}` : "No extensions (SPL Token)")}
           ${check(me() ? t.held === m.supply : null, me() ? `This wallet holds ${f(t.held ?? 0n)} of it` : "Connect the wallet that holds the supply")}</div>`}`}
         ${tokenEditor(W, pl.token, false, esc)}
-        ${m ? tokenDetails(extensionRows(t.creatorMint,t.epoch), tokenWarnings(t.creatorMint,W.mintMode), esc) : ""}
+        ${t?.mint ? tokenDetails(extensionRows(t.creatorMint,t.epoch), tokenWarnings(t.creatorMint,W.mintMode), esc) : ""}
         ${W.tm.mode === "old" && m ? projectEditor(W.saleProject, esc, true) : ""}`,
       () => `<h3>Set the sale terms</h3>
         <p class="fl-guide">Set both caps before announcing. They stay fixed after announcement.</p>
@@ -2066,8 +2074,9 @@ export function launchPage(x) {
           ${W.handover ? `<div class="frow"><div class="field"><label for="wProto">Protocol, % of supply</label><input id="wProto" inputmode="decimal" value="${esc(W.protoPct)}"></div><div class="field"><label for="wBps">Pool's share of the raise, % (at most 95)</label><input id="wBps" inputmode="decimal" value="${esc(W.bps)}"></div></div>
           ${pl.validPoolShare ? `<p class="note">The accepted funds split into a 5% fee, ${pl.bps / 100}% to the pool and ${(9500 - pl.bps) / 100}% to the protocol.</p>` : ""}${protoHtml(pl)}` : ""}</details>`,
       () => `<h3>Review your Fair Launch</h3>
-        <p class="fl-guide">Check the mint, dates and recipients carefully. Announcing fixes the terms and moves the entire supply into the vault.</p>${plainHtml(pl)}
+        <p class="fl-guide">${creating() ? "One transaction creates your token, fixes the sale terms and deposits the supply. If any step fails, none of those changes take effect." : "Check the mint, dates and recipients carefully. Announcing fixes the terms and deposits the supply."}</p>${plainHtml(pl)}
         <section id="prReview" class="project-details" hidden></section>
+        ${creating() && hasProject(W.newProject) ? '<small class="hint">Publishing your files to IPFS requires a separate wallet message with no network fee.</small>' : ""}
         ${customSale() ? '<small class="hint">You will review and publish these details before signing the announcement transaction. The sale stores a reference to the project file. The original mint stays unchanged.</small>' : ""}
         ${economics?.body||""}
         ${dx("Everything that goes on chain", "Read the final terms and destinations", reviewHtml(pl), false)}
@@ -2124,7 +2133,7 @@ export function launchPage(x) {
   /** The launch in a few sentences, with its own numbers. */
   function plainHtml(pl) {
     if (!pl.solved || !pl.soft || !pl.hard || !pl.start || !pl.end || !W.venue) return `<p class="note">Finish the steps below before announcing.</p>`;
-    const d = pl.m.decimals, qn = W.quote ? "USDC" : "SOL", nm = W.tok?.name, sy = nm?.symbol ? esc(nm.symbol) : "tokens", pp = (k) => pl.table.find(([x2]) => x2 === k)?.[1] || 0n;
+    const d = pl.m.decimals, qn = W.quote ? "USDC" : "SOL", nm = pl.tok?.name, sy = nm?.symbol ? esc(nm.symbol) : "tokens", pp = (k) => pl.table.find(([x2]) => x2 === k)?.[1] || 0n;
     return `<div class="lplain"><p>You launch <b>${fmt(pl.supply, d)} ${sy}</b>${nm?.name ? ` (“${esc(nm.name)}”)` : ""}: <b>${pct(pp(LV.PRESALE), pl.supply)}</b> to contributors, <b>${pct(pp(LV.POOL), pl.supply)}</b> into the pool${pp(LV.TEAM) ? `, <b>${pct(pp(LV.TEAM), pl.supply)}</b> to your team over about 6 months` : ""}${pp(LV.PROTOCOL) ? `, <b>${pct(pp(LV.PROTOCOL), pl.supply)}</b> to the protocol program` : ""}.</p>
       <p>The sale runs from <b>${date(pl.start)}</b> to <b>${date(pl.end)}</b>, in ${qn}. It launches if at least <b>${fmt(pl.soft, pl.qd)} ${qn}</b> comes in; ${W.fill ? `it stops at <b>${fmt(pl.hard, pl.qd)} ${qn}</b> (first come, first served) ${pl.scheduled ? "and can only be finalized from the scheduled close" : "and can launch as soon as it is full"}` : `above <b>${fmt(pl.hard, pl.qd)} ${qn}</b>, contributions are scaled down`}. The token's price will be between <b>${sig(price(pl.soft, pl.solved.presale, d, pl.qd))}</b> and <b>${sig(price(pl.hard, pl.solved.presale, d, pl.qd))} ${qn}</b>.</p>
       ${pl.walletCap ? `<p>Each wallet’s limit is <b>${walletLabel(pl,qn,fmt)}</b> across all contributions.${pl.walletCapBps ? " It grows with gross deposits above the soft cap." : ""} The limit applies before refunds.</p>` : ""}
@@ -2134,12 +2143,8 @@ export function launchPage(x) {
   /** The new token's form (step 1, "Create a new token"): name, symbol, supply and picture link; the rest under "Advanced". */
   function newTokenHtml(pl) {
     const tm = W.tm, d = Number(tm.decimals), sup = Number.isInteger(d) && d >= 0 && d <= 9 ? parse(tm.supply, d) : null;
-    const P = LM.problems({ program: tm.program, name: tm.name, symbol: tm.symbol, uri: tm.uri, decimals: d, supply: sup ?? 0n });
-    const issue = projectProblem(W.newProject, tm.uri.trim());
-    if (issue) P.push(issue);
-    P.unshift(...pl.token.problems);
-    if (pl.previewOnly || pl.native?.error) P.unshift(pl.native?.error || "Choose supported sale terms before creating a token.");
-    if (pl.limited && !(pl.walletCapBps && !W.soft && !W.hard)) P.push(...pl.P[3]);
+    const P = [...pl.P[0]];
+    if (pl.previewOnly || pl.native?.error) P.push(pl.native?.error || "Review the preview settings in the sale or pool step.");
     return `<div class="frow"><div class="field"><label for="tName">Name</label><input id="tName" value="${esc(tm.name)}" placeholder="My Protocol" maxlength="32"></div><div class="field"><label for="tSym">Symbol</label><input id="tSym" value="${esc(tm.symbol)}" placeholder="MYP" maxlength="10"></div></div>
       <div class="field"><label for="tSup">Total supply</label><input id="tSup" inputmode="decimal" value="${esc(tm.supply)}">${pick("data-tsup", tm.supply, [["1000000", "1 million"], ["100000000", "100 million"], ["1000000000", "1 billion"]])}<small class="hint">You’ll divide the supply in step 3.</small></div>
       ${projectEditor(W.newProject, esc, false, tm.uri.trim())}
@@ -2156,55 +2161,13 @@ export function launchPage(x) {
         <label class="check"><input type="checkbox" id="tLock"${tm.lock ? " checked" : ""}> <span>Permanently lock the name, symbol and metadata link. The contents of an external link may still change.</span></label></details>
       ${tokenEditor(W,pl.token,true,esc)}
       <div class="token-review">
-        <p>${sup ? `<b>${fmt(sup, d, d)} tokens, minted to this wallet.</b> ` : ""}${W.tokenOptions.freeze ? "" : "No freeze authority. "}Mint authority stays with your wallet until announcement. ${esc(authorityLabel(W.mintMode,"your wallet"))}.</p>
+        <p>${sup ? `<b>${fmt(sup, d, d)} tokens.</b> ` : ""}${W.tokenOptions.freeze ? "" : "No freeze authority. "}Mint authority · ${esc(authorityLabel(W.mintMode,"your wallet"))}.</p>
+        <p class="note">Nothing is minted yet. Sign once at the final step to create the token and announce the sale together.</p>
         ${P.length ? `<p class="token-tip" role="status">${esc(P[0])}</p>` : ""}
-        <button class="go" id="tGo" type="button"${P.length ? " disabled" : ""}>${me() ? hasProject(W.newProject) ? "Review project & token" : "Review token creation" : "Connect wallet to create token"}</button>
+        <button class="go" id="tGo" type="button"${P.length ? " disabled" : ""}>Next · Sale terms ${icon("arrow")}</button>
       </div>`;
   }
   const draftCaps = () => [W.venue, W.quote, W.fill, W.walletCap, W.capMode, W.walletCapPct, W.dlmmStep, W.dlmmFee, W.soft, W.hard, W.start, W.end, W.nativeFees, W.tokenOptions, W.mintMode, W.customToken];
-  async function createTok() {
-    const pl = plan();
-    if (pl.previewOnly || pl.native?.error || pl.token.problems.length) return;
-    const w = me(); if (!w) return askWallet();
-    const tm = W.tm, d = Number(tm.decimals), c = W.cluster, kp = Keypair.generate(), mint = kp.publicKey.toBase58();
-    clearTimeout(W.t);
-    const project = W.newProject, snapshot = () => JSON.stringify([tm, projectFields(project), draftCaps()]);
-    const before = snapshot();
-    const unchanged = () => isWizard() && W.cluster === c && me() === w && W.step === 0 && W.tm === tm &&
-      W.newProject === project && before === snapshot();
-    let t, uri = tm.uri.trim();
-    if (publishing) return;
-    try {
-      const issue = projectProblem(project, uri);
-      if (issue) throw Error(issue);
-      if (pl.limited && !(pl.walletCapBps && !W.soft && !W.hard) && pl.P[3].length) throw Error(pl.P[3][0]);
-      await gateCappedDraft({ read: read(c), pin: pinOf(c), venue: W.venue, limited: pl.limited, scheduled: pl.scheduled, quote: W.quote });
-      if (!unchanged()) return;
-      if (hasProject(project)) {
-        const saved = await publishForReview(project, tm.name, tm.symbol, unchanged);
-        if (!saved) return;
-        uri = saved.uri;
-      } else if (uri) await verifyMetadata(uri, { requireImage: true });
-      if (!unchanged()) return;
-      t = LM.createToken({ launcher: w, mint, program: tm.program, name: tm.name, symbol: tm.symbol, uri, decimals: d, supply: parse(tm.supply, d), lock: tm.lock, extensions: pl.token.extensions }); }
-    catch (e) {
-      if ($("prPending")) $("prPending").textContent = e.message;
-      toast("The token", e.message, "bad"); return;
-    }
-    if (!(await x.confirmTx("Create the token", [["Cluster", clusterName(c)], ["Program", tm.program === "2022" ? "Token-2022" : "SPL Token"], ["Mint", short(mint)], ["Name", `${tm.name.trim()} (${tm.symbol.trim()})`],
-      ["Supply", `${fmt(parse(tm.supply, d), d)} tokens, ${d} decimals, to your account ${short(t.ata)}`], ["Mint authority", w + " until announcement"],
-      ["At announcement",authorityLabel(W.mintMode,w)],
-      ...extensionRows(pl.token.extensions),
-      ...(pl.token.custom ? [["Token controls", tokenWarnings(pl.token.extensions,W.mintMode)]] : []), ["Name and symbol", tm.lock ? "locked for ever" : "changeable by you"],
-      ["Metadata", uri || "No image or project details"], ...projectFacts(project),
-      ["Rent", `about ${fmt(t.lamports, 9)} SOL${tm.program === "spl" ? ", plus Metaplex's fee" : ""}`]], "This transaction creates the token. Announce the Fair Launch separately in step 4."))) return;
-    if (!unchanged()) return;
-    await send("Create the token", t.ixs, [kp], c, true);
-    if (W.cluster !== c || W.tm !== tm || w !== me()) return;
-    W.mint = mint; tm.made = mint; W.tok = null; W.customToken = pl.token.custom;
-    updateSavedWizard(W.localDraft, false);
-    await readMint();
-  }
   function pcheckHtml() {
     const k = W.pcheck;
     if (!M.isKey(W.pp)) return "";
@@ -2220,8 +2183,8 @@ export function launchPage(x) {
       ["Currency", qn], ["Venue", W.venue ? LV.VENUES[W.venue] : "–"], ["Window opens", pl.start ? date(pl.start) : "–"], ["Window closes", pl.end ? date(pl.end) : "–"], ["Finalize deadline", pl.end ? date(pl.end + pin.window) : "–"],
       ["Soft cap", pl.soft ? `${fmt(pl.soft, pl.qd)} ${qn}` : "–"], ["Hard cap", pl.hard ? `${fmt(pl.hard, pl.qd)} ${qn}` : "–"], ["Per-wallet limit", walletLabel(pl,qn,fmt)], ["Launch fee", `5% of accepted ${qn} · 0 tokens`], ["Pool's share of what is used", pl.validPoolShare ? `${(pl.bps / 100).toFixed(2)}%` : "Check the pool share"],
       ...pl.table.map(([k, n]) => [`Table: ${KIND[k][0].toLowerCase()}`, `${fmt(n, d, d)} (${n} base units)`]), ["Team recipient", pl.team === LV.NO_TEAM ? "none (no team share)" : pl.team], ...(pl.burn ? [["Burned first", `${pl.burn} base unit, so that the table is the whole supply`]] : []), ["Team vesting", "182.5 days, linear, from the pool's opening"],
-      ["Mint", W.mint ? short(W.mint) : "–"], ["Mint authority at Announce", authorityLabel(W.mintMode, pl.m?.mintAuthority)],
-      ...extensionRows(W.tok?.creatorMint,pl.epoch),
+      ["Mint", creating() ? "New · " + (W.tm.program === "2022" ? "Token-2022" : "SPL Token") : W.mint ? short(W.mint) : "–"], ["Mint authority at Announce", authorityLabel(W.mintMode, pl.m?.mintAuthority)],
+      ...extensionRows(pl.tok?.creatorMint,pl.epoch),
       ...(W.mintMode === 1 ? [["Mint authority on cancellation",HANDOVER_WARNING]] : []), ["Launcher", me() ? short(me()) : "–"],
       ["Protocol program", p ? short(p.program) : "none"], ...(p ? [["Its SHA-256", `${p.hash.slice(0, 16)}…`], ["Destination (derived on chain)", short(p.destination)], ] : []),
       ["When the maximum is reached", W.fill ? (pl.scheduled ? "deposits stop, launch waits for the scheduled close" : "deposits stop, early launch allowed") : "contributions are scaled down"], ["Trading fee", W.venue ? feeWords(planned(pl).l, planned(pl).tier) : "–"],
@@ -2229,7 +2192,7 @@ export function launchPage(x) {
       ...(W.venue === LV.CPMM ? [["Raydium config", pl.terms.config ? short(pl.terms.config) : "–"]] : []),
       ["LP", pl.terms.lpLock === 2 ? "burned" : pl.terms.lpLock === 1 ? "sent unlocked" : pl.native ? "locked under current AMM code" : "locked for ever, its fee rights sent"], ["LP's destination", pl.terms.lpDest ? pl.terms.lpDest : pl.terms.lpLock === 2 ? "none" : "–"]];
     return `<p class="note">Announce writes these into the launch account, once; anyone can read them there and no instruction changes them.</p><div class="facts disclose">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>
-      <p class="note">The transaction: ${W.tok?.fixes?.length ? `${W.tok.fixes.map((f2) => f2.what).join(", ")}; ` : ""}create the launch account (${L.LAUNCH_SIZE} bytes, about ${fmt(M.rent(L.LAUNCH_SIZE), 9)} SOL of rent) and the vault${W.quote ? " and the USDC vault" : ""}; then Announce, which moves the whole supply into the vault.</p>`;
+      <p class="note">The transaction will ${creating() ? "create the mint and metadata, " : ""}${pl.tok?.fixes?.length ? `${pl.tok.fixes.map((f2) => f2.what).join(", ")}; ` : ""}create the launch account (${L.LAUNCH_SIZE} bytes, about ${fmt(M.rent(L.LAUNCH_SIZE), 9)} SOL of rent) and the vault${W.quote ? " and the USDC vault" : ""}; then Announce, which moves the whole supply into the vault.</p>`;
   }
   function fillPreview() {
     const p = currentProject(), item = $("prSummary");
@@ -2351,7 +2314,7 @@ export function launchPage(x) {
       W.handover = $("wHand").checked;
       W.pAdv = true;
       if (!W.handover) {
-        if (W.mintMode === 1) { W.tok = null; W.mintMode = 0; readMint(); }
+        if (W.mintMode === 1) { W.tok = null; W.mintMode = 0; if (!creating()) readMint(); }
         if (W.lpTo === "proto") W.lpTo = "me";
       } else {
         W.lpTo = "proto";
@@ -2363,7 +2326,7 @@ export function launchPage(x) {
       rerender();
       if (W.handover && M.isKey(W.pp)) readProto();
     };
-    if ($("wMintMode")) $("wMintMode").onchange = () => { W.mintMode = $("wMintMode").checked ? 1 : 0; W.tok = null; readMint(); };
+    if ($("wMintMode")) $("wMintMode").onchange = () => { W.mintMode = $("wMintMode").checked ? 1 : 0; W.tok = null; if (creating()) rerender(); else readMint(); };
     for (const b of document.querySelectorAll("[data-fill]")) b.onclick = () => { W.fill = Number(b.dataset.fill); rerender(); };
     for (const b of document.querySelectorAll("[data-tier]")) b.onclick = () => { W.tier = b.dataset.tier; rerender(); };
     for (const b of document.querySelectorAll("[data-lp]")) b.onclick = () => { W.lp = Number(b.dataset.lp); rerender(); };
@@ -2465,7 +2428,10 @@ export function launchPage(x) {
       } catch (e) { target.textContent = e.message; }
     });
     if ($("tLock")) $("tLock").onchange = () => { W.tm.lock = $("tLock").checked; rerender(); };
-    if ($("tGo")) $("tGo").onclick = (e) => runButton(e.target, createTok);
+    if ($("tGo")) $("tGo").onclick = () => {
+      const next = plan();
+      if (!next.P[0].length && !next.previewOnly && !next.native?.error) jump(1);
+    };
   }
   async function readMint() {
     const seq = ++W.seq, c = W.cluster, mint = W.mint, wallet = me();
@@ -2503,34 +2469,69 @@ export function launchPage(x) {
     if (!w) return askWallet();
     if (!pl.ok || !W.ack || W.step !== 3) return;
     const kp = Keypair.generate(), c = W.cluster;
-    const sale = W.saleProject, snapshot = () => JSON.stringify([W.mint, projectFields(sale), draftCaps()]);
+    const fresh = pl.newToken ? Keypair.generate() : null;
+    const mint = fresh ? fresh.publicKey.toBase58() : W.mint;
+    const sale = currentProject();
+    const snapshot = () => JSON.stringify([W.mint,W.tm,projectFields(sale),draftCaps(),W.teamPct,W.team,W.handover,
+      W.protoPct,W.bps,W.pp,W.phash,W.seed,W.lp,W.lpTo,W.lpOther,W.tier,W.dfee,W.dyn,W.anti,W.aMin,W.aStart,W.qOnly]);
     const prior = snapshot();
     const unchanged = () => isWizard() && W.cluster === c && w === me() && W.ack && W.step === 3 &&
-      sale === W.saleProject && prior === snapshot();
+      sale === currentProject() && prior === snapshot();
+    const newToken = fresh ? {...pl.newToken} : null;
     let projectRef = null;
+    const prepare = () => LV.announceTx({ read: read(c), pin: pinOf(c), venue: W.venue, launcher: w, launch: kp.publicKey.toBase58(), mint, newToken, now: nowOn(c),
+        t: { quote: W.quote, start: pl.start, end: pl.end, soft: pl.soft, hard: pl.hard, walletCap: pl.walletCapBps ? 0n : pl.walletCap, walletCapBps:pl.walletCapBps, projectRef, mintMode: W.mintMode, customToken:pl.token.custom, bps: pl.bps, table: pl.table, team: pl.team, protocol: pl.protocol, burn: pl.burn, terms: pl.terms } });
+    function checkSpace(plan,extraBytes=0) {
+      let size;
+      try { size = LV.txSize(plan.ixs,w) + 2 + extraBytes; } catch { size = Infinity; }
+      if (size > 1232) throw Error("This token and sale need one Solana v1 transaction. Connect a wallet that supports v1. Nothing was minted or sent.");
+    }
     let t;
     try {
       await gateCappedDraft({ read: read(c), pin: pinOf(c), venue: W.venue, limited: pl.limited, scheduled: pl.scheduled, quote: W.quote });
       if (!unchanged()) return;
-      if (customSale()) {
+      if (newToken) {
+        if (hasProject(sale)) {
+          // A hosted IPFS link adds at least 78 bytes. Avoid a public upload
+          // and message prompt if even the shortest URI cannot fit.
+          if (x.canSignLaunchV1 && !x.canSignLaunchV1(c)) {
+            checkSpace(await prepare(),78);
+            if (!unchanged()) return;
+          }
+          const metadata = await publishForReview(sale,newToken.name,newToken.symbol,unchanged);
+          if (!metadata) return;
+          newToken.uri = metadata.uri;
+        } else if (newToken.uri) await verifyMetadata(newToken.uri,{requireImage:true});
+        if (!unchanged()) return;
+      } else if (customSale()) {
         const profile = await publishForReview(sale, ...profileTitle(), unchanged);
         if (!profile || !unchanged()) return;
         projectRef = profile.ref;
       }
-      t = await LV.announceTx({ read: read(c), pin: pinOf(c), venue: W.venue, launcher: w, launch: kp.publicKey.toBase58(), mint: W.mint, now: nowOn(c),
-        t: { quote: W.quote, start: pl.start, end: pl.end, soft: pl.soft, hard: pl.hard, walletCap: pl.walletCapBps ? 0n : pl.walletCap, walletCapBps:pl.walletCapBps, projectRef, mintMode: W.mintMode, customToken:pl.token.custom, bps: pl.bps, table: pl.table, team: pl.team, protocol: pl.protocol, burn: pl.burn, terms: pl.terms } });
+      t = await prepare();
+      if (!unchanged()) return;
+      if (fresh && x.canSignLaunchV1 && !x.canSignLaunchV1(c)) checkSpace(t);
     } catch (e) { if (isWizard() && $("wProblems")) $("wProblems").innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; return; }
     if (!unchanged()) return;
     const d = pl.m.decimals;
     if (pl.token.custom && (!t.creatorMint || t.creatorMint.mintAuthority !== pl.m.mintAuthority ||
-        JSON.stringify(extensionRows(t.creatorMint,t.epoch)) !== JSON.stringify(extensionRows(W.tok.creatorMint,pl.epoch)))) {
+        JSON.stringify(extensionRows(t.creatorMint,t.epoch)) !== JSON.stringify(extensionRows(pl.tok.creatorMint,pl.epoch)))) {
       W.ack = false;
       W.tok = null;
       draftNotice = "Token controls changed. Read the current mint and review the terms again.";
       await readMint();
       return;
     }
-    if (!(await x.confirmTx("Announce the launch", [["Cluster", clusterName(c)], ["Program", short(t.program)], ["Launch account", short(kp.publicKey.toBase58())], ["Moves", `${fmt(pl.m.supply - pl.burn, d, d)} tokens to vault ${short(t.vault)}${pl.transferFee ? ` · ${fmt(pl.solved.supply,d,d)} after tax` : ""}`],
+    if (!(await x.confirmTx(fresh ? "Create token & announce Fair Launch" : "Announce the launch", [["Cluster", clusterName(c)],
+      ...(fresh ? [["New mint",mint],["Token",newToken.name + " (" + newToken.symbol + ")"],
+        ["Token program",newToken.program === "2022" ? "Token-2022" : "SPL Token"],
+        ["Supply",fmt(newToken.supply,d,d) + " tokens · " + d + " decimals"],
+        ["Metadata",newToken.uri || "No image or project details"],...projectFacts(sale),
+        ["Name, symbol and link",newToken.lock ? "Permanently locked" : "Editable by you"],
+        ["Mint authority",authorityLabel(W.mintMode,w)],["Freeze authority",newToken.extensions.freezeAuthority || "None"],
+        ["Token account rent","About " + fmt(t.creation.lamports,9,9) + " SOL" + (newToken.program==="spl" ? " plus Metaplex fees" : "")],
+        ["Sale account rent","About " + fmt(M.rent(L.LAUNCH_SIZE)+M.rent(newToken.program==="spl"?165:170)+(W.quote?M.rent(165):0n),9,9) + " SOL plus network fees"]] : []),
+      ["Program", short(t.program)], ["Launch account", short(kp.publicKey.toBase58())], ["Moves", `${fmt(pl.m.supply - pl.burn, d, d)} tokens to vault ${short(t.vault)}${pl.transferFee ? ` · ${fmt(pl.solved.supply,d,d)} after tax` : ""}`],
       ...t.fixes.map((f) => ["Also", f.what]),
       ...(W.mintMode === 1 ? [["Mint authority on cancellation",HANDOVER_WARNING]] : []),
       ...(pl.token.custom ? [["Mint authority", authorityLabel(W.mintMode,t.creatorMint.mintAuthority)],
@@ -2545,8 +2546,8 @@ export function launchPage(x) {
       "The recorded launch terms are final. External programs and token authorities may still change how the token behaves."))) return;
     if (!unchanged()) return;
     const savedDraft = W.localDraft;
-    await send("Announce", t.ixs, [kp], c, true);
-    updateSavedWizard(savedDraft, true);
+    await send(fresh ? "Create token & announce" : "Announce", t.ixs, fresh ? [fresh,kp] : [kp], c, true);
+    clearSavedWizard(savedDraft);
     resetWizard(c);
     list = null; preview = null;
     x.go(`${B}/${kp.publicKey.toBase58()}${clusters().length > 1 ? `/${c}` : ""}`);

@@ -1,3 +1,4 @@
+import { reviewWallet, confirmPriority } from "./walletReview.js";
 // Browser host for the two signed transactions. Only public evidence survives a
 // reload. The signature of a separate, deterministic message never goes to RPC.
 import { Keypair, PublicKey, VersionedTransaction } from "@solana/web3.js";
@@ -79,30 +80,23 @@ export async function reconcile(connection, previous, storage, key) {
   }
 }
 
-// Verify the exact message and all signatures, including the fee payer. Never
+// Verify the reviewed instructions and all signatures, including the fee payer. Never
 // serialize wallet-generated recovery signatures, seeds or private keys.
-export async function signStep(plan, payer, signers, signTransaction) {
+export async function signStep(plan, payer, signers, signTransaction, options = {}) {
   const tx = plan.transaction;
-  const message = tx.message.serialize().slice();
   const required = tx.message.staticAccountKeys.slice(0,tx.message.header.numRequiredSignatures).map(String);
   const expected = [payer, ...roles.filter(r => plan.stage === "prepare"
     ? r !== "wsol" || plan.quote.currency === "SOL" : r === "pool" || r === "position")
     .map(r => String(signers[r].publicKey))];
   assert(required[0] === payer && required.length === expected.length && expected.every(k => required.includes(k)),
     "Unexpected transaction signers.");
-  // Keep the wallet first. Only co-sign the original reviewed message after
-  // verifying the wallet's signature and every empty temporary signer slot.
-  const out = await signTransaction(new VersionedTransaction(tx.message).serialize());
-  const signed = VersionedTransaction.deserialize(out);
-  assert(same(message,signed.message.serialize()) && signed.signatures.length===required.length &&
-    signed.signatures.slice(1).every(s=>!s.some(Boolean)) &&
-    ed25519.verify(signed.signatures[0],message,tx.message.staticAccountKeys[0].toBytes()),
-    "The transaction changed or the wallet signature is missing. Nothing was sent.");
-  signed.sign(Object.values(signers).filter(k => required.includes(String(k.publicKey))));
-  assert(same(message,signed.message.serialize()) && signed.signatures.length === required.length &&
-    signed.signatures.every((sig,i) => ed25519.verify(sig,message,tx.message.staticAccountKeys[i].toBytes())),
-    "The transaction changed or a signature is missing. Nothing was sent.");
-  return {signature:b58encode(signed.signatures[0]), wire:signed.serialize()};
+  const original = new VersionedTransaction(tx.message).serialize();
+  const returned = await signTransaction(original.slice());
+  const wire = await reviewWallet({original,returned,payer:tx.message.staticAccountKeys[0],
+    extra:Object.values(signers).filter(k => required.includes(String(k.publicKey))),
+    tables:plan.table ? [plan.table] : [], current:options.active || (()=>true),
+    simulate:options.simulate, reviewFee:options.reviewFee});
+  return {signature:b58encode(VersionedTransaction.deserialize(wire).signatures[0]), wire};
 }
 
 export async function sendStep({connection, journal, plan, signed, storage, active}) {
@@ -209,7 +203,14 @@ export async function settleNative({pin, read, r, payer, wallet, confirm, status
         "Creates the pool and sends the position NFT. The AMM can be upgraded. Future code may change how locks work.")) return;
     assert(active(), "Wallet or page changed.");
     status("Waiting for your transaction signature…");
-    const signed = await signStep(plan, payer, signers, wallet.signTransaction);
+    const signed = await signStep(plan, payer, signers, wallet.signTransaction, {
+      active, reviewFee:(fee,prior,upper)=>confirmPriority(confirm,fee,prior,upper),
+      simulate:async tx=>{
+        const result=await connection.simulateTransaction(tx,{commitment:"finalized",
+          minContextSlot:plan.slot,sigVerify:false,replaceRecentBlockhash:false});
+        assert(result?.value?.err === null,"Wallet checks failed settlement simulation. Nothing was sent.");
+      }
+    });
     assert(active(), "Wallet or page changed.");
     const signature = await sendStep({connection, journal, plan, signed, storage:localStorage, active});
     status("Waiting for finality. Saved transaction " + signature);

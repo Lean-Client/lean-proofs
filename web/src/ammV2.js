@@ -652,5 +652,5 @@ export async function preflightSettlementV2({ release, args, snapshot, recovery,
   check(Number.isSafeInteger(simulated?.context?.slot) && simulated.context.slot >= slot && simulated.value?.err === null &&
     !simulated.value.replacementBlockhash,
     'Settlement simulation failed or was stale. Recheck the sale and all accounts.');
-  return { stage, transaction:VersionedTransaction.deserialize(bytes), signers, recovery:record, pin, quote };
+  return { stage, transaction:VersionedTransaction.deserialize(bytes), signers, recovery:record, pin, quote, table, slot };
 }

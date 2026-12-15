@@ -1,3 +1,4 @@
+import { confirmPriority } from "./walletReview.js";
 import { mountPolicy, releaseInfo, scheduledLaunchInfo } from "./policyUI.js";
 import { rankPrograms } from "./directoryCoverage.js";
 import { getDeployments, mountShare, markSnapshot } from "./directoryTools.js";
@@ -158,7 +159,7 @@ function flagList(flags) {
 function toast(title, text = "", kind = "", link = null, keep = false) {
   const t = document.createElement("div");
   t.className = `toast ${kind}`;
-  t.innerHTML = `<b>${kind === "busy" ? '<span class="spin"></span>' : ""}${esc(title)}</b><span>${esc(text)}</span>`;
+  t.innerHTML = `<b>${kind === "busy" ? '<span aria-hidden="true" class="spin"></span>' : ""}${esc(title)}</b><span class="toast-status" role="status">${esc(text)}</span>`;
   if (link) t.insertAdjacentHTML("beforeend", `<a href="${link}" target="_blank" rel="noopener">View on Solscan ↗</a>`);
   $("toasts").append(t);
   if (!keep) setTimeout(() => t.remove(), kind === "bad" ? 14000 : 8000);
@@ -276,7 +277,8 @@ async function send(label, ixs, extra = [], cluster = null, direct = false, alt 
     }
     if (direct || devSite) {
       signed=await prepareLaunch({payer,instructions:all,extra,alt,feature,connection,sign,current,
-        preferV0:preferV0 || on!=="mainnet-beta",progress:()=>{busy.querySelector("span").textContent="Simulation passed. Review in your wallet";}});
+        reviewFee:(fee,prior,upper)=>confirmPriority(confirmTx,fee,prior,upper),
+        preferV0:preferV0 || on!=="mainnet-beta",progress:()=>{busy.querySelector(".toast-status").textContent="Simulation passed. Review in your wallet";}});
     } else {
       const {blockhash}=await connection.getLatestBlockhash("confirmed");
       const tx = new Transaction({ feePayer:payer, recentBlockhash:blockhash }).add(...all);
@@ -285,7 +287,7 @@ async function send(label, ixs, extra = [], cluster = null, direct = false, alt 
     }
     if (!current()) throw Error("Wallet changed. Nothing was sent.");
     const sig = await connection.sendRawTransaction(signed, { skipPreflight: false, preflightCommitment:"confirmed", maxRetries: 5 });
-    busy.querySelector("span").textContent = "Sent. Waiting for the network to confirm";
+    busy.querySelector(".toast-status").textContent = "Sent. Waiting for the network to confirm";
     for (let i = 0; i < 60; i++) {
       const st = (await connection.getSignatureStatuses([sig])).value[0];
       if (st?.err) throw new Error(JSON.stringify(st.err));
@@ -1453,7 +1455,7 @@ function confirmTx(title, rows, note = "", {signed=false}={}) {
   const reminder = signed ? "Your wallet has signed. Cancel to discard this transaction without sending it." :
     "Verify the program, amounts and recipients in your wallet before signing.";
   $("txBody").innerHTML = `<div class="facts">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>${note ? `<p class="note">${esc(note)}</p>` : ""}<p class="note">${reminder}</p>`;
-  if (viewOf()[0]==="launch" && supportsV1(wallet?.features?.["solana:signTransaction"])) {
+  if (!signed && viewOf()[0]==="launch" && supportsV1(wallet?.features?.["solana:signTransaction"])) {
     const option=document.createElement("label");
     option.className="check";
     const input=document.createElement("input");
@@ -1485,6 +1487,7 @@ async function verifySlot(prop, slot, build) {
 const LAUNCH = launchPage({ $, esc, getJson: LAUNCH_HOST ? () => Promise.reject(new Error("no backend")) : getJson, rawRpc: LAUNCH_HOST ? () => Promise.reject(new Error("no backend")) : rawRpc,
   browseIndex: LAUNCH_HOST ? fetchLaunchIndex : null,
   mainnetWallet: sponsorContext,
+  canSignLaunchV1: c => c==="mainnet-beta" && supportsV1(wallet?.features?.["solana:signTransaction"]),
   signProject: (body, origin) => uploadHeaders(body, { wallet, account, user }, origin),
   send, toast, askWallet, runButton, short, date, span, sleep, user: () => user, route: () => viewOf(), go: (href) => go(href),
   network: updateNetwork, base: clientSite ? "/presales" : LAUNCH_HOST ? "" : "/launch",

@@ -1,11 +1,8 @@
-import { Buffer } from "buffer";
-import { ed25519 } from "@noble/curves/ed25519";
+import { reviewWallet } from "./walletReview.js";
 import { ComputeBudgetProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { buildV1, inspectV1, stampV1 } from "./launchWire.js";
 
 const ensure=(ok,msg)=>{ if(!ok)throw Error(msg); };
-const same=(a,b)=>Buffer.from(a).equals(Buffer.from(b));
-const changed="The transaction changed or the wallet signature was invalid. Nothing was sent.";
 const stale="The account changed. Review the transaction again.";
 export const supportsV1 = feature => Array.from(feature?.supportedTransactionVersions || []).some(v=>v===1 || v==="1");
 
@@ -30,7 +27,7 @@ export async function prepareLaunch(request) {
 }
 
 // A null result is possible only before requesting a signature.
-async function simulateAndSign({payer,instructions,extra=[],alt,feature,connection,sign,current,preferV0=false,progress=()=>{}},blockhash) {
+async function simulateAndSign({payer,instructions,extra=[],alt,feature,connection,sign,current,reviewFee,preferV0=false,progress=()=>{}},blockhash) {
   const budget=instructions.some(ix=>ix.programId.equals(ComputeBudgetProgram.programId));
   const v1=!preferV0 && !alt && !budget && supportsV1(feature);
   let packet, bytes, keys, message;
@@ -46,9 +43,8 @@ async function simulateAndSign({payer,instructions,extra=[],alt,feature,connecti
     const legacy=!alt && (versions.length===0 || !versions.some(v=>v===0 || v==="0")) && versions.every(v=>v==="legacy");
     packet=new VersionedTransaction(legacy ? input.compileToLegacyMessage() : input.compileToV0Message(alt?[alt]:[]));
     keys=packet.message.staticAccountKeys.slice(0,packet.message.header.numRequiredSignatures);
-    message=packet.message.serialize();
-    bytes=packet.serialize();
-    ensure(bytes.length<=1232,"This transaction is too large for v0. Review a smaller operation or use a v1 wallet.");
+    try { bytes=packet.serialize(); } catch { bytes=null; }
+    ensure(bytes && bytes.length<=1232, "This transaction needs Solana v1. Use a wallet that supports v1 with hardware wallet mode off. Nothing was sent.");
   }
   ensure(keys[0].equals(payer) && keys.length===extra.length+1 &&
     keys.slice(1).every(k=>extra.some(s=>s.publicKey.equals(k))),"Unexpected signer list. Nothing was sent.");
@@ -68,21 +64,11 @@ async function simulateAndSign({payer,instructions,extra=[],alt,feature,connecti
   progress();
   const out=await sign(Uint8Array.from(bytes));
   ensure(current(),stale);
-  if (v1) {
-    const parsed=inspectV1(out);
-    ensure(same(parsed.message,message) && parsed.signatures.slice(1).every(s=>!s.some(Boolean)) &&
-      ed25519.verify(parsed.signatures[0],message,payer.toBytes()),changed);
-    const signed=Uint8Array.from(out);
-    for (let i=1;i<keys.length;i++) {
-      const k=extra.find(s=>s.publicKey.equals(keys[i]));
-      signed.set(ed25519.sign(message,k.secretKey.subarray(0,32)),message.length+64*i);
-    }
-    return signed;
-  }
-  const signed=VersionedTransaction.deserialize(out);
-  ensure(same(signed.message.serialize(),message) && signed.signatures.length===keys.length &&
-    signed.signatures.slice(1).every(s=>!s.some(Boolean)) &&
-    ed25519.verify(signed.signatures[0],message,payer.toBytes()),changed);
-  if (extra.length) signed.sign(extra);
-  return signed.serialize();
+  return reviewWallet({original:bytes,returned:out,v1,extra,payer,tables:alt?[alt]:[],current,reviewFee,
+    simulate:async probe=>{
+      let check;
+      try { check=await connection.simulateTransaction(probe,{sigVerify:false,commitment:"confirmed"}); }
+      catch { throw Error("Unable to recheck the wallet’s changes. Nothing was sent."); }
+      ensure(check?.value?.err === null,"The transaction with wallet checks failed simulation. Nothing was sent.");
+    }});
 }

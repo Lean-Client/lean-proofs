@@ -1,3 +1,4 @@
+import {inspectV1} from "../src/launchWire.js";
 // Offline launch workflow. Run npm run build first, then node test/projectBrowser.mjs.
 // The only servers reached are the demo on loopback and its two fixture ledgers.
 // The wallet records unsigned bytes for assertions, declines every request and has no key.
@@ -77,8 +78,9 @@ const setTestWallet = ctx => ctx.addInitScript(({ address, bytes }) => {
       "standard:events": { version:"1.0.0", on:() => () => {} },
       "solana:signMessage": {version:"1.0.0", signMessage:async ({message}) =>
         [{signedMessage:message,signature:new Uint8Array(64)}] },
-      "solana:signTransaction": { version:"1.0.0", supportedTransactionVersions:["legacy",0], signTransaction:async (...inputs) => {
+      "solana:signTransaction": { version:"1.0.0", supportedTransactionVersions:["legacy",0,1], signTransaction:async (...inputs) => {
         for (const {transaction} of inputs) window.walletCalls.push(Array.from(transaction));
+        await new Promise(resolve => { window.decline=resolve; });
         throw new Error("Declined by the preview wallet");
       } },
     }
@@ -144,6 +146,10 @@ try {
       }
       if (u.hostname !== "127.0.0.1" || !ports.has(Number(u.port))) return route.abort();
       const body = req.method()==="POST" ? req.postDataJSON() : null;
+      if (body?.method==="simulateTransaction") {
+        assert.equal(body.params[1].sigVerify,false);
+        return route.fulfill({headers,json:{jsonrpc:"2.0",id:body.id,result:{context:{slot:100},value:{err:null,logs:[]}}}});
+      }
       if (body && !/^get[A-Z]/.test(body.method)) {
         errors.push("Unexpected ledger write");
         return route.abort();
@@ -169,7 +175,7 @@ try {
     const p = await ctx.newPage();
     p.on("pageerror",e => errors.push(e.name));
     const wizard = async () => {
-      await p.goto(launch + "/new");
+      await p.goto(launch + "/new/mainnet-beta");
       await p.waitForSelector("#tName");
       await p.locator("#tName").fill("Lumen Lab");
       await p.locator("#tSym").fill("LUMEN");
@@ -187,6 +193,32 @@ try {
       const el = p.locator(field);
       await el.fill(text);
       await p.waitForFunction(([sel,expected]) => document.querySelector(sel)?.value===expected,[field,text]);
+    };
+    const toReview = async () => {
+      await p.click("#tGo");
+      await p.waitForSelector("#wSoft");
+      assert.equal(await count(p),0);
+      assert.equal(await p.locator("#txDialog[open]").count(),0);
+      await fill("#wSoft","10"); await fill("#wHard","50");
+      await p.waitForTimeout(450);
+      await p.click("#wNext");
+      await p.waitForSelector("[data-tier]");
+      await p.click("#wNext");
+      await p.check("#wAck");
+      assert.equal(await count(p),0);
+      assert(await p.locator("#wGo").isEnabled(),await p.innerText("#wProblems"));
+      await p.click("#wGo");
+    };
+    const checkPacket=async wire=>{
+      const {instructions,signatures}=inspectV1(wire);
+      assert.equal(signatures.length,3);
+      assert(signatures.every(sig=>!sig.some(Boolean)));
+      assert(instructions.some(ix=>ix.data.length===9 && ix.data[0]===7));
+      assert.equal(String(instructions.at(-1).programId),launches.main);
+      assert.equal(String(instructions.at(-1).keys[4].pubkey),String(instructions[0].keys[1].pubkey));
+      assert.equal(await p.locator(".toast.busy .spin").textContent(),"");
+      assert.match(await p.innerText(".toast.busy .toast-status"),/Simulation passed/);
+      await p.evaluate(()=>window.decline());
     };
     await wizard();
     await p.locator("#prFile").setInputFiles({name:"bad.png",mimeType:"image/png",buffer:Buffer.from("unreadable")});
@@ -224,7 +256,7 @@ try {
     await p.waitForSelector("#tGo:disabled");
     await fill("#pr_twitter","@lumen_test");
     await p.waitForSelector("#tGo:enabled");
-    await p.click("#tGo");
+    await toReview();
     const first = await confirm("Publish project details");
     assert.match(first,/Lumen Lab/);
     assert.match(first,/example\.org/);
@@ -234,12 +266,12 @@ try {
     await p.waitForSelector("#txDialog[open]",{state:"detached"});
     assert.equal(events.length,0,"cancelling publication never posts an image");
     const publish = async () => {
-      await p.click("#tGo");
+      await p.click("#wGo");
       await confirm("Publish project details");
       await p.click("#txGo");
     };
     await publish();
-    await p.waitForFunction(()=>document.getElementById("prPending").textContent.includes("image could not be opened"));
+    await p.waitForFunction(()=>document.getElementById("wProblems").textContent.includes("image could not be opened"));
     assert.deepEqual(events,["publish","json","broken"]);
     assert.equal(posts.length,1);
     assert.deepEqual(posts[0],{name:"Lumen Lab",symbol:"LUMEN",description:about,...links});
@@ -248,19 +280,19 @@ try {
     badArt=false;
     mismatch=true;
     await publish();
-    await p.waitForFunction(()=>document.getElementById("prPending").textContent.includes("do not match"));
+    await p.waitForFunction(()=>document.getElementById("wProblems").textContent.includes("do not match"));
     assert.equal(await count(p),0,"mismatched published links must block the wallet");
     assert.equal(await p.locator("#txDialog[open]").count(),0);
     assert.deepEqual(events.slice(-2),["json","image"]);
     const reads = events.filter(e=>e==="json").length;
     mismatch=false;
-    await p.click("#tGo");
+    await p.click("#wGo");
     await p.waitForSelector("#txDialog[open]");
     if ((await p.locator("#txTitle").textContent()).trim()==="Publish project details") {
       await p.click("#txGo");
-      await p.waitForFunction(()=>document.getElementById("txTitle").textContent.includes("Create the token"));
+      await p.waitForFunction(()=>document.getElementById("txTitle").textContent.includes("Create token & announce Fair Launch"));
     }
-    const review=await confirm("Create the token");
+    const review=await confirm("Create token & announce Fair Launch");
     assert(review.includes(metadata));
     assert.match(review,/Token-2022/);
     assert.equal(events.filter(e=>e==="json").length,reads+1,"recheck the published JSON before review");
@@ -269,6 +301,7 @@ try {
     await p.click("#txGo");
     await p.waitForFunction(()=>window.walletCalls.length===1);
     const asked = Buffer.from(await p.evaluate(()=>window.walletCalls[0]));
+    await checkPacket(asked);
     assert(asked.includes(Buffer.from(metadata)),"unsigned mint must carry the reviewed metadata URI");
     assert(!asked.includes(Buffer.from(about)),"description is off chain");
     console.log("ok",width,"preview, validation, cancellation, broken image, changed links, retry and unsigned mint");
@@ -280,17 +313,18 @@ try {
     await p.waitForSelector("#prTest:enabled");
     await p.click("#prTest");
     await p.waitForFunction(()=>document.getElementById("prTestResult").textContent.includes("image link"));
-    await p.click("#tGo");
-    await p.waitForFunction(()=>document.getElementById("prPending").textContent.includes("image link"));
+    await toReview();
+    await p.waitForFunction(()=>document.getElementById("wProblems").textContent.includes("image link"));
     assert.equal(await count(p),0,"an image is not a metadata document");
     assert.equal(await p.locator("#txDialog[open]").count(),0);
+    await p.click('[data-step="0"] button');
     await fill("#tUri",metadata);
     await p.waitForSelector("#prTest:enabled");
     await p.click("#prTest");
     await p.waitForFunction(()=>document.getElementById("prTestResult").textContent.includes("loaded"));
     await checkLinks("#prSummary");
-    await p.click("#tGo");
-    const spl = await confirm("Create the token");
+    await toReview();
+    const spl = await confirm("Create token & announce Fair Launch");
     assert(spl.includes(metadata));
     assert.match(spl,/SPL Token/);
     assert.equal(posts.length,1);
@@ -298,6 +332,7 @@ try {
     await p.click("#txGo");
     await p.waitForFunction(()=>window.walletCalls.length===1);
     const splBytes=Buffer.from(await p.evaluate(()=>window.walletCalls[0]));
+    await checkPacket(splBytes);
     assert(splBytes.includes(Buffer.from(metadata)));
     assert(splBytes.includes(Buffer.from(b58decode(METAPLEX))));
     console.log("ok",width,"existing metadata URI validated and placed in the unsigned SPL Metaplex request");

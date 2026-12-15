@@ -9,6 +9,7 @@ import { Buffer } from 'buffer';
 import * as M from './market.js';
 import * as F from './farm.js';
 import * as L from './launch.js';
+import * as LM from './launchmint.js';
 import { VENUE_V2, V2_AMM, verifyV2, announceV2, isV2FeeBuild } from './ammV2.js';
 import { addTokenHook } from './creatorHook.js';
 import { inspectCreatorMint, netAmount } from './creatorToken.js';
@@ -729,10 +730,29 @@ export async function readToken({ read, mint, launcher, mintMode = 0, customToke
   return token;
 }
 
+// A local projection is only for a mint created by these exact instructions
+// in the same transaction. Existing mints always go through readToken.
+export function plannedToken(token, launcher, mintMode, customToken) {
+  const {program,name,symbol,uri,decimals,supply,extensions={}} = token;
+  const problems = LM.problems(token);
+  if (![0,1,2].includes(mintMode) || typeof customToken !== 'boolean' ||
+      (!customToken && (mintMode === 2 || Object.keys(extensions).length)))
+    problems.push('Choose a supported mint authority and token policy.');
+  if (problems.length) return {problems};
+  const mint = {program,tokenProgram:program==='2022' ? M.TOKEN_2022 : M.TOKEN,
+    decimals,supply,mintAuthority:launcher,freezeAuthority:extensions.freezeAuthority || null};
+  const netSupply = netAmount(supply,extensions.transferFee);
+  if (!netSupply) problems.push('The transfer fee leaves no tokens to allocate.');
+  const fixes = mintMode === 2 ? [] : [{kind:0,to:mintMode===1?'authority':null,
+    what:mintMode===1 ? "move mint authority to the launch for protocol handover" : "revoke mint authority"}];
+  return {mint,name:{name,symbol,uri},netSupply,problems,fixes,
+    ...(customToken ? {creatorMint:{...extensions,mintAuthority:launcher}} : {})};
+}
+
 /** Announce: { ixs, launch, auth, vault, program, fixes }. `t`: { quote, start, end, soft, hard, bps, table, team,
  * protocol, terms } as the wizard holds them (`terms`: the pool and LP terms, launch.js encodeTerms); `launch`: a fresh keypair's address (it signs). Every term is checked here as
  * Announce checks it (launch.js `checkTerms`), against the mint as read now and the cluster's notice. */
-export async function announceTx({ read, pin, venue, launcher, launch, mint, t, walletCap = t.walletCap ?? 0n, walletCapBps = t.walletCapBps ?? 0, now = Math.floor(Date.now() / 1000) }) {
+export async function announceTx({ read, pin, venue, launcher, launch, mint, newToken = null, t, walletCap = t.walletCap ?? 0n, walletCapBps = t.walletCapBps ?? 0, now = Math.floor(Date.now() / 1000) }) {
   needPin(pin);
   if (!creationVenues(pin).includes(venue)) fail('Unsupported settlement venue. No transaction can be prepared.');
   if (![SOL, USDC].includes(t.quote)) fail('Choose SOL or USDC.');
@@ -756,8 +776,11 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, t, 
   const verified = venue === AMM_V2 ? await verifyNative(checks) : await gate(checks);
   if (venue === DLMM) await checkDlmmRelease(read);
   const announce = sale => venue === DLMM ? L.announceDlmm({...sale,venue}) : venue === AMM_V2 ? announceV2(verified, {...sale, venue}) : L.announce(sale);
-  const tok = await readToken({ read, mint, launcher, mintMode, customToken });
+  const tok = newToken ? plannedToken(newToken,launcher,mintMode,customToken)
+    : await readToken({ read, mint, launcher, mintMode, customToken });
   if (tok.problems.length) fail(`The token cannot be launched as it is: ${tok.problems.join('; ')}.`);
+  const creation = newToken ? LM.createToken({...newToken,launcher,mint}) : null;
+  if (creation) tok.ata = creation.ata;
   const m = tok.mint, burnt = BigInt(t.burn || 0);
   if (burnt < 0n || burnt > 1n) fail('At most one base unit is burned to make the table exact.');
   const supply = netAmount(m.supply - burnt, tok.creatorMint?.transferFee, tok.epoch);
@@ -772,13 +795,13 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, t, 
   const fixes = tok.fixes.map((f) => setAuthority({ tokenProgram: m.tokenProgram, mint, holder: launcher, kind: f.kind, to: f.to === 'authority' ? auth : null }));
   const p = t.protocol, pc = p && await checkProtocol({ read, program: p.program });
   if (p && !(pc.frozen && pc.hash === p.hash)) fail('Announce checks the protocol program now: it must be frozen and of the pinned bytes.');
-  const ixs = [...(burnt ? [burn({ tokenProgram: m.tokenProgram, account: tok.ata, mint, owner: launcher, amount: burnt })] : []), ...fixes, M.createAccount({ from: launcher, to: launch, space: L.LAUNCH_SIZE, owner: prog.program }), M.createAta({ payer: launcher, owner: auth, mint, tokenProgram: m.tokenProgram }),
+  const ixs = [...(creation?.ixs ?? []), ...(burnt ? [burn({ tokenProgram: m.tokenProgram, account: tok.ata, mint, owner: launcher, amount: burnt })] : []), ...fixes, M.createAccount({ from: launcher, to: launch, space: L.LAUNCH_SIZE, owner: prog.program }), M.createAta({ payer: launcher, owner: auth, mint, tokenProgram: m.tokenProgram }),
     ...(usdc ? [M.createAta({ payer: launcher, owner: auth, mint: usdc, tokenProgram: M.TOKEN })] : []),
     announce({ program: prog.program, walletCap: cap, walletCapBps, projectRef: t.projectRef, quote: t.quote, launch, launcher, launcherToken: tok.ata, mint, tokenProgram: m.tokenProgram, team: t.team, usdc, start: t.start, end: t.end, soft: t.soft, hard: t.hard, poolBps: t.bps,
       table: t.table, terms: t.terms, mintMode, customToken, protocol: p && { program: p.program, hash: Uint8Array.from(p.hash.match(/../g), (h) => parseInt(h, 16)), seed: p.seed, bump: p.destBump, mintMode, programData: pc.programData } })];
   await addTokenHook(ixs.at(-1),read,{hook:tok.creatorMint?.transferHook,source:tok.ata,mint,
     destination:M.ataAddress(auth,mint,m.tokenProgram),authority:launcher,amount:m.supply-burnt});
-  return { ixs, launch, auth, vault: M.ataAddress(auth, mint, m.tokenProgram), program: prog.program, fixes: tok.fixes,
+  return { ixs, launch, auth, vault: M.ataAddress(auth, mint, m.tokenProgram), program: prog.program, fixes: tok.fixes, ...(creation ? {creation} : {}),
     ...(customToken ? {creatorMint:tok.creatorMint, epoch:tok.epoch} : {}) };
 }
 

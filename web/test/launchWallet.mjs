@@ -79,3 +79,80 @@ test("wallet edits and a changed account prevent co-signing",async()=>{
     await assert.rejects(prepareLaunch({...request,preferV0,current:()=>!events.includes("wallet")}),/account changed/);
   }
 });
+
+import {ComputeBudgetProgram,PublicKey,TransactionInstruction,TransactionMessage} from "@solana/web3.js";
+import {buildV1,stampV1} from "../src/launchWire.js";
+import {LIGHTHOUSE} from "../src/market.js";
+
+function edited(request,version,{price=0,mutate,guard=9,block=blockhash}={}) {
+  const assertions = new TransactionInstruction({
+    programId:new PublicKey(LIGHTHOUSE),data:Buffer.from([guard,6,0,0]),
+    keys:[{pubkey:other.publicKey,isWritable:false,isSigner:false}]
+  });
+  const instructions=[...request.instructions,assertions];
+  mutate?.(instructions);
+  if(version===1) {
+    const bytes=stampV1(buildV1(payer.publicKey,instructions,price,1400000),block);
+    const info=inspectV1(bytes);
+    bytes.set(ed25519.sign(info.message,payer.secretKey.subarray(0,32)),info.message.length);
+    return bytes;
+  }
+  if(price)instructions.unshift(ComputeBudgetProgram.setComputeUnitPrice({microLamports:price}),
+    ComputeBudgetProgram.setComputeUnitLimit({units:1400000}));
+  const msg=new TransactionMessage({payerKey:payer.publicKey,instructions,recentBlockhash:block}).compileToV0Message();
+  const tx=new VersionedTransaction(msg);
+  tx.sign([payer]);
+  return tx.serialize();
+}
+
+for(const version of [0,1]) {
+  const edit = (options={})=>{
+    const {request,events}=setup(true);
+    request.preferV0=version===0;
+    request.sign=async()=>{events.push("wallet");return edited(request,version,options)};
+    return {request,events};
+  };
+  test("v"+version+" wallet assertions survive re-simulation and local co-signing",async()=>{
+    const {request,events}=edit({price:1000});
+    const simulate=request.connection.simulateTransaction;
+    request.connection.simulateTransaction=async(packet,options)=>{
+      const tx=version===1?inspectV1(packet.serialize()):VersionedTransaction.deserialize(packet.serialize());
+      assert(tx.signatures.every(s=>!s.some(Boolean)));
+      return simulate(packet,options);
+    };
+    request.reviewFee=async(fee,prior)=>{events.push("fee");assert.equal(fee,1400n);assert.equal(prior,0n);return true;};
+    const wire=await prepareLaunch(request);
+    assert.deepEqual(events,["simulate","wallet","simulate","fee"]);
+    const tx=version===1?inspectV1(wire):VersionedTransaction.deserialize(wire);
+    assert(Buffer.from(wire).includes(new PublicKey(LIGHTHOUSE).toBuffer()));
+    const message=version===1?tx.message:tx.message.serialize();
+    tx.signatures.forEach((sig,i)=>assert(ed25519.verify(sig,message,[payer,other][i].publicKey.toBytes())));
+  });
+  test("v"+version+" reject changed transfers, authorities, accounts and unsupported guards",async()=>{
+    for(const options of [
+      {guard:1},{guard:11},{block:String(other.publicKey)},
+      {mutate:ixs=>{ixs[0].data[4]^=1}},
+      {mutate:ixs=>{ixs[0].keys.reverse()}},
+      {mutate:ixs=>{ixs.push(ixs[0])}},
+      {mutate:ixs=>{ixs.at(-1).keys[0].pubkey=Keypair.generate().publicKey}},
+      {mutate:ixs=>{ixs[0].programId=Keypair.generate().publicKey}},
+    ]) {
+      const {request,events}=edit(options);
+      await assert.rejects(prepareLaunch(request),/changed|Lighthouse/);
+      assert.deepEqual(events,["simulate","wallet"]);
+    }
+  });
+  test("v"+version+" fail closed on increased fee, failed second simulation or stale account",async()=>{
+    const {request,events}=edit({price:1000});
+    await assert.rejects(prepareLaunch(request),/not approved/);
+    assert.deepEqual(events,["simulate","wallet","simulate"]);
+    const second=edit();
+    second.request.connection.simulateTransaction=async()=>({value:{err:second.events.includes("wallet")?"err":null}});
+    await assert.rejects(prepareLaunch(second.request),/simulation/);
+    const third=edit({price:1000});
+    let active=true;
+    third.request.current=()=>active;
+    third.request.reviewFee=async()=>{active=false;return true;};
+    await assert.rejects(prepareLaunch(third.request),/account changed/);
+  });
+}
