@@ -48,7 +48,7 @@ async function snapshot(query,address,pin){
   if(prog.customQuote){
     const {value:[v]}=await query("getMultipleAccounts",[[l.quoteVault],{...opts,minContextSlot:first.context.slot}]);
     assert(v && v.data[1]==="base64");
-    const bound=L.bindQuote(l.raw,{...v,data:Buffer.from(v.data[0],"base64")},prog.program,{allowFrozenFinalized:true});
+    const bound=L.bindQuote(l.raw,{...v,data:Buffer.from(v.data[0],"base64")},prog.program,{allowFrozenFinalized:true,extendedQuote:!!prog.extendedQuote});
     const dest=L.quoteAccounts(bound);
     for(const key of [dest.mint,dest.treasury,dest.buyback])keys.add(String(key));
   }else if(l.quote===LV.USDC){
@@ -78,7 +78,7 @@ async function snapshot(query,address,pin){
   const r=await LV.readLaunch({read,pin,address});
   if(prog.customQuote){
     const mint=accounts.get(r.l.quoteMint);
-    assert(mint?.owner===r.l.quoteTokenProgram && L.quoteMintDecimals(r.l.quoteMint,mint)===r.l.quoteDecimals);
+    assert(mint?.owner===r.l.quoteTokenProgram && L.quoteMintDecimals(r.l.quoteMint,mint,r.l)===r.l.quoteDecimals);
     r.quoteAuthority={mint:!!mint.data[0],freeze:!!mint.data[46]};
     try{await LV.checkQuoteFees(read,r.l,true);}catch{r.badQuoteFees=true;}
   }
@@ -151,7 +151,7 @@ const earlyPins={
 };
 export function replayPlan(prog,evidence,token,presale,percentage,quoteMint){
   if(!evidence)return null;
-  const family=prog.customQuote?"quote":prog.instant?"instant":prog.customSplit?"split":prog.venue===LV.DLMM?"dlmm":prog.configurableFees?"creator":prog.venue===LV.AMM_V2?"amm-v2":prog.scheduled?"scheduled":prog.walletCaps?"wallet_caps":"v5";
+  const family=prog.extendedQuote?"extended-quote":prog.customQuote?"quote":prog.instant?"instant":prog.customSplit?"split":prog.venue===LV.DLMM?"dlmm":prog.configurableFees?"creator":prog.venue===LV.AMM_V2?"amm-v2":prog.scheduled?"scheduled":prog.walletCaps?"wallet_caps":"v5";
   if(!prog.scheduled) {
     const row=earlyPins[prog.program];
     if(!row || row[0]!==family || row[1]!==prog.build || row[2]!==prog.size)return null;
@@ -166,7 +166,7 @@ export function replayPlan(prog,evidence,token,presale,percentage,quoteMint){
     instructions:{tool:"replay_proofs",arguments:{family,cluster}},
     local:{repository:"https://github.com/Lean-Client/lean-launch",runner_revision:family==="instant"||family==="split"?evidence.runner:family==="dlmm"?"d54a2f26ebf8f2936d602c8dfce3c6c95e9826d7":"d00a71017449bee752fa5fe7c59142220e95872c",
       command:"node scripts/replay-fair-launch.mjs "+presale+" "+prog.program+" "+token.mint+(prog.customQuote?" "+quoteMint:""),
-      guide:family==="quote"||family==="instant"||family==="split"||family==="dlmm"?evidence.guide:"https://github.com/Lean-Client/lean-launch/blob/d00a71017449bee752fa5fe7c59142220e95872c/REVIEW.md",
+      guide:family==="extended-quote"||family==="quote"||family==="instant"||family==="split"||family==="dlmm"?evidence.guide:"https://github.com/Lean-Client/lean-launch/blob/d00a71017449bee752fa5fe7c59142220e95872c/REVIEW.md",
       rule:"Review the pinned runner and use an isolated local checkout. Compare the result with this sale, mint, program, revision and hash. Only report completed proofs after a successful run and inspection of the axiom output."}};
 }
 
@@ -215,6 +215,9 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
     flag("quote_mint","review","Check the exact raise mint "+l.quoteMint+" and its liquidity. The pool will trade against this same asset.");
     if(r.quoteAuthority?.mint)flag("quote_issuance","risk","The raise token still has a mint authority. Its supply can increase.");
     if(r.quoteAuthority?.freeze)flag("quote_freeze","risk","The raise token's freeze authority can block contributions, settlement or refunds.");
+    if(l.quoteInfo?.transferHook || l.quoteInfo?.transferHookAuthority)
+      flag("raise_hook","risk","The raise hook can reject a transfer or block settlement. Review its program, required accounts and authority.");
+    if(l.quoteInfo?.transferFee)flag("raise_tax","risk","Receipt credits are net of transfer fees. Refunds and pool funding can incur additional fees.");
     if(r.badQuoteFees)flag("quote_fees","stop","Missing or invalid fee accounts can block settlement.");
   }else if(l.quote===LV.USDC)flag("quote_freeze","review","A USDC account freeze can prevent contributions, settlement or refunds.");
   if(l.customSplit)flag("token_split","review","Compare the sale price with the opening pool price. The token allocation is independent of the quote allocation.");
@@ -233,7 +236,7 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   const quote=r.usdc?r.quoteVault.amount:r.lamports;
   if(funding){
     if(r.vault.amount<required)flag("allocation_shortfall","stop","The spendable sale vault is below the announced allocations.");
-    if(quote<l.raised)flag("quote_shortfall","stop","The quote balance is below the recorded gross contributions.");
+    if(quote<l.raised)flag("quote_shortfall","stop","The quote balance is below the total credited to receipts.");
     if([r.vault,r.quoteVault].some(v=>v && (v.state!==1 || v.delegate || v.closeAuthority)))
       flag("custody","stop","A vault is frozen, inactive, delegated or has a separate close authority.");
   }

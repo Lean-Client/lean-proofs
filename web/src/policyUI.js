@@ -1,3 +1,4 @@
+import { extendedQuoteBuildFor, extendedQuoteSource } from "./extendedQuoteEvidence.js";
 import { quoteBuildFor, quoteSource } from "./quoteEvidence.js";
 import { instantBuildFor, instantSource } from "./instantEvidence.js";
 import { splitBuildFor, splitSource } from "./splitEvidence.js";
@@ -22,6 +23,10 @@ const targets=[
 export function scheduledLaunchInfo(p,pins) {
   if(p.cluster!=="mainnet-beta" || !p.address || !pins?.scheduled)return null;
   for (const [name,venue,label] of [["ammV2Fees",4,"Lean AMM v2"],["cpmm",2,"Raydium CPMM"],["damm",3,"Meteora DAMM v2"],["dlmm",5,"Meteora DLMM"]]) {
+    const extended=pins.scheduled.extendedQuote?.[name];
+    if(extended?.program===p.address && extendedQuoteBuildFor(p.cluster,{...extended,venue,scheduled:true,customSplit:true,instant:true,customQuote:true,extendedQuote:true}))
+      return {name:label+" · Token-2022 raise fees and hooks",native:true,release:{
+        link:extendedQuoteSource.guide,title:"Token-2022 raise replay",detail:extendedQuoteSource.status+" "+extendedQuoteSource.limits}};
     const quote=pins.scheduled.quote?.[name];
     if(quote?.program===p.address && quoteBuildFor(p.cluster,{...quote,venue,scheduled:true,customSplit:true,instant:true,customQuote:true}))
       return {name:label+" · custom raise mint",native:venue===4,release:{

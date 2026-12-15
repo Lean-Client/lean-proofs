@@ -66,7 +66,7 @@ function terms(l) {
   if (l.venue === 5 && (!L.validDlmmTerms(l.terms) || netPool < 1000000n || soft*poolBps < 9000000000n)) return null;
   return { customSplit, damm:l.venue === L.VENUE.damm, binStep:l.venue === 5 ? l.terms.binStep : null,
     soft, hard, raised, fill, protocol, quote, ...(l.customQuote ? {customQuote:true,quoteMint:l.quoteMint}:{}), walletCap, walletCapBps, poolBps, supply, burn, tPresale, tPool, tTeam, tProtocol,
-    virtualA, virtualB, netPool, tax, epoch, valuationSupply:valuationSupply-burn,
+    virtualA, virtualB, netPool, quoteInfo:l.quoteInfo, tax, epoch, valuationSupply:valuationSupply-burn,
     tokenUnit: 10n ** d, quoteUnit: 10n ** qd, decimals: Number(d), quoteDecimals: Number(qd) };
 }
 
@@ -139,7 +139,8 @@ function scenario(t, demand, contribution, phase = 'draft') {
   const used = settles ? min(raised, t.hard) : 0n;
   const excess = raised > t.hard ? raised - t.hard : 0n;
   const sold = settles ? t.tPresale : 0n;
-  const poolQuote = L.poolQuote(t, used);
+  const grossPoolQuote=L.poolQuote(t,used);
+  const poolQuote=netAmount(grossPoolQuote,t.quoteInfo?.transferFee,t.quoteInfo?.epoch);
   const poolFunded = !!(poolQuote && t.netPool);
   let poolPrice = poolFunded ? spot(t, poolQuote + t.virtualB, t.netPool + t.virtualA) : null;
   if (poolFunded && t.damm && t.customSplit) {
@@ -163,12 +164,15 @@ function scenario(t, demand, contribution, phase = 'draft') {
       { tokens: 0n, back: contribution, used: 0n }),
   } : null;
 
+  if(receipt && t.quoteInfo?.transferFee)
+    receipt.netBack=netAmount(receipt.back,t.quoteInfo.transferFee,t.quoteInfo.epoch);
   return {
     status, demand, raised, used, excess, notTaken: demand - raised, refund: raised - used,
     walletLimit, minWallets, maxWalletAmount, maxWalletTokens,
     fee: L.fee(used), treasury: L.treasuryCut(used), buyback: L.buybackCut(used),
-    protocolQuote: L.protocolQuote(t, used), poolQuote, poolTokens: settles ? t.tPool : 0n,
-    poolFunded, netPoolTokens: settles ? t.netPool : 0n,
+    protocolQuote: L.protocolQuote(t, used),
+    protocolCredit: netAmount(L.protocolQuote(t,used),t.quoteInfo?.transferFee,t.quoteInfo?.epoch), poolQuote, poolTokens: settles ? t.tPool : 0n,
+    grossPoolQuote, poolFunded, netPoolTokens: settles ? t.netPool : 0n,
     sold, soldBps: bps(sold, t.supply), receipt,
     // Exact ratios in whole quote units. FDV values the announced supply.
     price: spot(t, used, sold), poolPrice,
@@ -256,9 +260,10 @@ export function poolCurve(l, raise, { steps = 24, maxQuoteIn, now } = {}) {
     supported: true, reason: null, approximate: true, feeIncluded: false,
     note: 'Illustrative opening pool. Trading fees, deposit rounding and later trades are excluded.',
     points: sample(0n, max, steps, quoteIn => {
-      const gross = a * quoteIn / (b + quoteIn);
+      const paid=netAmount(quoteIn,t.quoteInfo?.transferFee,t.quoteInfo?.epoch);
+      const gross = a * paid / (b + paid);
       const tokensOut = netAmount(gross,t.tax,t.epoch);
-      return { quoteIn, tokensOut, price: spot(t, b + quoteIn, a - gross),
+      return { quoteIn, tokensOut, price: spot(t, b + paid, a - gross),
         averagePrice: spot(t, quoteIn, tokensOut) };
     }),
   };

@@ -11,6 +11,8 @@ import { tokenAccountBytes } from "../../server/test/farmworld.mjs";
 import { addLaunch, namedMint } from "../../server/test/launchworld.mjs";
 import * as L from "../src/launch.js";
 import * as LV from "../src/launchverify.js";
+import {quoteGross,quoteNet,quotePolicy,readQuote} from "../src/raiseToken.js";
+import {hookKeys} from "../src/creatorHook.js";
 import * as M from "../src/market.js";
 import { rpcReader } from "../src/verify.js";
 import { readDraft } from "../src/draft.js";
@@ -27,8 +29,8 @@ const identity = {program:LV.scheduledProgram(pin,4)?.program,launch:addr("fixtu
 test("native pins replace creation, retain v1 sales and never downgrade partial releases",async()=>{
   assert.ok(identity.program);
   assert.deepEqual(LV.creationVenues(pin),[4,2,3,5]);
-  assert.equal(pin.programs.length,29);
-  assert.equal(pin.programs.filter(p=>p.configurableFees).length,5);
+  assert.equal(pin.programs.length,30);
+  assert.equal(pin.programs.filter(p=>p.configurableFees).length,6);
   for (const venue of [2,3,4,5]) {
     const flexible = LV.scheduledProgram(pin,venue,false,false,true);
     assert.equal(flexible.instant,true);
@@ -224,8 +226,44 @@ test("token split conserves spendable units and the quote rule stays independent
   assert.equal(L.checkTerms({...t,customSplit:true}),null);
   assert.equal(L.checkTerms({...t,customSplit:true,poolBps:9400}),16);
   assert.equal(L.checkTerms({...t,customSplit:true,supply:10_000_001n}),16);
+  const standard={virtualA:0n,virtualB:0n}, issuer={transferFee:{bps:200,maxFee:1000n}};
+  assert.equal(LV.openingIssue(10000n,standard,null,null,106n,9500,null),null);
+  assert.match(LV.openingIssue(10000n,standard,null,null,106n,9500,null,issuer),/little liquidity/);
+  assert.equal(LV.openingIssue(10000n,standard,null,null,109n,9500,null,issuer),null);
+  assert.match(LV.openingIssue(10000n,{...standard,virtualB:1000n},null,null,106n,9500,null,{transferFee:{bps:10000,maxFee:1000n}}),/no quote/);
   const tax={bps:9999,maxFee:10_000n};
   assert.match(LV.openingIssue(10000n,{virtualA:0n,virtualB:0n},tax,null,1000000n,9500,null),/little liquidity/);
   assert.equal(LV.openingIssue(10000n,{virtualA:1n,virtualB:0n},tax,null,1000000n,9500,null),null);
   assert.equal(LV.roundsToZero({tPresale:1_000_000n,hard:20_000_000_000_000n},10_000_000n),true);
+});
+
+test("gross debit covers the net cap at rounding, epoch and u64 boundaries",()=>{
+  const max=(1n<<64n)-1n;
+  const sale={quoteInfo:{epoch:5n,transferFee:{older:{epoch:3n,bps:150,maxFee:12n},newer:{epoch:6n,bps:10000,maxFee:max}}}};
+  for (const amount of [0n,1n,66n,67n,100n,795n,800n,9999n,max-12n]){
+    const debit=quoteGross(sale,amount);
+    assert.equal(quoteNet(sale,debit),amount);
+    if(debit)assert(quoteNet(sale,debit-1n)<amount);
+  }
+  assert.equal(quoteGross(sale,max-11n),null);
+  assert.equal(quotePolicy(sale.quoteInfo).transfer_fee.next.epoch,"6");
+  sale.quoteInfo.epoch=6n;
+  assert.equal(quoteGross(sale,1n),null);
+  assert.equal(quotePolicy(sale.quoteInfo).transfer_fee.current.basis_points,10000);
+});
+
+test("raise token planning rejects unsupported hook seeds and extra signers",async()=>{
+  const hook=addr("hook resolver"),mint=addr("T22");
+  const meta=Buffer.alloc(234);
+  meta[45]=1;meta[165]=1;meta[166]=14;meta[168]=64;meta.set(M.key(hook),202);
+  const list=Buffer.alloc(51);
+  list.set([105,37,101,197,75,251,102,26,39,0,0,0,1,0,0,0,1,4,0]);
+  const accounts=new Map([[mint,{owner:M.TOKEN_2022,data:meta}],[hook,{executable:true}],
+    [String(hookKeys(hook,mint)[1]),{owner:hook,data:list}]]);
+  const read=async keys=>keys.map(k=>accounts.get(String(k))??null);
+  await assert.rejects(readQuote(read,mint),/account-data seeds/);
+  list[16]=0;list[49]=1;
+  await assert.rejects(readQuote(read,mint),/signer/);
+  list[49]=0;
+  assert.equal((await readQuote(read,mint)).transferHook,hook);
 });

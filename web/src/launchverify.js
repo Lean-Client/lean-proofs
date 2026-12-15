@@ -11,10 +11,11 @@ import * as F from './farm.js';
 import * as L from './launch.js';
 import * as LM from './launchmint.js';
 import { VENUE_V2, V2_AMM, verifyV2, announceV2, isV2FeeBuild } from './ammV2.js';
-import { addTokenHook } from './creatorHook.js';
+import { addTokenHook, addQuoteHook } from './creatorHook.js';
 import { inspectCreatorMint, netAmount } from './creatorToken.js';
 import { quoteBuilds } from "./quoteBuilds.js";
-import {readQuote,venueIssue,quoteLabel} from "./raiseToken.js";
+import {extendedQuoteBuilds} from "./extendedQuoteBuilds.js";
+import {inspectQuote,readQuote,venueIssue,quoteLabel,quoteNet,quotePolicy} from "./raiseToken.js";
 import { instantBuilds } from './instantBuilds.js';
 import { splitBuilds } from './splitBuilds.js';
 import { mintOf } from './farmverify.js';
@@ -86,11 +87,12 @@ export function solveTable(supply, team, protocol, bps, contributorBps = null) {
 }
 /** Validate the actual pool deposit at the minimum possible successful
  * raise. Fee schedules and the mint must be read again before Announce. */
-export function openingIssue(pool, fees, transferFee, epoch, soft, bps, protocol) {
+export function openingIssue(pool, fees, transferFee, epoch, soft, bps, protocol, quoteInfo) {
   const net = netAmount(pool, transferFee, epoch);
   if (!net) return 'The transfer tax leaves no tokens for the pool.';
   if (fees && soft && bps) {
-    const quote = L.poolQuote({protocol,poolBps:BigInt(bps)},soft);
+    const quote = quoteNet({quoteInfo},L.poolQuote({protocol,poolBps:BigInt(bps)},soft));
+    if (!quote) return 'The raise token fee leaves no quote tokens for the pool.';
     if ((net + fees.virtualA) * (quote + fees.virtualB) < 1000000n)
       return 'The opening pool would have too little liquidity at the soft cap. Increase its token allocation or raise the minimum.';
   }
@@ -143,15 +145,15 @@ export function pinnedLaunches(pins, cluster) {
   }
   // An optional wallet limit is encoded in Announce. A single verified
   // split program per venue handles both receipt layouts.
-  if (cluster === 'mainnet-beta') for (const family of ['split','instant','quote']) {
-    const customQuote = family === 'quote', instant = family === 'instant' || customQuote;
+  if (cluster === 'mainnet-beta') for (const family of ['split','instant','quote','extendedQuote']) {
+    const extendedQuote=family==='extendedQuote', customQuote = extendedQuote || family === 'quote', instant = family === 'instant' || customQuote;
     for (const [name, a] of Object.entries(p.scheduled?.[family] ?? {})) {
-      const venue = VENUE_KEYS[name], expected = (customQuote ? quoteBuilds : instant ? instantBuilds : splitBuilds)[venue];
-      if (!['ammV2Fees','cpmm','damm','dlmm'].includes(name) || !expected || !M.isKey(a?.program) ||
+      const venue = VENUE_KEYS[name], expected = (extendedQuote ? extendedQuoteBuilds : customQuote ? quoteBuilds : instant ? instantBuilds : splitBuilds)[venue];
+      if (!['ammV2Fees','cpmm','damm','dlmm'].includes(name) || !expected || !expected[0] || !M.isKey(a?.program) ||
           a.size !== expected[0] || a.build !== expected[1] || programs.some(q => q.program === a.program))
         fail('Invalid custom token split program or build.');
       programs.push({ program:a.program, venue, scheduled:true, customSplit:true, size:a.size, build:a.build,
-        ...(customQuote ? {customQuote:true} : {}), ...(instant ? {instant:true} : {}), ...(venue === AMM_V2 ? {configurableFees:true} : {}) });
+        ...(extendedQuote ? {extendedQuote:true} : {}), ...(customQuote ? {customQuote:true} : {}), ...(instant ? {instant:true} : {}), ...(venue === AMM_V2 ? {configurableFees:true} : {}) });
     }
   }
   // Keep the native selection even when the RPC filters out a missing
@@ -166,11 +168,11 @@ export const capProgram = (pin, venue) => pin?.programs?.find((p) => p.venue ===
 // settlement time, even when the two releases use identical account layouts.
 const validScheduled = p => p?.scheduled === true && M.isKey(p.program) &&
   /^[a-f0-9]{64}$/.test(p.build || '') && Number.isSafeInteger(p.size) && p.size > 0;
-export function scheduledProgram(pin, venue, limited = false, customSplit = false, instant = false, customQuote = false) {
+export function scheduledProgram(pin, venue, limited = false, customSplit = false, instant = false, customQuote = false, extendedQuote = false) {
   if (customQuote || instant || customSplit) {
-    const expected=(customQuote ? quoteBuilds : instant ? instantBuilds : splitBuilds)[venue];
+    const expected=(extendedQuote ? extendedQuoteBuilds : customQuote ? quoteBuilds : instant ? instantBuilds : splitBuilds)[venue];
     return pin?.cluster === 'mainnet-beta' && expected && pin.programs?.find(p => validScheduled(p) &&
-      p.venue === venue && p.customSplit === true && !!p.customQuote === customQuote && !!p.instant === (instant || customQuote) && p.size === expected[0] &&
+      p.venue === venue && p.customSplit === true && !!p.extendedQuote === extendedQuote && !!p.customQuote === customQuote && !!p.instant === (instant || customQuote) && p.size === expected[0] &&
       p.build === expected[1] && !!p.configurableFees === (venue === AMM_V2)) || null;
   }
   // Keep the release choice through RPC filtering, even if both new
@@ -190,7 +192,7 @@ export function nativeRelease(pin, program) {
   if (pin?.cluster !== 'mainnet-beta' || !validScheduled(p) || p.venue !== AMM_V2 ||
       !!p.configurableFees !== isV2FeeBuild('mainnet',p))
     fail('Unsupported settlement venue or wallet limit for this native Fair Launch release.');
-  return {cluster:'mainnet', program, walletCaps:!!p.walletCaps, ...(p.customQuote ? {customQuote:true} : {}), ...(p.instant ? {instant:true} : {}), ...(p.customSplit ? {customSplit:true} : {}), ...(p.configurableFees ? {configurableFees:true} : {})};
+  return {cluster:'mainnet', program, walletCaps:!!p.walletCaps, ...(p.extendedQuote ? {extendedQuote:true} : {}), ...(p.customQuote ? {customQuote:true} : {}), ...(p.instant ? {instant:true} : {}), ...(p.customSplit ? {customSplit:true} : {}), ...(p.configurableFees ? {configurableFees:true} : {})};
 }
 // The AMM may be upgraded. Recheck its complete allocation with the frozen
 // Launch program at every funding action, independently of the gate cache.
@@ -212,7 +214,14 @@ export async function verifyNative({read, pin, program, quote = SOL}) {
 export const walletReceipt = (launch, wallet, program) => M.b58encode(M.sha256(Uint8Array.from([
   ...M.key(wallet), ...new TextEncoder().encode(L.walletSeed(launch)), ...M.key(program)
 ])));
-export const previewDeposit = (l, requested, walletTotal = 0n) => L.contribution(l.raw ?? l, requested, walletTotal);
+export const previewDeposit = (l, requested, walletTotal = 0n)  => {
+  const gross=BigInt(requested);
+  if(!l.extendedQuote || gross<0n || gross>=1n<<64n)return L.contribution(l.raw ?? l,gross,walletTotal);
+  const net=quoteNet(l,gross);
+  const preview=L.contribution(l.raw ?? l,net,walletTotal);
+  if(!preview.error && preview.accepted!==net)return {...preview,error:21,accepted:0n};
+  return {...preview,gross,transferFee:gross-net};
+};
 const LOADERS = [LOADER_UPG, LOADER_V2, 'LoaderV411111111111111111111111111111111111'];
 /** The pin with only the programs that are on chain (an account of a loader at the pinned id): a program pinned
  * before it is deployed is not used, and the pages say "not deployed yet". */
@@ -276,7 +285,7 @@ export async function readLaunch({ read, pin, address, wallet = null, receipts =
     w = { lamports: wa ? BigInt(wa.lamports) : 0n, tokenAta, usdcAta, token: tokenOf(ta, r.mint.tokenProgram)?.amount ?? null, usdc: usdc ? tokenOf(ua, l.quoteTokenProgram||M.TOKEN)?.amount ?? null : null };
     if(l.customQuote && ua) {
       const balance=tokenOf(ua,l.quoteTokenProgram);
-      if(!L.validQuoteAccount(ua,l.quoteTokenProgram) || balance?.owner!==wallet || balance?.mint!==l.quoteMint){
+      if(!L.validQuoteAccount(ua,l.quoteTokenProgram,l) || balance?.owner!==wallet || balance?.mint!==l.quoteMint){
         w.usdc=null;
         w.quoteProblem="This wallet’s raise token account is frozen or has an incompatible owner, mint or extension.";
       }
@@ -319,8 +328,9 @@ export async function readLaunches({ read, pin, addresses }) {
           fail('The launch currency or decimals do not match the program.');
       } else if (pin.cluster === 'mainnet-beta' && l.quote !== SOL) fail('Unexpected quote currency for a legacy sale.');
       if (prog.customSplit) {
-        if (scheduledProgram(pin,prog.venue,false,true,!!prog.instant,!!prog.customQuote)?.program !== la.owner)
+        if (scheduledProgram(pin,prog.venue,false,true,!!prog.instant,!!prog.customQuote,!!prog.extendedQuote)?.program !== la.owner)
           fail('Unrecognized custom token split program.');
+        if (prog.extendedQuote) l.raw.extendedQuote=l.extendedQuote=true;
         if (prog.customQuote) l.raw.customQuote = l.customQuote = true;
         if (prog.instant) {
           if (!L.validInstantWindow(l.announced,l.start,l.end) || l.deadline !== l.end + pin.window)
@@ -353,7 +363,7 @@ export async function readLaunches({ read, pin, addresses }) {
     else if (!vault || vault.owner !== b.auth || vault.mint !== b.l.mint) b.error = 'the launch\'s vault is not a token account of the launch\'s authority for its mint';
     else if (b.l.customQuote) {
       try {
-        const bound=L.bindQuote(b.l.raw,qa,b.program,{allowFrozenFinalized:true});
+        const bound=L.bindQuote(b.l.raw,qa,b.program,{allowFrozenFinalized:true,extendedQuote:!!b.l.extendedQuote});
         b.l.raw=bound;
         b.usdc=b.l.quoteMint=String(bound.quoteMint);
         b.l.quoteTokenProgram=String(bound.quoteTokenProgram ?? M.TOKEN);
@@ -371,6 +381,18 @@ export async function readLaunches({ read, pin, addresses }) {
       } catch { b.error = 'Missing or malformed custom mint or epoch.'; }
     }
   });
+  // Only the extended release needs to price both legs of the receipt.
+  // Recheck mutable controls from the mint alongside the bank clock.
+  const extended=ok.filter(b=>!b.error && b.l.extendedQuote);
+  const assets=await readMany(read,extended.map(b=>b.l.quoteMint));
+  extended.forEach((b,i)=>{
+    try{
+      const info=inspectQuote(b.l.quoteMint,assets[i],ck,true);
+      if(info.decimals!==b.l.quoteDecimals || info.quoteTokenProgram!==b.l.quoteTokenProgram)throw Error();
+      b.l.quoteInfo=b.quoteInfo=info;
+      b.l.quoteFingerprint=JSON.stringify(quotePolicy(info));
+    }catch{b.error="The recorded Token-2022 raise mint or fee terms could not be verified.";}
+  });
   return base.map((b) => (b.error ? { address: b.address, error: b.error } : b));
 }
 
@@ -378,7 +400,7 @@ export async function readLaunches({ read, pin, addresses }) {
 function compare(r, shown) {
   if (!shown) return;
   const d = [];
-  for (const k of ['mint', 'quote', 'quoteMint', 'quoteDecimals', 'quoteTokenProgram', 'venue', 'start', 'end', 'deadline', 'soft', 'hard', 'walletCapBps', 'projectRef', 'tPresale', 'tPool', 'tTeam', 'poolBps', 'team', 'launcher']) if (shown[k] !== undefined && String(shown[k]) !== String(r.l[k])) d.push(`${k}: the page showed ${shown[k]}, the chain has ${r.l[k]}`);
+  for (const k of ['mint', 'quote', 'quoteMint', 'quoteDecimals', 'quoteTokenProgram', 'quoteFingerprint', 'venue', 'start', 'end', 'deadline', 'soft', 'hard', 'walletCapBps', 'projectRef', 'tPresale', 'tPool', 'tTeam', 'poolBps', 'team', 'launcher']) if (shown[k] !== undefined && String(shown[k]) !== String(r.l[k])) d.push(k==="quoteFingerprint" ? "The raise token controls changed. Refresh to review the fee and hook." : `${k}: the page showed ${shown[k]}, the chain has ${r.l[k]}`);
   // Compare the policy on percentage sales, not a stale snapshot of the
   // growing allowance. The submitted amount is checked on fresh balances.
   if (shown.walletCap !== undefined && (!r.l.walletCapBps || shown.walletCapBps === undefined) &&
@@ -409,7 +431,7 @@ export async function contributeTx({ read, pin, address, wallet, amount, receipt
   compare(r, shown);
   if(r.l.customQuote){
     if(r.wallet.quoteProblem)fail(r.wallet.quoteProblem);
-    const info=await readQuote(read,r.l.quoteMint);
+    const info=r.quoteInfo || await readQuote(read,r.l.quoteMint);
     r.quoteInfo=info;
     if(info.decimals!==r.l.quoteDecimals || info.quoteTokenProgram!==r.l.quoteTokenProgram)
       fail("The recorded raise mint or decimals changed. Nothing was sent.");
@@ -427,6 +449,8 @@ export async function contributeTx({ read, pin, address, wallet, amount, receipt
   const target = capped ? canonical : existing || receipt;
   const old = capped ? r.receipts[0] : existing ? receiptOf(r, existing) : null;
   const preview = previewDeposit(r.l, amt, old?.r.amount ?? 0n);
+  if(r.l.extendedQuote && preview.error===21)fail("Enter an amount that fits the remaining hard cap after transfer fees.");
+  if(r.l.extendedQuote && preview.error===3 && preview.transferFee===amt)fail("This deposit would be entirely consumed by the raise token’s transfer fee.");
   if (preview.error === 8 && r.l.walletCapBps) {
     const min = L.effectiveMinimum(r.l);
     fail(`The minimum is ${min} ${r.l.quote ? quoteLabel(r.l)+' base units' : 'lamports'}. A smaller amount must fill your remaining allowance exactly.`);
@@ -434,7 +458,7 @@ export async function contributeTx({ read, pin, address, wallet, amount, receipt
   if (preview.error === 8) fail(`One contribution is at least ${r.l.customQuote ? L.quoteMinimum(r.l)+' base units of '+quoteLabel(r.l) : r.l.quote ? '1 USDC' : '0.01 SOL'}.${capped ? ' A smaller amount must fill your remaining allowance exactly.' : ''}`);
   if (preview.error) fail(L.ERRORS[preview.error]);
   if (!M.isKey(target)) fail('no receipt account');
-  if (r.l.quote === SOL ? r.wallet.lamports < preview.accepted + SOL_MARGIN : (r.wallet.usdc ?? 0n) < preview.accepted) fail(r.l.quote === SOL ? 'This wallet does not hold that much SOL (and a little for fees and the receipt\'s rent).' : 'This wallet\'s raise token account does not hold that much.');
+  if (r.l.quote === SOL ? r.wallet.lamports < preview.accepted + SOL_MARGIN : (r.wallet.usdc ?? 0n) < (r.l.extendedQuote ? amt : preview.accepted)) fail(r.l.quote === SOL ? 'This wallet does not hold that much SOL (and a little for fees and the receipt\'s rent).' : 'This wallet\'s raise token account does not hold that much.');
   let setup = [], receiptDeposit = 0n;
   if (capped && r.wallet.receiptSetup) {
     const rent = await rentOf(read, L.RECEIPT_SIZE);
@@ -447,8 +471,23 @@ export async function contributeTx({ read, pin, address, wallet, amount, receipt
     receiptDeposit = M.rent(L.RECEIPT_SIZE);
     setup = [M.createAccount({ from: wallet, to: target, space: L.RECEIPT_SIZE, owner: r.program })];
   }
-  const ix = L.contribute({ ...base(r, wallet), receipt: target, amount: amt, newReceipt: !capped && !existing });
-  return { ixs: [...setup, ix], read: r, amount: preview.accepted, receipt: target, receiptDeposit, remaining: preview.remainingAfter };
+  const ix = L.contribute({ ...base(r, wallet), receipt: target, amount: amt, ...(r.l.extendedQuote?{minNet:preview.accepted}:{}),newReceipt: !capped && !existing });
+  if(r.l.extendedQuote)await attachQuoteHook(ix,read,r.l,amt);
+  return { ixs: [...setup, ix], read: r, amount: preview.accepted, debited:r.l.extendedQuote ? amt : preview.accepted, receipt: target, receiptDeposit, remaining: preview.remainingAfter };
+}
+
+// Pin the SDK's last mint read to the fee schedule and authorities used for
+// the receipt estimate. A zero-excess claim deliberately skips that read.
+async function attachQuoteHook(ix,read,l,amount){
+  const checked=async keys=>{
+    if(keys.length!==1 || String(keys[0])!==l.quoteMint)return read(keys);
+    const [account,clock]=await read([l.quoteMint,CLOCK]);
+    const info=inspectQuote(l.quoteMint,account,clock,true);
+    if(JSON.stringify(quotePolicy(info))!==l.quoteFingerprint)
+      fail("The raise token controls changed. Review the sale again.");
+    return [account];
+  };
+  return addQuoteHook(ix,checked,{sale:l.raw,amount});
 }
 
 // Always look up the current hook and derive its accounts from the actual transfer.
@@ -462,7 +501,7 @@ async function outgoing(ix,read,r,destination,amount,payer) {
 }
 
 /** Claim of the wallet's `receipt` after Finalize: its tokens, and the quote above the hard cap. → { ixs, read, share }. */
-export async function claimTx({ read, pin, address, wallet, receipt, shown = null }) {
+export async function claimTx({ read, pin, address, wallet, receipt, shown = null, approveWithheldExcess }) {
   const r = await readLaunch({ read, pin, address, wallet, receipts: [receipt] });
   await gate({ read, pin, program: r.program });
   compare(r, shown);
@@ -472,7 +511,15 @@ export async function claimTx({ read, pin, address, wallet, receipt, shown = nul
   if(!tokenOnly && r.wallet.quoteProblem)fail(r.wallet.quoteProblem);
   if(!tokenOnly && r.l.raw.quoteVaultFrozen)fail("The raise vault is frozen. The issuer must unfreeze it for this claim to return the excess.");
   const pre = [...ownAta(wallet, wallet, r.l.mint, tp, r.wallet.token != null, 'The claim'), ...(r.usdc && !tokenOnly ? ownAta(wallet, wallet, r.usdc, r.l.quoteTokenProgram||M.TOKEN, r.wallet.usdc != null, 'The part above the hard cap') : [])];
-  return { ixs: [...pre, await outgoing(L.claim({ ...base(r, wallet), receipt, receiptAmount:q.r.amount, tokenAccount: r.wallet.tokenAta, tokenProgram: tp }),read,r,r.wallet.tokenAta,share.tokens,wallet)], read: r, share };
+  const received=quoteNet(r.l,share.back);
+  if(share.back && !received && !netAmount(share.tokens,r.creatorMint?.transferFee,r.epoch))fail("The current transfer fee would consume the entire excess. Your receipt stays open.");
+  const acceptWithheldExcess=!!share.back && !received;
+  if(acceptWithheldExcess && await approveWithheldExcess?.(share.back,r.l.quoteMint,receipt)!==true)
+    fail("The issuer fee would consume all "+share.back+" base units of excess for "+r.l.quoteMint+". The receipt stays open unless the owner explicitly accepts this loss.");
+  const ix=L.claim({ ...base(r, wallet), receipt, receiptAmount:q.r.amount, acceptWithheldExcess, tokenAccount: r.wallet.tokenAta, tokenProgram: tp });
+  if(!r.l.extendedQuote || share.tokens)await outgoing(ix,read,r,r.wallet.tokenAta,share.tokens,wallet);
+  if(r.l.extendedQuote)await attachQuoteHook(ix,read,r.l,share.back);
+  return {ixs:[...pre,ix],read:r,share,received};
 }
 
 /** Refund of the wallet's `receipt`: the whole amount, once the launch is refundable by the cluster's clock. */
@@ -483,7 +530,11 @@ export async function refundTx({ read, pin, address, wallet, receipt, shown = nu
   if (!refundable(r.l, r.now)) fail('On chain this launch cannot be refunded (yet).');
   if(r.wallet.quoteProblem)fail(r.wallet.quoteProblem);
   const q = receiptOf(r, receipt);
-  return { ixs: [...(r.usdc ? ownAta(wallet, wallet, r.usdc, r.l.quoteTokenProgram||M.TOKEN, r.wallet.usdc != null, 'The refund') : []), L.refund({ ...base(r, wallet), receipt })], read: r, amount: q.r.amount };
+  const ix=L.refund({ ...base(r, wallet), receipt });
+  const received=quoteNet(r.l,q.r.amount);
+  if(!received)fail("The current transfer fee would consume the refund. Your receipt stays open.");
+  if(r.l.extendedQuote)await attachQuoteHook(ix,read,r.l,q.r.amount);
+  return { ixs: [...(r.usdc ? ownAta(wallet, wallet, r.usdc, r.l.quoteTokenProgram||M.TOKEN, r.wallet.usdc != null, 'The refund') : []), ix], read: r, received, amount: q.r.amount };
 }
 
 /** TeamClaim (anyone; it pays only the team recipient fixed at Announce). → { ixs, read, due }. */
@@ -727,7 +778,7 @@ export async function checkQuoteFees(read, sale, required=false) {
     if(!a && required)fail("A fee account for the raise mint is missing. Settlement cannot be verified.");
     if(!a)continue; // idempotent ATA creation in the announcement
     const tp=sale.quoteTokenProgram||M.TOKEN, t=tokenOf(a,tp);
-    if(!t || a.executable || !L.validQuoteAccount(a,tp) || t.mint!==sale.quoteMint || t.owner!==owner || t.state!==1 ||
+    if(!t || a.executable || !L.validQuoteAccount(a,tp,sale) || t.mint!==sale.quoteMint || t.owner!==owner || t.state!==1 ||
       a.data[72] || a.data[129])fail('The fee account for this quote mint is frozen or invalid.');
   }
 }
@@ -851,22 +902,25 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, new
   if (!creationVenues(pin).includes(venue)) fail('Unsupported settlement venue. No transaction can be prepared.');
   if (![SOL, USDC].includes(t.quote)) fail('Choose SOL or USDC.');
   const customSplit = t.customSplit === true, immediate = t.opensImmediately === true;
-  const customQuote = t.customQuote === true;
+  const customQuote = t.customQuote === true, extendedQuote=t.extendedQuote===true;
+  if(extendedQuote && (!customQuote || venue!==AMM_V2))fail('Extended quote assets require Lean AMM v2.');
   if (customQuote !== !!t.quoteMint) fail('Choose a supported raise mint explicitly.');
   const instant = customQuote || immediate || t.instant === true;
   if (customQuote) {
-    if(pin.cluster!=='mainnet-beta'||t.quote!==USDC||!scheduledProgram(pin,venue,false,false,true,true))
+    if(pin.cluster!=='mainnet-beta'||t.quote!==USDC||!scheduledProgram(pin,venue,false,false,true,true,extendedQuote))
       fail('This venue has no active program for a custom raise token.');
     const info=await readQuote(read,t.quoteMint);
+    if(info.extendedQuote!==extendedQuote || t.quoteFingerprint && JSON.stringify(quotePolicy(info))!==t.quoteFingerprint)
+      fail("The raise token fee or hook configuration changed. Review the raise mint again.");
     if(t.quoteTokenProgram && t.quoteTokenProgram!==info.quoteTokenProgram)fail('The raise token program changed. Review the terms.');
-    t={...t,venue,quoteTokenProgram:info.quoteTokenProgram};
+    t={...t,venue,quoteInfo:info,quoteTokenProgram:info.quoteTokenProgram};
     if(info.decimals!==t.quoteDecimals)fail('The raise mint decimals changed. Check the caps again.');
-    const issue=venueIssue(venue,{mint,quoteTokenProgram:t.quoteTokenProgram,quoteMint:t.quoteMint,soft:t.soft,hard:t.hard,poolBps:t.bps,
+    const issue=venueIssue(venue,{mint,quoteInfo:info,quoteTokenProgram:t.quoteTokenProgram,quoteMint:t.quoteMint,soft:t.soft,hard:t.hard,poolBps:t.bps,
       pool:t.table.find(([k])=>k===POOL)?.[1],binStep:t.terms.binStep,protocol:t.protocol});
     if(issue)fail(issue);
     await checkQuoteFees(read,t);
   }
-  if (instant && !scheduledProgram(pin,venue,false,customSplit,true,customQuote))
+  if (instant && !scheduledProgram(pin,venue,false,customSplit,true,customQuote,extendedQuote))
     fail('Instant and short-notice openings are unavailable for this venue. No transaction was prepared.');
   if (immediate !== (t.start === 0 || t.start === 0n))
     fail('Choose immediate opening or supply an absolute start time.');
@@ -887,7 +941,7 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, new
   if (t.walletCap != null && cap !== BigInt(t.walletCap)) fail('The wallet limits disagree. Review the terms.');
   if (cap && (cap < L.quoteMinimum(t) || cap > BigInt(t.hard))) fail('The wallet limit must be between the minimum deposit and the hard cap.');
   const prog = scheduled
-    ? scheduledProgram(pin, venue, !!(cap || walletCapBps), customSplit, instant, customQuote) || fail(t.quote === USDC
+    ? scheduledProgram(pin, venue, !!(cap || walletCapBps), customSplit, instant, customQuote, extendedQuote) || fail(t.quote === USDC
       ? 'This venue currently supports SOL launches only. USDC is a preview.'
       : 'Scheduled first-come launches are in preview. An early-settling program will not be substituted.')
     : cap ? capProgram(pin, venue) || fail('Wallet limits are in preview. This venue has no active capped program.')
@@ -914,9 +968,9 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, new
   const code = L.checkTerms({ customSplit, instant, now:effectiveNow, notice:pin.notice,
     start:immediate ? effectiveNow : t.start, end:immediate ? effectiveNow + duration : t.end, soft: t.soft, hard: t.hard, poolBps: t.bps, table: t.table, supply, protocol: t.protocol, protocolDataLen: t.protocol ? (await checkProtocol({ read, program: t.protocol.program })).size + 45 : undefined });
   if (code) fail(`The terms are out of the program's rules: ${L.ERRORS[code]}.`);
-  if (customSplit) {
+  if (customSplit || extendedQuote) {
     const pool = t.table.reduce((sum,[k,n])=>k === POOL ? sum + BigInt(n) : sum,0n);
-    const issue = openingIssue(pool, t.terms.ammV2Fees, tok.creatorMint?.transferFee, tok.epoch, t.soft, t.bps, t.protocol);
+    const issue = openingIssue(pool, t.terms.ammV2Fees, tok.creatorMint?.transferFee, tok.epoch, t.soft, t.bps, t.protocol, t.quoteInfo);
     if (issue) fail(issue);
   }
   const pt = L.checkPoolTerms(venue, t.terms);
@@ -944,7 +998,7 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, new
   const ixs = [...(creation?.ixs ?? []), ...(burnt ? [burn({ tokenProgram: m.tokenProgram, account: tok.ata, mint, owner: launcher, amount: burnt })] : []), ...fixes, M.createAccount({ from: launcher, to: launch, space: L.LAUNCH_SIZE, owner: prog.program }), M.createAta({ payer: launcher, owner: auth, mint, tokenProgram: m.tokenProgram }),
     ...(usdc ? [M.createAta({ payer: launcher, owner: auth, mint: usdc, tokenProgram: t.quoteTokenProgram||M.TOKEN })] : []),
     ...L.quoteFeeAtas({payer:launcher,L:t}),
-    announce({ ...(customQuote?{customQuote,venue,quoteMint:t.quoteMint,quoteDecimals:t.quoteDecimals,quoteTokenProgram:t.quoteTokenProgram}:{}), program: prog.program, walletCap: cap, walletCapBps, projectRef: t.projectRef, quote: t.quote, launch, launcher, launcherToken: tok.ata, mint, tokenProgram: m.tokenProgram, team: t.team, usdc, start: t.start, end: t.end, soft: t.soft, hard: t.hard, poolBps: t.bps,
+    announce({ ...(customQuote?{extendedQuote,customQuote,venue,quoteMint:t.quoteMint,quoteDecimals:t.quoteDecimals,quoteTokenProgram:t.quoteTokenProgram}:{}), program: prog.program, walletCap: cap, walletCapBps, projectRef: t.projectRef, quote: t.quote, launch, launcher, launcherToken: tok.ata, mint, tokenProgram: m.tokenProgram, team: t.team, usdc, start: t.start, end: t.end, soft: t.soft, hard: t.hard, poolBps: t.bps,
       table: t.table, terms: t.terms, mintMode, customToken, protocol: p && { program: p.program, hash: Uint8Array.from(p.hash.match(/../g), (h) => parseInt(h, 16)), seed: p.seed, bump: p.destBump, mintMode, programData: pc.programData } })];
   await addTokenHook(ixs.at(-1),read,{hook:tok.creatorMint?.transferHook,source:tok.ata,mint,
     destination:M.ataAddress(auth,mint,m.tokenProgram),authority:launcher,amount:m.supply-burnt});

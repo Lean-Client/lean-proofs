@@ -1,5 +1,5 @@
 import { inspectV1 } from "./launchWire.js";
-import { quoteLabel } from "./raiseToken.js";
+import { inspectQuote, quoteLabel, quotePolicy } from "./raiseToken.js";
 import { reviewWallet, confirmPriority } from "./walletReview.js";
 // Browser host for the two signed transactions. Only public evidence survives a
 // reload. The signature of a separate, deterministic message never goes to RPC.
@@ -184,6 +184,13 @@ export async function settleNative({pin, read, r, payer, wallet, confirm, status
             (addresses[i] === CLOCK || same(a.data,b.data)) &&
             (!sale.customToken || addresses[i] !== sale.mint || (r.mintData && same(a.data,r.mintData)));
         }), "Readers disagree on settlement accounts. Wait for finality and retry.");
+      // Check the complete bank snapshot before the SDK journals an attempt.
+      const qi=addresses.indexOf(r.l.quoteMint), ci=addresses.indexOf(CLOCK);
+      if(r.l.extendedQuote && qi>=0 && ci>=0){
+        const fresh=inspectQuote(r.l.quoteMint,quorum[qi],quorum[ci],true);
+        assert(JSON.stringify(quotePolicy(fresh))===r.l.quoteFingerprint,
+          "The raise token fee or hook changed. Refresh to review the new settings.");
+      }
       return snapshot;
     };
     const plan = await prepareVenue4Step(checked, inputs, journal, release);
@@ -199,13 +206,15 @@ export async function settleNative({pin, read, r, payer, wallet, confirm, status
     const amount = n => fmt(n, q.decimals, q.decimals) + " " + quoteLabel(r.l);
     if (!await confirm(label, [...facts, ["Pool",record.pool], ["Position NFT",record.nft], ["Recipient",q.lpDest],
       ["Liquidity",q.lpLock ? "Unlocked" : "Permanently locked under current AMM code"],
-      ["Pool funding",amount(q.poolQuote) + " and " + fmt(q.poolCredit ?? q.poolTokens,r.l.decimals,r.l.decimals) + " tokens" +
+      ["Pool funding",amount(q.poolQuoteCredit ?? q.poolQuote) + " and " + fmt(q.poolCredit ?? q.poolTokens,r.l.decimals,r.l.decimals) + " tokens" +
         (r.creatorMint?.transferFee ? " after transfer tax" : "")],
+      ...(r.l.quoteInfo?.transferHook?[["Raise hook",r.l.quoteInfo.transferHook]]:[]),
+      ...(r.l.quoteInfo?.transferFee?[["Gross pool offer",amount(q.poolQuote)],["Raise token fee for pool funding",amount(q.poolQuote-q.poolQuoteCredit)]]:[]),
       ...(sale.customToken ? [["Mint authority",r.mint.mintAuthority || "None"], ...extensionRows(r.creatorMint,r.epoch),
         ["Token controls",tokenWarnings(r.creatorMint,sale.mintMode)]] : []),
       ["Trading fee",nativeFeeSummary(fees)], ...nativePoolRows(fees, quoteLabel(r.l), sale.terms.lpLock === 0),
       ["Fair Launch fee",amount(q.fee)],
-      ...(r.l.protocol ? [["Protocol",amount(q.protocolQuote)]] : []),
+      ...(r.l.protocol ? [["Protocol",amount(q.protocolQuoteCredit ?? q.protocolQuote)]] : []),
       ["Account rent this step",fmt(prep ? q.prepareRent : q.finalizeRent,9,9) + " SOL, plus network fees"]],
       prep ? "You fund the accounts. Return with this wallet and browser to finalize. A competing settlement or expired sale can strand this rent." :
         "Creates the pool and sends the position NFT. The AMM can be upgraded. Future code may change how locks work.")) return;

@@ -47,7 +47,7 @@ export function presaleView(input,{key="draft",example=false,prospective=false,f
   const exactMoney=n=>whole(n,m.quoteUnit)+" "+q;
   const wallets=n=>n.toLocaleString("en-US")+(n===1n?" wallet":" wallets");
   const capped=m.walletCap>0n;
-  const compare=m.customSplit || m.tax || m.virtualA || m.virtualB || m.binStep;
+  const compare=m.customSplit || m.tax || m.quoteInfo?.transferFee || m.virtualA || m.virtualB || m.binStep;
   const editable=input.state == null && !example && typeof onCap==="function";
   const tokens=n=>precise(n,m.tokenUnit,11);
   const walletTokens=n=>{
@@ -83,11 +83,11 @@ export function presaleView(input,{key="draft",example=false,prospective=false,f
     <div class="ec-offer"><strong title="${whole(m.tPresale,m.tokenUnit)}">${tokens(m.tPresale)} tokens</strong> for sale · ${pct(m.tPresale,m.supply)} of ${m.tax?"deposited tokens":"supply"}</div>
     <div class="ec-bar" aria-hidden="true">${allocation.map(([n])=>`<i style="flex:${ratio(n,m.supply)}"></i>`).join("")}</div>
     <div class="ec-legend">${allocation.map(([n,label])=>`<span title="${whole(n,m.tokenUnit)} tokens"><i></i>${label} ${pct(n,m.supply)}</span>`).join("")}</div>
-    <p>${prospective?"This uses the token settings from step 1. ":""}${m.customSplit?`Contributors split the tokens for sale in proportion to their deposits. The pool gets ${pct(m.poolBps,10000n)} of the accepted raise and ${tokens(m.tPool)} allocated tokens. For the same raise, fewer pool tokens mean a higher opening price and more mean a lower one.`:"Contributors share a fixed allocation. A bigger raise means a higher price per token, up to the hard cap."}</p>
+    <p>${prospective?"This uses the token settings from step 1. ":""}${m.customSplit?`Contributors split the tokens for sale in proportion to their deposits. The pool gets ${pct(m.poolBps,10000n)} of the accepted raise and ${tokens(m.tPool)} allocated tokens${m.tax || m.quoteInfo?.transferFee ? " before issuer fees" : ""}. For the same raise, fewer pool tokens mean a higher opening price and more mean a lower one.`:"Contributors share a fixed allocation. A bigger raise means a higher price per token, up to the hard cap."}</p>
     <div class="ec-rules">
       <div><span>Launch fee</span><strong>5% of accepted ${q}</strong></div>
       <div><span>Wallet cap</span><strong>${m.walletCapBps ? m.walletCapBps / 100 + "% dynamic" : capped?exactMoney(m.walletCap):"No limit"}</strong></div>
-      <p>${m.tax ? "Lean takes no launch tokens." : "No launch tokens go to fees."} Pool tokens provide liquidity.${m.tax ? " Estimates use today’s tax. Actual settlement and claim amounts can differ when rates change." : ""}${capped?" Deposits from the same wallet count together before refunds.":""}</p>
+      <p>${m.tax ? "Lean takes no launch tokens." : "No launch tokens go to fees."} Pool tokens provide liquidity.${m.tax || m.quoteInfo?.transferFee ? " Estimates use today’s tax. Actual settlement and claim amounts can differ when rates change." : ""}${capped?" Deposits from the same wallet count together before refunds.":""}</p>
     </div>
     <div class="ec-pick">Compare the two caps <span>Pick one to model the raise</span></div>
     <div class="ec-caps">${caps("soft","Soft cap",m.soft)}${caps("hard","Hard cap",m.hard)}</div>
@@ -173,18 +173,19 @@ export function presaleView(input,{key="draft",example=false,prospective=false,f
         `<span>Price per token</span>`;
       el("ecValues").innerHTML=item("Tokens sold",tokens(p.sold))+item(compare?"Sale price":"Price per token",p.price?price(p.price):"—")+
         item("To the pool",money(p.poolQuote))+item(compare?"Sale FDV¹":"Implied market cap¹",value(p.fdv))+
-        item("Launch fee · 5%",exactMoney(p.fee))+item("For refunds",money(p.refund))+
+        item("Launch fee · 5%",exactMoney(p.fee))+item(m.quoteInfo?.transferFee?"Refunds before fees":"For refunds",money(p.refund))+
         (compare?item("Est. pool price",p.poolPrice?price(p.poolPrice):"—")+item("Est. pool FDV¹",value(p.poolFdv))+
           item("Pool vs. sale",priceGap(p)||"—"):"")+
-        (m.protocol?item("To the protocol",money(p.protocolQuote)):"")+
+        (m.protocol?item("To the protocol",money(p.protocolCredit)):"")+
         (m.walletCapBps ? item("Limit per wallet",exactMoney(p.walletLimit)) : "")+
         (capped?item("Minimum wallets",p.minWallets.toLocaleString("en-US"))+
           item("Max tokens per wallet",p.sold?walletTokens(p.maxWalletTokens):"—"):"");
-      el("ecStatus").textContent=!p.used?"Below the soft cap. If the sale closes here, contributors can claim a full refund and the pool stays closed.":
+      el("ecStatus").textContent=!p.used?"Below the soft cap. If the sale closes here, contributors can request a refund and the pool stays closed.":
         p.excess?"Only "+money(p.used)+" sets the price. Contributors can claim back a proportional share of the excess.":
         m.fill?(scheduled?"Deposits stop at the hard cap. The earliest launch stays at the scheduled close.":"The sale can finalize as soon as the hard cap is reached."):"At the hard cap the price stops rising. Contributions above it are refunded proportionally.";
+      if(m.quoteInfo?.transferFee)el("ecStatus").textContent+=" Caps use credited amounts. Pool funding uses current fees. Refunds and excess can incur a second fee.";
       curve=poolCurve(input,demand,{steps:100,now});
-      el("ecPoolOpen").innerHTML=p.used?`<p>The pool receives up to <b>${money(p.poolQuote)}</b> and <b>${tokens(p.netPoolTokens)} tokens</b>${m.tax ? " after the current tax" : ""}. ${m.virtualA || m.virtualB ? "Including virtual reserves, the" : "The"} estimated opening price is <b>${p.poolPrice ? price(p.poolPrice) : "—"}</b> per token.</p>`:
+      el("ecPoolOpen").innerHTML=p.used?`<p>The pool receives up to <b>${money(p.poolQuote)}</b> and <b>${tokens(p.netPoolTokens)} tokens</b>${m.tax || m.quoteInfo?.transferFee ? " after current token fees" : ""}. ${m.virtualA || m.virtualB ? "Including virtual reserves, the" : "The"} estimated opening price is <b>${p.poolPrice ? price(p.poolPrice) : "—"}</b> per token.</p>`:
         "<p>Choose a raise at or above the soft cap to model the opening pool.</p>";
       if (p.used && !p.poolFunded) el("ecPoolOpen").textContent=p.netPoolTokens ? "This raise rounds the pool’s quote allocation down to zero." : "The transfer tax leaves no tokens for the pool.";
       else if (p.used && !curve.supported) el("ecPoolOpen").innerHTML+="<p>"+curve.reason+"</p>";

@@ -1,6 +1,7 @@
 // Read-only tools for presale discovery and planning. The transaction path always
 // reads its mint, wallet, receipt, program and current terms independently.
 import { contribution, shares } from "./launch.js";
+import { quoteNet } from "./raiseToken.js";
 import { netAmount } from "./creatorToken.js";
 import { isKey } from "./market.js";
 
@@ -14,19 +15,22 @@ const validAddress = key => typeof key === "string" && key.length <= 44 && isKey
 export function personalOutcomes(l, receipts, request) {
   const amounts = receipts.map(({ r }) => r.amount);
   const previous = amounts.reduce((a, b) => a + b, 0n);
+  if(request<0n||request>U64)return {error:3};
+  const net=quoteNet(l,request);
   const tx = request === 0n && previous ? { accepted: 0n, remainingAfter: l.walletCap ? max(0n, l.walletCap - previous) : null }
-    : contribution(l.raw ?? l, request, previous);
+    : contribution(l.raw ?? l, net, previous);
+  if(l.extendedQuote && !tx.error && tx.accepted!==net)return {error:21};
   if (tx.error) return tx;
   const total = previous + tx.accepted, raised = l.raised + tx.accepted;
   amounts[0] = (amounts[0] ?? 0n) + tx.accepted;
   const row = (label, demand) => {
     if (demand < raised) return { label, demand, passed: true };
-    if (demand < l.soft) return { label, demand, tokens: 0n, back: total, failed: true };
+    if (demand < l.soft) return { label, demand, tokens: 0n, back: amounts.reduce((sum,a)=>sum+quoteNet(l,a),0n), failed: true };
     let tokens = 0n, back = 0n;
     for (const amount of amounts) {
       const part = shares({ ...l, raised: demand }, amount, min(demand, l.hard));
       tokens += netAmount(part.tokens,l.transferFee,l.epoch);
-      back += part.back;
+      back += quoteNet(l,part.back);
     }
     return { label, demand, tokens, back };
   };
@@ -34,7 +38,7 @@ export function personalOutcomes(l, receipts, request) {
   const more = min(U64, l.hard * 5n / 4n);
   if (!l.terms.fill && more > max(raised, l.hard)) rows.push(row("25% over", more));
   if (more !== l.hard * 5n / 4n && rows.length === 4) rows[3].label = "Over cap";
-  return { ...tx, rows, previous, total, raised, retained: request - tx.accepted };
+  return { ...tx, rows, previous, total, raised, retained: net - tx.accepted, ...(l.extendedQuote?{transferFee:request-net}:{}) };
 }
 
 // Compare only the recorded on-chain token labels. Project descriptions,

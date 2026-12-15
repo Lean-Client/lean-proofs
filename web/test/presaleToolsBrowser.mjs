@@ -84,9 +84,18 @@ setAccount(world,raise,{owner:M.TOKEN,lamports:1461600,data:raiseData});
 const t22Mint=addr("plain-2022"), taxMint=addr("taxed-2022");
 setAccount(world,t22Mint,{owner:M.TOKEN_2022,lamports:1461600,data:raiseData});
 const taxed=Buffer.alloc(278);taxed.set(raiseData);taxed[165]=1;taxed[166]=1;taxed[168]=108;
+let splitBuild,extendedPin;
+taxed.writeBigUInt64LE(1000000000n,268);taxed.writeUInt16LE(150,276);
+taxed.writeUInt32LE(1,0);taxed.set(M.key(user),4);
+const hook=addr("executable-hook"), hookMint=addr("hook-token");
+const hooked=Buffer.alloc(234);hooked.set(raiseData);hooked[165]=1;hooked[166]=14;hooked[168]=64;
+hooked.set(M.key(user),170);hooked.set(M.key(hook),202);
+setAccount(world,hook,{owner:M.SYSTEM,lamports:100000,executable:true});
+setAccount(world,hookMint,{owner:M.TOKEN_2022,lamports:1461600,data:hooked});
 setAccount(world,taxMint,{owner:M.TOKEN_2022,lamports:1461600,data:taxed});
-let splitBuild;
 if (process.env.LEAN_LAUNCH_CREATOR) {
+  const extendedBytes=await readFile(process.env.LEAN_LAUNCH_CREATOR+"/build/lean_launch_extended_quote_creator.so");
+  extendedPin={program:fixturePin("extended raise").program,build:M.hex(M.sha256(extendedBytes)),size:extendedBytes.length};
   const splitBytes=await readFile(process.env.LEAN_LAUNCH_CREATOR+"/build/lean_launch_split_creator.so");
   splitBuild={program:fixturePin("split creator").program,build:M.hex(M.sha256(splitBytes)),size:splitBytes.length};
   for (const venue of ["creator","cpmm","damm","dlmm"]) {
@@ -176,13 +185,13 @@ try {
           if (sessionStorage.getItem("creator")) {
             [f.scheduled.ammV2Fees,f.scheduled.capped.ammV2Fees]=f.creatorBuilds;
             f.scheduled.split={ammV2Fees:f.splitBuild};
-            f.scheduled.instant=f.instantBuilds;f.scheduled.quote=f.quoteBuilds;
+            f.scheduled.instant=f.instantBuilds;f.scheduled.quote=f.quoteBuilds;f.scheduled.extendedQuote={ammV2Fees:f.extendedPin};
           }
         }
         f.ids.push(f.pending.launch);
         f.receipts.push(...f.pending.receipts);
       }
-    },{accounts,pins,ids,browseFeed,receipts:live.receipts,user,base,legacy,scheduled,pending,capped,ready,almost,dlmmPin,nativePin,nativeCap,native,creatorBuilds,splitBuild,instantBuilds,quoteBuilds});
+    },{accounts,pins,ids,browseFeed,receipts:live.receipts,user,base,legacy,scheduled,pending,capped,ready,almost,dlmmPin,nativePin,nativeCap,native,creatorBuilds,splitBuild,instantBuilds,quoteBuilds,extendedPin});
     const origin="https://launch.example.test";
     let fxCalls=0,fxAge=0;
     const fx={quotes:{
@@ -732,7 +741,14 @@ try {
         await tab.waitForFunction(()=>document.querySelector("#wRaiseStatus").innerText.includes("8 decimals"));
         assert.equal(await tab.inputValue("#wSoft"),"10.00000001");
         await tab.fill("#wRaiseMint",taxMint);
-        await tab.waitForFunction(()=>document.querySelector("#wRaiseStatus").innerText.includes("Transfer fees"));
+        await tab.waitForFunction(()=>document.querySelector("#wRaiseStatus").innerText.includes("1.5%"));
+        assert.match(await tab.innerText("#wRaiseStatus"),/Mint authority/);
+        await expectProgram(extendedPin);
+        await tab.fill("#wRaiseMint",hookMint);
+        await tab.waitForFunction(()=>document.querySelector("#wRaiseStatus").innerText.includes("Hook authority"));
+        assert.match(await tab.innerText("#wRaiseStatus"),/Transfer hook/);
+        await expectProgram(extendedPin);
+        await fit("hook-and-authority");
         await tab.fill("#wRaiseMint",t22Mint);
         await tab.waitForFunction(()=>document.querySelector("#wRaiseStatus").innerText.includes("Lean AMM v2 only"));
         await tab.click('[data-step="2"] button');

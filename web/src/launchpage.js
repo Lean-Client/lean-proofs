@@ -1,3 +1,4 @@
+import { extendedQuoteSourceFor } from "./extendedQuoteEvidence.js";
 import { quoteSourceFor } from "./quoteEvidence.js";
 import { instantSourceFor } from "./instantEvidence.js";
 import { splitSourceFor } from "./splitEvidence.js";
@@ -8,7 +9,7 @@ import { capSourceFor } from "./walletCapEvidence.js";
 import { icon } from "./ui.js";
 import { poolMark } from "./poolMarks.js";
 import { presaleGuide,evidenceLinks } from "./presaleGuide.js";
-import { quoteLabel, quoteName, knownMints, readQuote, venueIssue } from "./raiseToken.js";
+import { quoteNet, quoteGross, quoteWarnings, quotePolicy, quoteAtaSize, quoteLabel, quoteName, knownMints, readQuote, venueIssue } from "./raiseToken.js";
 import { valuationText, rateNote, fxToken, usdAmount } from "./launchUsd.js";
 import { openingValuations } from "./presaleEconomics.js";
 import { presaleView,clearScenario } from "./presaleView.js";
@@ -130,12 +131,12 @@ const VENUE_PICK = { 2: ["Raydium CPMM", "Choose a trading fee from Raydium’s 
 
 // A draft can arrive with a wallet limit before its token exists. Check the
 // exact venue before uploading metadata or asking the wallet to create a mint.
-export async function gateCappedDraft({ read, pin, venue, limited, scheduled = false, customSplit = false, instant = false, customQuote = false, quote = LV.SOL }) {
+export async function gateCappedDraft({ read, pin, venue, limited, scheduled = false, customSplit = false, instant = false, customQuote = false, extendedQuote = false, quote = LV.SOL }) {
   if (instant || customSplit || venue === LV.AMM_V2 || venue === LV.DLMM) scheduled = true;
   if (venue === LV.AMM && !LV.creationVenues(pin).includes(venue))
     throw Error("New Fair Launches on Lean AMM use v2. Review the pool and NFT recipient in step 3.");
   if (!limited && !scheduled) return;
-  const prog = scheduled ? LV.scheduledProgram(pin, venue, limited, customSplit, instant, customQuote) : LV.capProgram(pin, venue);
+  const prog = scheduled ? LV.scheduledProgram(pin, venue, limited, customSplit, instant, customQuote, extendedQuote) : LV.capProgram(pin, venue);
   const label = scheduled ? "scheduled" : "wallet-limit";
   if (!prog) throw Error(`This venue has no active ${label} program. Choose another venue in step 3.`);
   try {
@@ -197,6 +198,21 @@ export function launchPage(x) {
   const quoteInput = (text, d) => String(text).includes(",") ? null : parse(text, d);
   const quoteField = (units, decimals) => fmt(units, decimals, decimals).replaceAll(",", "");
   const qsym = quoteLabel;
+  function quoteRows(info){
+    const f=quotePolicy(info)?.transfer_fee;
+    return [...(info?.transferHook?[["Raise token transfer hook",info.transferHook]]:[]),
+      ...(info?.transferHookAuthority?[["Hook authority",info.transferHookAuthority]]:[]),
+      ...(f?[["Raise token transfer fee",(f.current.basis_points/100)+"% per transfer · maximum "+fmt(BigInt(f.current.max_base_units),info.decimals)+" "+info.name]]:[])];
+  }
+  function quoteDetails(info,c){
+    if(!info)return "";
+    const links=[["Mint authority",info.mintAuthority],["Freeze authority",info.freezeAuthority],
+      ["Transfer hook",info.transferHook],["Hook authority",info.transferHookAuthority],
+      ["Fee authority",info.transferFee?.authority],["Withheld fee authority",info.transferFee?.withdrawAuthority]]
+      .filter(([,a])=>a).map(([label,a])=>`<span>${label} · ${acct(a,c)}</span>`).join("");
+    const warnings=quoteWarnings(info).map(t=>`<small>${esc(t)}</small>`).join("");
+    return links||warnings?`<div class="raise-controls"><b>Raise token controls</b>${links}${warnings}</div>`:"";
+  }
   const pct = (n, d) => (BigInt(d) ? `${(Number((BigInt(n) * 100000n) / BigInt(d)) / 1000).toLocaleString("en-US", { maximumFractionDigits: 2 })}%` : "–");
   const sig = (v) => (v ? v.toLocaleString("en-US", { maximumSignificantDigits: 4 }) : "0");
   /** Quote (whole units) per whole token at `used` quote base units for `tPresale` tokens. */
@@ -270,7 +286,7 @@ export function launchPage(x) {
     <li><b>Announce</b><span>The creator deposits the token supply and sets the terms. Contributions can open immediately or at a scheduled time. Check the opening and closing dates.</span></li>
     <li><b>Contribute</b><span>Pay in the listed raise token. Check whether the sale stops at its cap or scales everyone’s share down and returns the excess.</span></li>
     <li><b>Launch</b><span>Anyone can finalize a successful sale. The fee is 5% of the amount used at finalization. Lean takes no sale tokens. Check the pool share and who can withdraw liquidity.</span></li>
-    <li><b>Claim, or get refunded</b><span>Claim your tokens and any excess. If the minimum is missed or the pool doesn’t open in time, request a full refund.</span></li></ol>`;
+    <li><b>Claim, or get refunded</b><span>Claim your tokens and any excess. If the minimum is missed or the pool doesn’t open in time, request a refund.</span></li></ol>`;
   function notDeployed() {
     const unread = (live || []).some((k) => k.unread);
     return `<div class="empty-state lempty" role="status">${icon("empty")}
@@ -530,7 +546,7 @@ export function launchPage(x) {
     ["notice", "Starting soon", "Review the terms before contributions open."],
     ["filled", "Filled", "Deposits are closed. Each pool can launch from its announced close."],
     ["finalize", "Ready to launch", "The minimum was reached. Anyone can finalize and open the pool."],
-    ["refund", "Refunding", "Contributors can request their full contribution back."],
+    ["refund", "Refunding", "Contributors can request a refund of their credited balance."],
     ["claim", "Launched", "The pool is open. Contributors can claim their tokens."],
     ["reclaimed", "Cancelled", "The creator reclaimed the supply."],
   ];
@@ -598,7 +614,7 @@ export function launchPage(x) {
     if (!current()) return;
     const rows=[...receipts].map(([r,found])=>{
       const l=r.l, claim=l.state===L.FINALIZED, q=qsym(l);
-      const total=found.reduce((v,x)=>v+x.r.amount,0n);
+      const total=found.reduce((v,x)=>v+quoteNet(l,x.r.amount),0n);
       const pay=claim ? position(tokenState(r),found) : null;
       const amount=claim ? fmt(pay.tokens,l.decimals,l.decimals)+" "+sym(r)+
         (pay.back ? " + "+fmt(pay.back,l.quoteDecimals,l.quoteDecimals)+" "+q : "") :
@@ -775,7 +791,7 @@ export function launchPage(x) {
       const links = scheduled ? ` <a href="${creatorSource.guide}">Creator release</a> ·${nativeSource && group.some(({p}) => p.venue === LV.AMM_V2 && !p.configurableFees) ? ` <a href="${nativeSource.guide}">Original Lean AMM v2 release</a> ·` : ""} <a href="${scheduledSource.guide}#mainnet-releases">Program addresses</a> · <a href="${scheduledSource.guide}#reproduce-and-review">Replay instructions</a>` : "";
       return `<section class="launch-releases"><h4>${heading}</h4><p class="note">${detail}${links}</p>
         ${group.map(({ c, p, i }) => `<div class="lprog">
-          <b>${esc(VENUE_PICK[p.venue]?.[0] || LV.VENUES[p.venue])}<small>${p.venue === LV.AMM_V2 ? (p.configurableFees ? "Creator settings" : "Fixed 1%") + " · " : ""}${p.customQuote ? "Custom raise mint · flexible opening" : p.instant ? "Flexible opening · optional wallet limit" : p.customSplit ? "Custom token split · optional wallet limit" : p.venue === LV.DLMM ? "Optional wallet limit" : p.walletCaps ? "Wallet limit" : "No wallet limit"}</small></b>
+          <b>${esc(VENUE_PICK[p.venue]?.[0] || LV.VENUES[p.venue])}<small>${p.venue === LV.AMM_V2 ? (p.configurableFees ? "Creator settings" : "Fixed 1%") + " · " : ""}${p.extendedQuote ? "Token-2022 fees and hooks" : p.customQuote ? "Custom raise mint · flexible opening" : p.instant ? "Flexible opening · optional wallet limit" : p.customSplit ? "Custom token split · optional wallet limit" : p.venue === LV.DLMM ? "Optional wallet limit" : p.walletCaps ? "Wallet limit" : "No wallet limit"}</small></b>
           ${clusterChip(c)}${acct(p.program, c)}
           ${!fs ? '<span class="note">Checking…</span>' : factChip(fs[i])}
           ${dirLink(p.program, c, "Proofs →")}
@@ -798,7 +814,7 @@ export function launchPage(x) {
             <li><b>Program and build.</b> Check the venue above. A frozen program has no upgrade authority. A build match ties the code on Solana to a particular release.</li>
             <li><b>Mint and freeze permissions.</b> The creator deposits the supply in a vault. Check whether a protocol can mint more tokens.</li>
             <li><b>Fair Launch terms.</b> The dates, caps, allocation and pool settings are fixed at announcement. Check how the sale handles excess contributions.</li>
-            <li><b>Refunds.</b> You can request a full refund if the minimum is missed or the pool doesn’t open in time. A freeze on the raise account can block refunds.</li>
+            <li><b>Refunds.</b> You can request a refund if the minimum is missed or the pool doesn’t open in time. Issuer fees can reduce refunds. A freeze or transfer hook can block them.</li>
             <li><b>Liquidity.</b> See who gets the trading fees. An unlocked position lets its holder withdraw liquidity.</li>
             <li><b>Team allocation.</b> The team can receive up to 10% of the supply, released over about six months after launch.</li>
           </ul>
@@ -962,12 +978,12 @@ export function launchPage(x) {
     const l = r.l, c = r.cluster, qd = l.quoteDecimals, q = qsym(l), p = LV.phase(l, r.now), top = l.raised > l.hard ? l.raised : l.hard, at = (v) => Number((BigInt(v) * 1000n) / (top || 1n)) / 10;
     const failed = p === "refund" || p === "reclaimed", below = l.raised < l.soft;
     const used = failed ? 0n : l.state === L.FINALIZED ? l.used : below ? l.soft : LV.split(l).used;
-    const values = failed ? null : openingValuations(tokenState(r));
+    const values = failed || (l.state===L.FINALIZED && (l.quoteInfo?.transferFee || r.creatorMint?.transferFee)) ? null : openingValuations(tokenState(r));
     const pr = price(used, l.tPresale, l.decimals, qd), over = !failed && l.raised > l.hard;
     const st = { notice: ["Opens", until(l.start, c), date(l.start)], open: ["Closes", until(l.end, c), date(l.end)],
       filled: ["Deposits closed · earliest launch", until(l.end, c), date(l.end)], finalize: ["Ready to launch. Refunds open", until(l.deadline, c), `${date(l.deadline)}, if nobody presses Finalize before`],
-      claim: ["Launched", l.terms.ammV2Fees?.activationDelay ? "Trading delay at launch" : "Trading is open", `The pool opened ${date(l.opened)}. Contributors can claim their tokens.`], refund: ["Refunds are open", l.raised < l.soft ? "Minimum not reached" : "Not launched in time", "Everyone can take back 100% of what they put in."],
-      reclaimed: ["Cancelled", "Supply taken back", l.raised ? "The creator reclaimed the supply. Contributors can request a full refund." : "The creator reclaimed the supply. No contributions were recorded."] }[p];
+      claim: ["Launched", l.terms.ammV2Fees?.activationDelay ? "Trading delay at launch" : "Trading is open", `The pool opened ${date(l.opened)}. Contributors can claim their tokens.`], refund: ["Refunds are open", l.raised < l.soft ? "Minimum not reached" : "Not launched in time", l.extendedQuote ? "Request your receipt balance. Issuer fees or hooks can reduce or block refunds." : "Everyone can take back 100% of what they put in."],
+      reclaimed: ["Cancelled", "Supply taken back", l.raised ? "The creator reclaimed the supply. Contributors can request a refund." : "The creator reclaimed the supply. No contributions were recorded."] }[p];
     const end = l.state === L.FINALIZED ? ["Launched", l.opened] : p === "refund" || l.state === L.RECLAIMED ? ["Refunds open", l.raised < l.soft ? l.end : l.deadline] : ["Last day to launch", l.deadline];
     const pts = [["Announced", l.announced], ["Opens", l.start], [l.scheduled && l.terms.fill ? "Launch from" : "Closes", l.end], end], now = nowOn(c), done = pts.filter(([, t]) => t <= now).length;
     return `<div class="card panel ltime"><div class="raise-overview"><div class="lstatus ${PHASE[p][1]}"><span>${st[0]}</span><b class="num">${st[1]}</b><small>${st[2]}</small></div>
@@ -986,6 +1002,7 @@ export function launchPage(x) {
   /** What a visitor wants checked before sending money, each a fact this page read. */
   function matchedSource(r) {
     const p=pinOf(r.cluster).programs.find(x=>x.program===r.program);
+    if (p?.extendedQuote) return extendedQuoteSourceFor(r.cluster,p,r.facts);
     if (p?.customQuote) return quoteSourceFor(r.cluster,p,r.facts);
     if (p?.instant) return instantSourceFor(r.cluster,p,r.facts);
     if (p?.customSplit) return splitSourceFor(r.cluster,p,r.facts);
@@ -1036,10 +1053,10 @@ export function launchPage(x) {
     const share = l.protocol ? pct(l.poolBps, 10000n) : "95%", supply = l.tPresale + l.tPool + l.tTeam + l.tProtocol;
     const steps = [
       ["Contribute", p === "filled" ? `This sale reached its hard cap of ${fmt(l.hard, qd)} ${q}. Deposits have stopped. The earliest launch remains ${date(l.end)}.` :
-        `The window runs from ${date(l.start)} to ${date(l.end)}. The minimum deposit is ${fmt(L.effectiveMinimum(l),qd,qd)} ${q}.${l.walletCapBps ? ` The wallet limit is ${capRate(l.walletCapBps)}% of the greater of the soft cap and the gross total before your deposit.` : ""}${l.walletCap ? ` The limit is ${fmt(l.walletCap, qd, qd)} ${q} per wallet across all deposits. The last top-up can be smaller if it fills the allowance.` : ""} Funds stay locked until the sale ends.${l.terms.fill ? ` Deposits stop at ${fmt(l.hard, qd)} ${q}. Only the remaining amount is taken on the last deposit.${l.scheduled ? " Filling early does not bring the launch forward." : ""}` : ""}`],
+        `The window runs from ${date(l.start)} to ${date(l.end)}. The minimum deposit is ${fmt(L.effectiveMinimum(l),qd,qd)} ${q}.${l.walletCapBps ? ` The wallet limit is ${capRate(l.walletCapBps)}% of the greater of the soft cap and the total credited before your deposit.` : ""}${l.walletCap ? ` The limit is ${fmt(l.walletCap, qd, qd)} ${q} per wallet across all deposits. The last top-up can be smaller if it fills the allowance.` : ""} Funds stay locked until the sale ends.${l.terms.fill ? ` Deposits stop at ${fmt(l.hard, qd)} ${q}. ${l.extendedQuote?"If a deposit no longer fits, it fails.":"Only the remaining amount is taken on the last deposit."}${l.scheduled ? " Filling early does not bring the launch forward." : ""}` : ""}`],
       ["Everyone pays the same price", `${fmt(l.tPresale, l.decimals, 2)} ${sym(r)} are shared in proportion to what each person put in. ${l.state === L.FINALIZED ? `Everyone paid ${sig(pr)} ${q} per token.` : `At today's total that is ${sig(pr)} ${q} per token.`} The price rises with each contribution up to the ${fmt(l.hard, qd)} ${q} maximum${l.terms.fill ? "." : "; above it, everyone's share is scaled down and the extra is sent back."}`],
       ["Launch", `If at least ${fmt(l.soft, qd)} ${q} comes in, anyone can press Finalize once it closes${l.terms.fill && !l.scheduled ? " (or as soon as it is full)" : ""}: ${share} of the money and ${fmt(l.tPool, l.decimals)} ${sym(r)} open a ${esc(VENUE_PICK[l.venue]?.[0] || LV.VENUES[l.venue])} pool (${esc(feeWords(l, r.tier))}), and ${esc(lpFate(l).line)}. The fee is 5% of the ${q} used. Lean takes no sale tokens.${l.tTeam ? ` The team's ${pct(l.tTeam, supply)} of the supply vests over ${span(Number(l.vest))} from then.` : " There is no team share."}${l.protocol ? " A protocol program gets the rest (see the red notice)." : ""}`],
-      p === "claim" ? ["Claim your tokens", "Use the wallet you contributed with to claim your tokens and any excess."] : ["Or a full refund", `If less than ${fmt(l.soft, qd)} ${q} comes in, or nobody presses Finalize by ${date(l.deadline)}, everyone gets back 100% of what they put in.`]];
+      p === "claim" ? ["Claim your tokens", "Use the wallet you contributed with to claim your tokens and any excess."] : ["Or request a refund", `If less than ${fmt(l.soft, qd)} ${q} comes in, or nobody presses Finalize by ${date(l.deadline)}, you can request your receipt balance.${l.extendedQuote?" Issuer fees and hook rules apply again on refunds.":""}`]];
     const now = { notice: 0, open: 0, filled: 1, finalize: 2, claim: 3, refund: 3, reclaimed: 3 }[p], skip = (i) => (p === "refund" || p === "reclaimed" ? i === 2 : false);
     return `<ol class="lhow mine">${steps.map(([t, d], i) => `<li class="${skip(i) ? "skip" : i < now || (p === "claim" && i === 2) ? "done" : i === now ? "now" : ""}"><b>${t}</b><span>${d}</span></li>`).join("")}</ol>`;
   }
@@ -1095,8 +1112,8 @@ export function launchPage(x) {
     // A scheduled deployment has a separate dispatcher. Legacy theorem names
     // and references must not appear as evidence for this program.
     if (prog?.customSplit) {
-      const source = prog.customQuote ? quoteSourceFor(c,prog,f) : prog.instant ? instantSourceFor(c,prog,f) : splitSourceFor(c,prog,f);
-      return `<div class="kindband"><div><b>${prog.customQuote ? "Raise mint and vault checks" : prog.instant ? "Contribution window and allocation" : "Custom token allocation"} · ${factChip(f)}</b>
+      const source = prog.extendedQuote ? extendedQuoteSourceFor(c,prog,f) : prog.customQuote ? quoteSourceFor(c,prog,f) : prog.instant ? instantSourceFor(c,prog,f) : splitSourceFor(c,prog,f);
+      return `<div class="kindband"><div><b>${prog.extendedQuote ? "Raise token fee and hook checks" : prog.customQuote ? "Raise mint and vault checks" : prog.instant ? "Contribution window and allocation" : "Custom token allocation"} · ${factChip(f)}</b>
         ${source ? `<p>${esc(source.status)} ${esc(source.assumptions)} ${esc(source.limits)}</p><a href="${source.guide}">Replay the source checks</a> · ` :
           "<p>A matching frozen build is required to apply the allocation checks.</p>"}
         ${dirLink(r.program,c,"View program evidence →")}</div></div>`;
@@ -1143,7 +1160,7 @@ export function launchPage(x) {
       <div><span>Mint authority</span><b class="${m.mintAuthority ? "warn" : "good"}">${m.mintAuthority ? `${m.mintAuthority === l.protocol?.destination ? "the protocol" : m.mintAuthority === r.auth ? "the launch (for the protocol)" : acct(m.mintAuthority, c)}` : "none: fixed supply"}</b></div>
       <div><span>Freeze authority</span><b class="${m.freezeAuthority ? "bad" : "good"}">${m.freezeAuthority ? acct(m.freezeAuthority, c) : "none"}</b></div>
       <div><span>Vault</span><b class="num">${fmt(r.vault.amount, l.decimals)} ${acct(l.vault, c, "account")}</b></div>
-      ${l.customQuote ? `<div><span>Raise and pool quote mint</span><b>${acct(l.quoteMint,c,l.quoteMint)}</b></div>` : ""}
+      ${l.customQuote ? `<div><span>Raise and pool quote mint</span><b>${acct(l.quoteMint,c,l.quoteMint)}</b></div>${quoteDetails(l.quoteInfo,c)}` : ""}
       ${l.quoteVault ? `<div><span>${qsym(l)} vault</span><b class="num">${fmt(r.quoteVault.amount, l.quoteDecimals)} ${acct(l.quoteVault, c, "account")}</b></div>` : `<div><span>SOL held</span><b class="num">${fmt(r.lamports - l.base, 9)} SOL</b></div>`}
       <div><span>Authority</span><b>${acct(r.auth, c)} <small class="note">only the program signs for it</small></b></div>
       <div><span>Read</span><b>through ${esc(x.readNote(c))}: not from this site's backend</b></div></div>`;
@@ -1155,7 +1172,7 @@ export function launchPage(x) {
     const raised = l.raised + add;
     return amounts.reduce((sum, amount) => {
       const part = LV.shareOf(l, amount, raised);
-      return { amount: sum.amount + amount, tokens: sum.tokens + netAmount(part.tokens,l.transferFee,l.epoch), back: sum.back + part.back, total: part.total };
+      return { amount: sum.amount + amount, tokens: sum.tokens + netAmount(part.tokens,l.transferFee,l.epoch), back: sum.back + quoteNet(l,part.back), total: part.total };
     }, { amount: 0n, tokens: 0n, back: 0n });
   }
   // Deliberately one-way. Guest previews never populate a wallet transaction.
@@ -1197,7 +1214,7 @@ export function launchPage(x) {
         return;
       }
       const { total, previous, retained, remainingAfter, rows } = model;
-      host.innerHTML = `<div class="my-total"><span>Your total</span><b>${money(total)}</b></div>
+      host.innerHTML = `${model.transferFee?`<small>Transfer fee · ${money(model.transferFee)}. Caps use your net contribution.</small>`:""}<div class="my-total"><span>Your total</span><b>${money(total)}</b></div>
         ${previous ? `<small>Includes ${money(previous)} already contributed.</small>` : ""}
         ${retained ? `<small>${money(retained)} stays in your wallet because the sale stops at its maximum.</small>` : ""}
         <small>${l.walletCap ? (l.walletCapBps ? "Wallet limit after deposit " : "Wallet limit ") + money(capTotal(l,model.raised)) + " · " + money(remainingAfter) + " remaining" : "No per-wallet limit"}</small>
@@ -1225,7 +1242,7 @@ export function launchPage(x) {
   function youCard(r) {
     const l = r.l, c = r.cluster, w = me(), p = LV.phase(l, r.now), q = qsym(l), qd = l.quoteDecimals;
     const head = { notice: "Opens soon", open: "Join this Fair Launch", filled: "Hard cap reached", finalize: "Ready to launch", claim: "Your tokens", refund: "Your refund", reclaimed: "Cancelled" }[p];
-    const promise = `<ul class="lpromise">${l.walletCap ? `<li>Up to <b>${fmt(l.walletCap, qd, qd)} ${q} per wallet</b> across all deposits, before refunds.${l.walletCapBps ? ` The limit is ${capRate(l.walletCapBps)}% of the larger of the soft cap or the amount already raised. It increases as the raise grows.` : ""}</li>` : ""}<li>${l.terms.fill && l.scheduled ? `Deposits stop at the cap. Launch can start from ${date(l.end)}.` : `Locked until the sale ends, ${date(l.end)}${l.terms.fill ? ", or until it is full" : ""}.`}</li><li>Request a full refund if less than ${fmt(l.soft, qd)} ${q} comes in.</li><li>${l.terms.fill ? `Only the amount that fits under the ${fmt(l.hard, qd, qd)} ${q} maximum is taken.` : `Above the ${fmt(l.hard, qd)} ${q} maximum, the extra comes back to you.`}</li><li>${isTest(c) ? "Devnet: test funds." : "<b>Real funds.</b>"}</li></ul>`;
+    const promise = `<ul class="lpromise">${l.walletCap ? `<li>Up to <b>${fmt(l.walletCap, qd, qd)} ${q} per wallet</b> across all deposits, before refunds.${l.walletCapBps ? ` The limit is ${capRate(l.walletCapBps)}% of the larger of the soft cap or the amount already raised. It increases as the raise grows.` : ""}</li>` : ""}<li>${l.terms.fill && l.scheduled ? `Deposits stop at the cap. Launch can start from ${date(l.end)}.` : `Locked until the sale ends, ${date(l.end)}${l.terms.fill ? ", or until it is full" : ""}.`}</li><li>Request a refund if less than ${fmt(l.soft, qd)} ${q} comes in.</li><li>${l.extendedQuote ? (l.terms.fill ? "If a deposit no longer fits, it fails. " : "")+"Issuer fees and hooks also apply to excess and refunds." : l.terms.fill ? `Only the amount that fits under the ${fmt(l.hard, qd, qd)} ${q} maximum is taken.` : `Above the ${fmt(l.hard, qd)} ${q} maximum, the extra comes back to you.`}</li><li>${isTest(c) ? "Devnet: test funds." : "<b>Real funds.</b>"}</li></ul>`;
     const waiting = p === "filled" ? `<p class="note">Deposits have stopped. Anyone can finalize the pool from ${date(l.end)}. If nobody finalizes by ${date(l.deadline)}, contributors can claim a refund.</p>` : "";
     if (!w) return `<div class="card panel you"><h3>${head}</h3>${waiting}<p class="note">${p === "open" ? "Connect a wallet to contribute." : p === "filled" ? "Connect a wallet to see your contribution." : p === "notice" ? `Contributions open ${until(l.start, c)}. Connect a wallet to be ready.` : "Connect a wallet to see your contribution, and claim or refund it."}</p><button class="go" id="lConnect" type="button">Connect a wallet</button>${p === "open" || p === "notice" ? promise : ""}${actions(r)}</div>`;
     const sh = position(tokenState(r), r.receipts), mine = sh.amount;
@@ -1233,7 +1250,7 @@ export function launchPage(x) {
     const est = mine ? `<div class="facts lmine">
       <div><span>You put in</span><b class="num">${fmt(mine, qd)} ${q}</b></div>
       ${p === "refund" || p === "reclaimed" || missed
-        ? `<div><span>${missed ? "Refund if it closed now" : "Refund due"}</span><b class="num">${fmt(mine, qd)} ${q}</b></div>`
+        ? `<div><span>${missed ? "Refund if it closed now" : "Refund due"}</span><b class="num">${fmt(r.receipts.reduce((n,x)=>n+quoteNet(l,x.r.amount),0n), qd)} ${q}</b></div>`
         : `<div><span>${l.state === L.FINALIZED ? "Your tokens" : p === "finalize" || p === "filled" ? "Your tokens at launch" : "Your tokens if it closed now"}</span><b class="num">${fmt(sh.tokens, l.decimals)} ${sym(r)}</b></div>
           ${l.terms.fill ? "" : `<div><span>Back to you (above the max)</span><b class="num">${fmt(sh.back, qd)} ${q}</b></div>`}`}
     </div>` : p === "open" || r.receiptGap ? "" : `<p class="note">${p === "notice" ? `Contributions open ${until(l.start, c)}.` : "No open receipt for this wallet. Check the wallet you used to contribute. Claimed and refunded receipts disappear."}</p>`;
@@ -1241,7 +1258,7 @@ export function launchPage(x) {
     const roomText = room == null ? "" : `<div class="wallet-room"><span>Remaining for this wallet</span><b class="num">${fmt(room, qd, qd)} ${q}</b></div>`;
     const quick = l.quote ? ["10", "50", "100", "500"] : ["0.1", "0.5", "1", "5"];
     const form = p === "open" && room === 0n ? `${l.walletCapBps ? roomText : ""}<div class="msg ok">Wallet limit reached. Your contribution is recorded.${l.walletCapBps ? " More room can open as others contribute." : ""}</div>${promise}` : p === "open" ? `${roomText}<div class="field"><label for="lAmount">${mine ? "Add more" : "Amount"}</label><div class="lamt"><input id="lAmount" inputmode="decimal" maxlength="${Math.max(40,qd+2)}" aria-describedby="lEst" placeholder="0.00" autocomplete="off"><span>${q}</span></div>
-      ${l.customQuote?`<small class="hint">Pay in ${q} · ${acct(l.quoteMint,c,l.quoteMint)} ${rateNote(fxToken(l,q),c)}</small>`:""}</div>
+      ${l.customQuote?`${quoteDetails(l.quoteInfo,c)}<small class="hint">Pay in ${q} · ${acct(l.quoteMint,c,l.quoteMint)} ${rateNote(fxToken(l,q),c)}</small>`:""}</div>
       <div class="lquick">${quick.filter((v) => room == null || parse(v, qd) <= room).map((v) => `<button type="button" data-amt="${v}">${v}</button>`).join("")}<button id="lMax" type="button">Max</button></div>
       <div id="lEst" class="lest" role="status" aria-live="polite"></div>
       <button class="go" id="lContribute" type="button">Review contribution</button>${promise}` : "";
@@ -1252,7 +1269,7 @@ export function launchPage(x) {
     const l = r.l, w = me(), p = LV.phase(l, r.now), out = [], c = r.cluster;
     for (const x2 of r.receipts) {
       if (p === "claim") out.push(`<button class="go" data-claim="${esc(x2.address)}" type="button">Claim ${fmt(receives(r,LV.shareOf(l, x2.r.amount).tokens), l.decimals)} ${sym(r)}</button>`);
-      if (LV.refundable(l, r.now)) out.push(`<button class="go" data-refund="${esc(x2.address)}" type="button">Refund ${fmt(x2.r.amount, l.quoteDecimals)} ${qsym(l)}</button>`);
+      if (LV.refundable(l, r.now)) out.push(`<button class="go" data-refund="${esc(x2.address)}" type="button">Refund ${fmt(quoteNet(l,x2.r.amount), l.quoteDecimals)} ${qsym(l)}</button>`);
     }
     if (p === "finalize" && l.venue === LV.AMM_V2) {
       const last = r.attempt;
@@ -1361,7 +1378,7 @@ export function launchPage(x) {
     showIdentity(r);
   }
   // ---- sending: every transaction built by launchverify.js from a fresh direct read, shown in words first ----
-  const shownOf = (l) => ({ mintMode:l.mintMode, customToken:l.customToken, terms:l.terms, mint: l.mint, quote: l.quote, quoteMint:l.quoteMint, quoteDecimals:l.quoteDecimals, quoteTokenProgram:l.quoteTokenProgram, venue: l.venue, start: l.start, end: l.end, soft: l.soft, hard: l.hard, walletCap: l.walletCap, walletCapBps:l.walletCapBps, projectRef: l.projectRef, tPresale: l.tPresale, tPool: l.tPool, team: l.team, protocol: l.protocol });
+  const shownOf = (l) => ({ mintMode:l.mintMode, customToken:l.customToken, terms:l.terms, mint: l.mint, quote: l.quote, quoteMint:l.quoteMint, quoteDecimals:l.quoteDecimals, quoteTokenProgram:l.quoteTokenProgram, quoteFingerprint:l.quoteFingerprint, venue: l.venue, start: l.start, end: l.end, soft: l.soft, hard: l.hard, walletCap: l.walletCap, walletCapBps:l.walletCapBps, projectRef: l.projectRef, tPresale: l.tPresale, tPool: l.tPool, team: l.team, protocol: l.protocol });
   function wire(r) {
     const l = r.l, c = r.cluster, w = me(), pin = pinOf(c), shown = shownOf(l), q = qsym(l), qd = l.quoteDecimals;
     const say = (cls, t) => { if ($("lMsg")) $("lMsg").innerHTML = t ? `<div class="msg ${cls}">${esc(t)}</div>` : ""; };
@@ -1382,15 +1399,16 @@ export function launchPage(x) {
       if (!$("lEst")) return null;
       const choice = a == null ? null : LV.previewDeposit(l, a, r.receipts[0]?.r.amount ?? 0n);
       const error = !input.value.trim() ? "" : a == null ? "Use a decimal point and no commas, for example 1.5. Check the number of decimal places."
-        : choice.error === 23 ? `Your wallet can add up to ${fmt(choice.remaining, qd, qd)} ${q}.`
+        : choice.error === 21 && l.extendedQuote ? "This deposit no longer fits. Refresh the sale or enter a smaller amount."
+        : choice.error === 23 ? `Your wallet can add up to ${fmt(quoteGross(l,choice.remaining)??choice.remaining, qd, qd)} ${q}.`
         : choice.error === 8 ? `At least ${fmt(L.effectiveMinimum(l),qd,qd)} ${q}.${choice.remaining != null && choice.remaining < L.effectiveMinimum(l) ? ` You can also enter exactly ${fmt(choice.remaining, qd, qd)} ${q} to fill your limit.` : ""}`
         : choice.error ? "Enter a positive amount within the sale limits." : "";
       input.setAttribute("aria-invalid", String(!!error));
       if (!a || error) { $("lEst").innerHTML = error ? `<div class="msg warn">${error}</div>` : ""; return null; }
       const got = choice.accepted, sh = position(tokenState(r), r.receipts, got);
-      $("lEst").innerHTML = `${got < a ? `<div class="msg warn">Only ${fmt(got, qd, qd)} ${q} fits under the maximum. The rest stays in your wallet.</div>` : ""}
+      $("lEst").innerHTML = `${choice.transferFee?`<div class="msg warn">${fmt(choice.transferFee,qd)} ${q} transfer fee · ${fmt(got,qd)} ${q} credited. Refunds can incur another transfer fee.</div>`:got < a ? `<div class="msg warn">Only ${fmt(got, qd, qd)} ${q} fits under the maximum. The rest stays in your wallet.</div>` : ""}
         <div class="lget"><span>Total contribution · ${fmt(sh.amount, qd, qd)} ${q} ${usdAmount(l,c,sh.amount)}</span>
-        ${l.raised + got < l.soft ? `<b>Minimum not reached</b><small>Another ${fmt(l.soft - l.raised - got, qd, qd)} ${q} would be needed. If it closes below the minimum, request a full refund.</small>`
+        ${l.raised + got < l.soft ? `<b>Minimum not reached</b><small>Another ${fmt(l.soft - l.raised - got, qd, qd)} ${q} would be needed. If it closes below the minimum, request a refund.</small>`
           : `<b class="num">≈ ${fmt(sh.tokens, l.decimals)} ${sym(r)}</b><small>Estimated total if contributions stopped here. Final amounts can change.${sh.back ? ` Includes a return of ${fmt(sh.back, qd, qd)} ${q} above the cap.` : ""}</small>`}
         </div>`;
       return { a, got };
@@ -1400,13 +1418,14 @@ export function launchPage(x) {
       $("lAmount").oninput = () => { say("", ""); est(); };
       $("lMax").onclick = () => {
         const have = l.quote ? r.wallet?.usdc ?? 0n : (r.wallet?.lamports ?? 0n) - LV.SOL_MARGIN;
-        const room = l.walletCap ? l.walletCap - (r.receipts[0]?.r.amount ?? 0n) : null;
+        const room = l.walletCap ? quoteGross(l,l.walletCap - (r.receipts[0]?.r.amount ?? 0n)) : null;
         let max = room != null && room < have ? room : have;
         // The contract tests the requested minimum before truncating an FCFS
         // contribution. Keep a valid request when the last fill is smaller.
         if (l.terms.fill) {
           const left = l.hard - l.raised, want = left < L.effectiveMinimum(l) ? L.effectiveMinimum(l) : left;
-          if (max > want) max = want;
+          const debit = quoteGross(l,want);
+          if (debit!=null && max > debit) max = debit;
         }
         $("lAmount").value = fmt(max > 0n ? max : 0n, qd, qd).replace(/,/g, "");
         say("", ""); est();
@@ -1423,37 +1442,42 @@ export function launchPage(x) {
       if (!here() || w !== me() || quoteInput($("lAmount")?.value, qd) !== v.a) return;
       const latest = t.read.l, got = t.amount;
       const pos = position(tokenState(t.read), latest.walletCap ? t.read.receipts : existing ? [...t.read.receipts, ...r.receipts.slice(1)] : [], got);
-      const paid = fmt(got, qd, qd), requested = fmt(v.a, qd, qd);
-      if (!(await x.confirmTx(`Contribute ${paid} ${q}`, [
+      const paid = fmt(got, qd, qd), requested = fmt(v.a, qd, qd), debit = latest.extendedQuote ? requested : paid;
+      if (!(await x.confirmTx(`Contribute ${debit} ${q}`, [
         ...(latest.customQuote?[["Raise and pool quote mint",latest.quoteMint]]:[]),
         ...(t.read.quoteInfo?.canFreeze?[["Raise token freeze authority","Active. The issuer can block settlement, refunds and claims that return excess funds."]]:[]),
         ...(t.read.quoteInfo?.canMint?[["Raise token mint authority","Active. The issuer can increase supply."]]:[]),
-        ["You send", got < v.a ? `${paid} ${q} fits now (requested ${requested} ${q})` : `${paid} ${q}`],
+        ...quoteRows(t.read.quoteInfo),
+        ...(t.debited>got?[["Token transfer fee",fmt(t.debited-got,qd,qd)+" "+q],["Credited to your receipt",paid+" "+q]]:[]),
+        ["You send", latest.extendedQuote ? requested+" "+q : got < v.a ? `${paid} ${q} fits now (requested ${requested} ${q})` : `${paid} ${q}`],
         ["Your total", `${fmt(pos.amount, qd, qd)} ${q}`],
         ...(latest.customSplit ? [["Token split", `${pct(latest.tPresale, latest.tPresale+latest.tPool)} for contributors after reserves. Pool and sale prices may differ.`]] : []),
         ...(LV.roundsToZero({...latest,raised:latest.raised+got},got+(t.read.receipts[0]?.r.amount ?? 0n)) ? [["Rounding",LV.receiptWarning]] : []),
         ...(latest.venue === LV.AMM_V2 ? [["Lean AMM v2", LV.NATIVE_AMM], ["Trading fee", feeWords(latest)], ...nativeRows(latest), ...tokenRows(t.read), ["Upgrade risk", AMM_WARNING]] : []),
         ...(latest.scheduled ? [["Earliest launch", date(latest.end)]] : []),
         ...(latest.walletCap ? [["Wallet limit", `${latest.walletCapBps ? capRate(latest.walletCapBps) + "% dynamic · " : ""}${fmt(capTotal(latest,latest.raised+got), qd, qd)} ${q} total · ${fmt(t.remaining, qd, qd)} ${q} remaining after this deposit`]] : []),
-        ["If it closed now", latest.raised + got < latest.soft ? "Below minimum · you could claim a full refund" : `≈ ${fmt(pos.tokens, l.decimals)} ${r.name?.symbol || "tokens"} for you, ${fmt(pos.back, qd, qd)} ${q} back`],
+        ["If it closed now", latest.raised + got < latest.soft ? "Below minimum · refundable balance is subject to token transfer fees" : `≈ ${fmt(pos.tokens, l.decimals)} ${r.name?.symbol || "tokens"} for you, ${fmt(pos.back, qd, qd)} ${q} back`],
         ["Receipt", latest.walletCap ? `one receipt for this wallet · ${short(t.receipt)} · ${t.receiptDeposit ? fmt(t.receiptDeposit, 9, 9) + " SOL deposit returned on claim or refund" : "no additional rent"}` : existing ? `your receipt ${short(existing)} (topped up)` : `new account · ${fmt(M.rent(L.RECEIPT_SIZE), 9, 9)} SOL deposit returned on claim or refund`],
         ...facts, ["Token mint", String(l.mint)],
         ...(l.protocol ? [["A protocol program", short(l.protocol.program)], ...protoWords(latest, qd, q).map((w2) => ["It gets", w2])] : []),
         ...(l.terms.lpLock === 1 && !l.lpToProtocol ? [["Unlocked liquidity", `${whoOf(l)} can withdraw the pool's liquidity.`]] : [])],
-        `${l.terms.fill ? "Only the amount that still fits at execution is taken. " : ""}Your contribution cannot be withdrawn during the sale. Afterward, claim tokens and any excess, or request a full refund if the minimum is missed or nobody finalizes by ${date(l.deadline)}.`))) return;
+        `${l.terms.fill ? l.extendedQuote ? "If the deposit no longer fits, it fails. " : "Only the amount that still fits at execution is taken. " : ""}${l.extendedQuote ? "Transfer rules apply again on refunds and excess. " : ""}Your contribution cannot be withdrawn during the sale. Afterward, claim tokens and any excess, or request a refund if the minimum is missed or nobody finalizes by ${date(l.deadline)}.`))) return;
       if (!here() || w !== me()) return;
       if (kp || latest.walletCap) store.add(rKey(c, w), t.receipt);
-      await send(`Contribute ${paid} ${q}`, t.ixs, kp ? [kp] : [], c, true);
+      await send(`Contribute ${debit} ${q}`, t.ixs, kp ? [kp] : [], c, true);
       await after();
     });
     for (const b of document.querySelectorAll("[data-claim]")) b.onclick = (e) => runButton(e.target, async () => {
-      const t = await build(LV.claimTx({ read: read(c), pin, address: r.address, wallet: w, receipt: b.dataset.claim, shown }));
-      if (!(await x.confirmTx("Claim", [...facts, ...tokenRows(t.read), ["You receive", `${fmt(receives(t.read,t.share.tokens), l.decimals) } ${sym(r)}`], ["And back", `${fmt(t.share.back, qd)} ${q}`], ["Receipt", "closed; its rent returns to you"]]))) return;
+      const t = await build(LV.claimTx({ read: read(c), pin, address: r.address, wallet: w, receipt: b.dataset.claim, shown,
+        approveWithheldExcess:(amount,mint,receipt)=>x.confirmTx("Accept zero excess back?",[
+          ["Receipt",receipt],["Excess",fmt(amount,qd,qd)+" "+q],["Raise mint",mint],["You get back","0 "+q]],
+          "The issuer fee takes all the excess. Claiming your sale tokens closes this receipt. Cancel to leave it open.") }));
+      if (!(await x.confirmTx("Claim", [...facts,...(t.share.back?quoteRows(t.read.quoteInfo):[]),...(t.share.back&&!t.received?[["Excess withheld","The transfer fee consumes the entire excess of "+fmt(t.share.back,qd)+" "+q+". Claiming closes this receipt."]]:[]), ...tokenRows(t.read), ["You receive", `${fmt(receives(t.read,t.share.tokens), l.decimals) } ${sym(r)}`], ["And back", `${fmt(t.received, qd)} ${q}`], ["Receipt", "closed; its rent returns to you"]]))) return;
       await send("Claim", t.ixs, [], c, true); await after();
     });
     for (const b of document.querySelectorAll("[data-refund]")) b.onclick = (e) => runButton(e.target, async () => {
       const t = await build(LV.refundTx({ read: read(c), pin, address: r.address, wallet: w, receipt: b.dataset.refund, shown }));
-      if (!(await x.confirmTx("Refund", [...facts, ["You receive", `${fmt(t.amount, qd)} ${q} for this receipt`], ["Receipt", "closed; its rent returns to you"]]))) return;
+      if (!(await x.confirmTx("Refund", [...facts,...quoteRows(t.read.quoteInfo), ["You receive", `${fmt(t.received, qd)} ${q} for this receipt after applicable transfer fees`], ["Receipt", "closed; its rent returns to you"]]))) return;
       await send("Refund", t.ixs, [], c, true); await after();
     });
     if ($("lTeam")) $("lTeam").onclick = (e) => runButton(e.target, async () => {
@@ -1590,8 +1614,8 @@ export function launchPage(x) {
       <div role="status" id="wRaiseStatus">${W.quoteLoading?"Reading mint on Solana…":W.quoteError?`<span>${esc(W.quoteError)}</span> <button class="linkbtn" type="button" id="wQuoteRetry">Retry</button>`:info?
         `<b>${label}</b> · ${info.quoteTokenProgram===M.TOKEN_2022?"Token-2022 · Lean AMM v2 only":"SPL Token"} · ${info.decimals} decimals
         <div class="raise-id">${acct(W.quoteMint,W.cluster,W.quoteMint)}</div>
-        ${info.canFreeze?"The issuer can freeze accounts and block deposits, claims or refunds. ":""}${info.canMint?"The issuer can mint more tokens.":""}`:
-        "Paste a classic SPL mint for any pool, or a plain or metadata-only Token-2022 mint for Lean AMM v2."}</div></div>`;
+        ${quoteDetails(info,W.cluster)}`:
+        "Use a classic SPL mint for any pool. Lean AMM v2 also accepts supported Token-2022 mints, including transfer hooks and transfer fees."}</div></div>`;
     return `<div class="field raise-editor"><label>Contribution currency</label><div class="raise-options">${controls}</div>${extra}
       ${!W.customQuote || info ? `<small class="hint">Contributions, refunds and the pool quote use ${label}.${!W.customQuote&&W.quote?" Circle can freeze USDC accounts and block refunds or claims.":""}${rateNote(fxToken(pl,label),W.cluster)}</small>` : ""}</div>`;
   }
@@ -1636,10 +1660,10 @@ export function launchPage(x) {
     const start = immediate ? 0 : toUnix(W.start);
     const hours = /^\d+(?:\.\d{1,6})?$/.test(W.instantHours) ? Number(W.instantHours) : 0;
     const end = immediate ? Math.round(hours * 3600) : toUnix(W.end);
-    const customQuote=W.customQuote,quoteMint=customQuote ? W.quoteMint : null;
+    const customQuote=W.customQuote,extendedQuote=customQuote && !!W.quoteInfo?.extendedQuote,quoteMint=customQuote ? W.quoteMint : null;
     if(customQuote && !W.quoteInfo)P[3].push(W.quoteError || (W.quoteLoading?"Checking the raise mint…":"Choose a raise token first."));
     const instant = customQuote || immediate || (!isTest(W.cluster) && !!start && start < now + pin.notice + 120);
-    const limitedRelease = LV.scheduledProgram(pin, W.venue, true, customSplit, instant, customQuote);
+    const limitedRelease = LV.scheduledProgram(pin, W.venue, true, customSplit, instant, customQuote, extendedQuote);
     const dynamicReady = W.venue === LV.DLMM ? !!limitedRelease : W.venue === LV.AMM_V2 && !!limitedRelease?.configurableFees;
     const capPolicy = walletPolicy(W,soft,dynamicReady);
     const {limited, bps:walletCapBps} = capPolicy;
@@ -1647,7 +1671,7 @@ export function launchPage(x) {
     // Never fall back to the original mainnet programs for scheduled fills
     // or for USDC. Both need an exact pin for this venue and wallet mode.
     const scheduled = !isTest(W.cluster) && (instant || customSplit || W.venue === LV.DLMM || W.venue === LV.AMM_V2 || W.fill === 1 || W.quote === LV.USDC);
-    const release = !isTest(W.cluster) && LV.scheduledProgram(pin, W.venue, limited, customSplit, instant, customQuote);
+    const release = !isTest(W.cluster) && LV.scheduledProgram(pin, W.venue, limited, customSplit, instant, customQuote, extendedQuote);
     const native = W.venue === LV.AMM_V2 ? nativeFeePlan(W.nativeFees, release, solved?.pool, hard, validPoolShare ? bps : null, W.handover) : null;
     const token = draft ? {...draft,preview:draft.custom && !native?.configurable} : tokenPlan(W,false,native?.configurable);
     const transferFee = tok?.creatorMint?.transferFee;
@@ -1656,7 +1680,7 @@ export function launchPage(x) {
     if (solved && transferFee && m && netAmount(m.supply - solved.burn, transferFee, epoch) !== solved.supply)
       P[1].push("The transfer tax changes with the rounding burn. Adjust the allocation before announcing.");
     if (solved) {
-      const issue = LV.openingIssue(solved.pool,native?.fees,transferFee,epoch,soft,bps,W.handover);
+      const issue = LV.openingIssue(solved.pool,native?.fees,transferFee,epoch,soft,bps,W.handover,W.quoteInfo);
       if (issue) P[1].push(issue);
     }
     const previewOnly = (scheduled && !release) || !!native?.preview || token.preview || capPolicy.preview;
@@ -1768,15 +1792,15 @@ export function launchPage(x) {
     const venueIssues={};
     if(customQuote){
       for(const v of LV.creationVenues(pin)){
-        venueIssues[v]= !LV.scheduledProgram(pin,v,limited,customSplit,true,true) ? "No active program for this raise token." :
+        venueIssues[v]= !LV.scheduledProgram(pin,v,limited,customSplit,true,true,extendedQuote && v===LV.AMM_V2) ? "No active program for this raise token." :
           !W.quoteInfo ? "Check your raise token in Sale terms." :
-          venueIssue(v,{quoteMint,quoteTokenProgram:W.quoteInfo.quoteTokenProgram,mint:creating()?null:W.mint,soft,hard,pool:solved?.pool,poolBps:bps,binStep:W.dlmmStep,protocol:W.handover});
+          venueIssue(v,{quoteMint,quoteInfo:W.quoteInfo,quoteTokenProgram:W.quoteInfo.quoteTokenProgram,mint:creating()?null:W.mint,soft,hard,pool:solved?.pool,poolBps:bps,binStep:W.dlmmStep,protocol:W.handover});
       }
       if(venueIssues[venue]) P[4].push(venueIssues[venue]);
-      if(W.quoteInfo?.canFreeze)warn.push("The raise token issuer can freeze accounts. A freeze can block refunds and claims that include excess contributions.");
+      warn.push(...quoteWarnings(W.quoteInfo));
     }
     const S = STEPS.map((_, i) => P.flatMap((ps, j) => (GROUP[j] === i ? ps : [])));
-    return { P, S, customQuote, quoteMint, quoteTokenProgram:W.quoteInfo?.quoteTokenProgram, quoteDecimals:qd, venueIssues, native, token, tok, newToken, instant, immediate, customSplit, contributorBps, transferFee, epoch, netSupply:supply, warn, supply, qd, solved, table, bps, validPoolShare, soft, hard, walletCap, walletCapBps, capPolicy, dynamicReady, limited, capReady, scheduled, previewOnly, release, usdcReady, start, end, protocol, terms, m, team: solved?.team ? W.team : LV.NO_TEAM, burn: solved?.burn || 0n, ok: P.every((p) => !p.length) };
+    return { P, S, customQuote, extendedQuote, quoteInfo:W.quoteInfo, quoteMint, quoteTokenProgram:W.quoteInfo?.quoteTokenProgram, quoteDecimals:qd, venueIssues, native, token, tok, newToken, instant, immediate, customSplit, contributorBps, transferFee, epoch, netSupply:supply, warn, supply, qd, solved, table, bps, validPoolShare, soft, hard, walletCap, walletCapBps, capPolicy, dynamicReady, limited, capReady, scheduled, previewOnly, release, usdcReady, start, end, protocol, terms, m, team: solved?.team ? W.team : LV.NO_TEAM, burn: solved?.burn || 0n, ok: P.every((p) => !p.length) };
   }
   const toUnix = (v) => (v ? Math.floor(new Date(v).getTime() / 1000) : null);
   /** The presale's opening from a preset: as soon as the notice allows, or in n days, on the hour; the close keeps the length. */
@@ -1890,7 +1914,7 @@ export function launchPage(x) {
     const untouched = !W.soft && !W.hard;
     return `<section class="w-caps" aria-label="Funding goals">
       <div class="frow">
-        ${amountField("soft", "wSoft", "Soft cap", "Below the minimum, everyone can claim a full refund.")}
+        ${amountField("soft", "wSoft", "Soft cap", "Below the minimum, everyone can claim a refund.")}
         ${amountField("hard", "wHard", "Hard cap", W.fill ? "Deposits stop at this amount." : "Excess contributions are refunded proportionally.")}
       </div>
       <div class="w-cap-tools">
@@ -2641,7 +2665,7 @@ export function launchPage(x) {
     const newToken = fresh ? {...pl.newToken} : null;
     let projectRef = null, verifiedById = false;
     const prepare = () => LV.announceTx({ read: read(c), pin: pinOf(c), venue: W.venue, launcher: w, launch: kp.publicKey.toBase58(), mint, newToken, now: nowOn(c),
-        t: { quote: W.quote, ...(pl.customQuote?{customQuote:true,quoteMint:pl.quoteMint,quoteDecimals:pl.qd,quoteTokenProgram:pl.quoteTokenProgram}:{}), customSplit:pl.customSplit, instant:pl.instant, opensImmediately:pl.immediate, start: pl.start, end: pl.end, soft: pl.soft, hard: pl.hard, walletCap: pl.walletCapBps ? 0n : pl.walletCap, walletCapBps:pl.walletCapBps, projectRef, mintMode: W.mintMode, customToken:pl.token.custom, bps: pl.bps, table: pl.table, team: pl.team, protocol: pl.protocol, burn: pl.burn, terms: pl.terms } });
+        t: { quote: W.quote, ...(pl.customQuote?{customQuote:true,extendedQuote:pl.extendedQuote,quoteFingerprint:JSON.stringify(quotePolicy(pl.quoteInfo)),quoteMint:pl.quoteMint,quoteDecimals:pl.qd,quoteTokenProgram:pl.quoteTokenProgram}:{}), customSplit:pl.customSplit, instant:pl.instant, opensImmediately:pl.immediate, start: pl.start, end: pl.end, soft: pl.soft, hard: pl.hard, walletCap: pl.walletCapBps ? 0n : pl.walletCap, walletCapBps:pl.walletCapBps, projectRef, mintMode: W.mintMode, customToken:pl.token.custom, bps: pl.bps, table: pl.table, team: pl.team, protocol: pl.protocol, burn: pl.burn, terms: pl.terms } });
     function checkSpace(plan,extraBytes=0) {
       let size;
       try { size = LV.txSize(plan.ixs,w) + 2 + extraBytes; } catch { size = Infinity; }
@@ -2649,7 +2673,7 @@ export function launchPage(x) {
     }
     let t;
     try {
-      await gateCappedDraft({ read: read(c), pin: pinOf(c), venue: W.venue, limited: pl.limited, scheduled: pl.scheduled, customSplit:pl.customSplit, instant:pl.instant, customQuote:pl.customQuote, quote: W.quote });
+      await gateCappedDraft({ read: read(c), pin: pinOf(c), venue: W.venue, limited: pl.limited, scheduled: pl.scheduled, customSplit:pl.customSplit, instant:pl.instant, customQuote:pl.customQuote, extendedQuote:pl.extendedQuote, quote: W.quote });
       if (!unchanged()) return;
       if (newToken) {
         if (hasProject(sale)) {
@@ -2693,7 +2717,7 @@ export function launchPage(x) {
         ["Name, symbol and link",newToken.lock ? "Permanently locked" : "Editable by you"],
         ["Mint authority",authorityLabel(W.mintMode,w)],["Freeze authority",newToken.extensions.freezeAuthority || "None"],
         ["Token account rent","About " + fmt(t.creation.lamports,9,9) + " SOL" + (newToken.program==="spl" ? " plus Metaplex fees" : "")],
-        ["Sale account rent","About " + fmt(M.rent(L.LAUNCH_SIZE)+M.rent(newToken.program==="spl"?165:170)+(W.quote?M.rent(pl.quoteTokenProgram===M.TOKEN_2022?170:165):0n),9,9) + " SOL plus network fees"]] : []),
+        ["Sale account rent","About " + fmt(M.rent(L.LAUNCH_SIZE)+M.rent(newToken.program==="spl"?165:170)+(W.quote?M.rent(quoteAtaSize(pl.quoteInfo)):0n),9,9) + " SOL plus network fees"]] : []),
       ...(verifiedById ? [["IPFS status","Artwork loaded. The JSON matches its IPFS content ID, but public gateways are still catching up."]] : []),
       ["Program", short(t.program)], ["Launch account", short(kp.publicKey.toBase58())], ["Moves", `${fmt(pl.m.supply - pl.burn, d, d)} tokens to vault ${short(t.vault)}${pl.transferFee ? ` · ${fmt(pl.solved.supply,d,d)} after tax` : ""}`],
       ...(pl.customSplit ? [["For contributors", fmt(pl.solved.presale,d,d)+" tokens"],["For the pool", fmt(pl.solved.pool,d,d)+" tokens"]] : []),
@@ -2701,7 +2725,7 @@ export function launchPage(x) {
       ...(W.mintMode === 1 ? [["Mint authority on cancellation",HANDOVER_WARNING]] : []),
       ...(pl.token.custom ? [["Mint authority", authorityLabel(W.mintMode,t.creatorMint.mintAuthority)],
         ...extensionRows(t.creatorMint,t.epoch), ["Token controls", tokenWarnings(t.creatorMint,W.mintMode)]] : []), ["Window", pl.immediate ? `Opens immediately on announcement for ${days(pl.end)}. No pre-opening cancellation period.` : `${date(pl.start)} to ${date(pl.end)}`], ["Caps", `${fmt(pl.soft, pl.qd)} – ${fmt(pl.hard, pl.qd)} ${quoteLabel(W)}${W.fill ? pl.scheduled ? ", stop deposits at the cap and finalize only from the scheduled close" : ", stop at the cap and allow early finalization" : ""}`],
-      ...(pl.customQuote?[["Raise and pool quote mint",pl.quoteMint],["Fee accounts","Up to "+fmt(M.rent(pl.quoteTokenProgram===M.TOKEN_2022?170:165)*2n,9)+" SOL of rent if both need to be created."]]:[]),
+      ...(pl.customQuote?[["Raise and pool quote mint",pl.quoteMint],...quoteRows(pl.quoteInfo),["Fee accounts","Up to "+fmt(M.rent(quoteAtaSize(pl.quoteInfo))*2n,9)+" SOL of rent if both need to be created."]]:[]),
       ["Per wallet", walletLabel(pl,quoteLabel(W),fmt)],
       ["Fee", `5% of the accepted ${quoteLabel(W)} · no token fee`],
       ...(projectRef ? [["Project file", projectRef], ...projectFacts(sale)] : []),

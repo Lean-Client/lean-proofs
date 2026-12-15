@@ -750,3 +750,7 @@ ol.wsteps2 { scroll-margin-top: 92px; list-style: none; margin: 0 0 20px; paddin
 .raise-editor .raise-id, #wRaiseStatus { overflow-wrap:anywhere;font-size:13px;line-height:1.55 }
 .raise-editor .raise-id a { display:inline;white-space:normal;word-break:break-all }
 .raise-editor #wRaiseMint { font-family:monospace }
+
+.raise-controls {display:grid;gap:6px;padding:12px;border:1px solid var(--paper-3);border-radius:12px;background:var(--paper-2);text-align:left;line-height:1.45;font-size:13px;overflow-wrap:anywhere}
+.raise-controls small {display:block;font-size:13px}
+.raise-controls b {font-weight:650}

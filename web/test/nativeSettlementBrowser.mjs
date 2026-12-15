@@ -67,7 +67,11 @@ window.go=async ({accounts,launch,program,pins,instant,custom})=>{
      d.writeBigUInt64LE(prior,offset);
    }
  }
- const run=()=>settleNative({pin,read,r,payer,wallet,active:()=>true,status:()=>{},sleep:async()=>{},fmt:String,confirm:async()=>true});
+ const run=()=>settleNative({pin,read,r,payer,wallet,active:()=>true,status:()=>{},sleep:async()=>{},fmt:String,confirm:async(title,rows)=>{
+    if(title!=="Recover pool signers" && r.l.extendedQuote && !rows.some(([label])=>label==="Raise token fee for pool funding"))
+      throw Error("missing transfer fee review");
+    return true;
+ }});
  const initial=await run();
  if(initial.stage!=="prepare")throw Error("step 1");
  const signers=await recoverSigners({launch,payer,program},signMessage,false);
@@ -83,6 +87,14 @@ window.go=async ({accounts,launch,program,pins,instant,custom})=>{
  for (const owner of [auth,r.l.terms.lpDest])token(L.ata(owner,key("nft")),owner,key("nft"));
  if (!r.l.quote)token(key("wsol"),auth,L.NATIVE_MINT,true);
  slot+=5;ledger.get(LV.CLOCK).data.writeBigUInt64LE(BigInt(slot));
+ if(r.l.extendedQuote) {
+   const mint=ledger.get(r.l.quoteMint).data;
+   const bps=mint.readUInt16LE(276);
+   mint.writeUInt16LE(bps+1,276);
+   try{await run();throw Error("stale fee accepted");}
+   catch(e){if(!e.message.includes("raise token fee or hook changed"))throw e;}
+   mint.writeUInt16LE(bps,276);
+ }
  const finish=await run();
  if(finish.stage!=="finalize"||probe!==2||broadcast!==2)throw Error("step 2");
  return "passed both wallet requests, simulations and persisted signatures";
@@ -93,17 +105,17 @@ const source=(await build({stdin:{contents:entry,resolveDir:web},write:false,bun
 const tab=await browser.newPage({serviceWorkers:"block"});
 await tab.route("**/*",r=>r.request().url().endsWith("f.js")?r.fulfill({contentType:"text/javascript",body:source}):r.fulfill({contentType:"text/html",body:'<script type="module" src="/f.js"></script>'}));
 await tab.goto("https://example.test/");await tab.waitForFunction(()=>!!window.go);
-for(const mode of ["legacy","split","immediate","short-notice","quote"]) for(const quote of [0,1]) for(const limited of [false,true]){
- const spl=mode==="quote"; if(spl && !quote) continue;
+for(const mode of ["legacy","split","immediate","short-notice","quote","extended"]) for(const quote of [0,1]) for(const limited of [false,true]){
+ const extended=mode==="extended",spl=mode==="quote"||extended; if(spl && !quote) continue;
  const qmint=spl?"JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN":net.usdc;
  const instant=spl||mode==="immediate"||mode==="short-notice", creator=mode!=="legacy", custom=spl||mode==="split"||mode==="immediate";
- const w=newWorld(), now=Math.floor(Date.now()/1000),program=creator?pins[spl?"quote":instant?"instant":"split"].ammV2Fees.program:(limited?pins.capped:pins).ammV2.program;
+ const w=newWorld(), now=Math.floor(Date.now()/1000),program=creator?pins[extended?"extendedQuote":spl?"quote":instant?"instant":"split"].ammV2Fees.program:(limited?pins.capped:pins).ammV2.program;
  const end=now-50,start=instant?end-86400:now-1000,announced=instant?start-(mode==="short-notice"?900:0):now-100000;
  const loader=(program,so,pad=0)=>{
     const old=setProgram(w,program,{so,pad}), pd=String(L.programData(program));
     w.accounts.get(program).data.set(M.key(pd),4);w.accounts.set(pd,w.accounts.get(old));
  };
- loader(program,readFileSync(root+"/build/lean_launch_"+(spl?"quote_creator":instant?"instant_creator":creator?"split_creator":"amm_v2"+(limited?"_capped":""))+".so"));
+ loader(program,readFileSync(root+"/build/lean_launch_"+(extended?"extended_quote_creator":spl?"quote_creator":instant?"instant_creator":creator?"split_creator":"amm_v2"+(limited?"_capped":""))+".so"));
  const amm=readFileSync(root+"/tests/fixtures/lean_amm_v2.so");loader(LV.NATIVE_AMM,amm,amm.length);
  const account=(key,owner,data)=>setAccount(w,key,{owner,data,lamports:10000000});
  const clock=Buffer.alloc(40);clock.writeBigUInt64LE(1000n,0);clock.writeBigInt64LE(BigInt(now),32);
@@ -121,6 +133,21 @@ for(const mode of ["legacy","split","immediate","short-notice","quote"]) for(con
     l:{venue:4,terms:{lpLock:0,fill:1,...(creator?{ammV2Fees:FIXED_V2_FEES}:{})},announced,start,end,deadline:end+172800,
        soft:10000000n,hard:50000000n,raised:50000000n,open:1,poolBps:9500,table:[{kind:1,amount:custom?13000000000n:10000000000n},{kind:2,amount:custom?6500000000n:9500000000n}]}});
  if (spl) w.accounts.get(sale.launch).data[13]=8;
+ if(extended){
+   const hook=addr("browser raise hook"),tp=M.TOKEN_2022;
+   const meta=Buffer.alloc(346);
+   meta.set(w.accounts.get(qmint).data);
+   meta[165]=1;meta[166]=1;meta[168]=108;
+   meta.writeBigUInt64LE(1000000000n,268);meta.writeUInt16LE(150,276);
+   meta[278]=14;meta[280]=64;meta.set(M.key(hook),314);
+   account(qmint,tp,meta);
+   setAccount(w,hook,{owner:M.SYSTEM,executable:true,lamports:1000000,data:Buffer.alloc(0)});
+   const typed=d=>Buffer.concat([d.subarray(0,165),Buffer.from([2,7,0,0,0,2,0,8,0]),Buffer.alloc(8),Buffer.from([15,0,1,0,0])]);
+   const vault=w.accounts.get(M.b58encode(w.accounts.get(sale.launch).data.slice(80,112)));
+   vault.owner=tp;vault.data=typed(vault.data);
+   for(const owner of [net.treasury,net.buyback])
+     account(M.ataAddress(owner,qmint,tp),tp,typed(tokenAccountBytes({owner,mint:qmint,amount:1n})));
+ }
  if (limited) w.accounts.get(sale.launch).data.writeUInt32LE(50000000,356);
  const accounts=[...w.accounts].map(([k,a])=>[k,{...a,data:a.data.toString('base64'),lamports:String(a.lamports)}]);
  console.log(mode,spl?"SPL":quote?"USDC":"SOL",limited?"capped":"regular",await tab.evaluate(data=>window.go(data),{accounts,program,pins,launch:sale.launch,instant,custom}));

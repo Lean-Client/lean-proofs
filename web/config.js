@@ -36,6 +36,9 @@ window.LPM = {
       cpmm: { program: "Hg6wmthzWZcsZAK2iq4kRSxYxVKLpyCgQGsfhbd3XLgd", build: "be58b16362b15034f0a4074f912dc78ea515f6b10da5941ce5bcb5a7f761f4cd", size: 66944 },
       damm: { program: "C6ajA8V37cYSuDwxaiegExSAZ5CZNghs2ToXQwDLYFsj", build: "e3b35b3a75470bad4724b370adc174881e33608768071b57c24c6e1085ef3028", size: 64224 },
       scheduled: {
+        extendedQuote: {
+          ammV2Fees: { program: "3c9LT6hB32ddjXBZTsYM5rRKK2A3s7YCTCz8VtDYYtKU", build: "d0c0f8e2a937703f5e1c68cf9cdc689ad15446193b297606da568227333aa70f", size: 79960 },
+        },
         quote: {
           ammV2Fees: { program: "CFwz4jvPshhhRHYw2ZjcKHyis9k3kwtypdqUAWhuBgES", build: "54a5628930b59959b21204234c38114f6fc9aea1d5cf5afbd30b6efe5aa8fb2d", size: 94744 },
           cpmm: { program: "5XiJXq8mK4BEfEwg5RwFi2TgbA1XSAMbFntVpTxMHmAo", build: "ded626580f07ea3eff74798aeee2f20738b9bb144d2b054b00fd46de4dcadbad", size: 72432 },

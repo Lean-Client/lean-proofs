@@ -32,7 +32,7 @@ export async function buildLaunchIndex(pin,addresses,reader) {
     if(!items.length)return data;
     const keep=new Set([LV.CLOCK]);
     for(const r of items){
-      for(const k of [r.address,r.l.mint,r.l.vault,r.l.quoteVault])if(k)keep.add(k);
+      for(const k of [r.address,r.l.mint,r.l.vault,r.l.quoteVault,r.l.extendedQuote?r.l.quoteMint:null])if(k)keep.add(k);
       r.name=LV.selfName(r.mintData,r.l.mint);
     }
     const packed=[];
@@ -61,7 +61,7 @@ export async function previewGroup(data,pin){
   const addresses=indexAddresses(data,pin);
   if(!addresses.length || !data.preview)return null;
   const {accounts,names}=data.preview;
-  ensure(addresses.length<=150 && Array.isArray(accounts) && accounts.length<=1+4*addresses.length &&
+  ensure(addresses.length<=150 && Array.isArray(accounts) && accounts.length<=1+5*addresses.length &&
     Array.isArray(names) && names.length<=addresses.length);
   const byKey=new Map(), labels=new Map();
   let bytes=0;

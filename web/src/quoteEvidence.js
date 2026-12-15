@@ -18,7 +18,7 @@ const releases = {
 };
 
 export function quoteBuildFor(cluster, p) {
-  if (cluster !== "mainnet-beta" || !p?.scheduled || p.customQuote !== true || p.instant !== true || p.customSplit !== true) return null;
+  if (cluster !== "mainnet-beta" || !p?.scheduled || p.extendedQuote || p.customQuote !== true || p.instant !== true || p.customSplit !== true) return null;
   const info = releases[p.venue], build = quoteBuilds[p.venue];
   return info && p.program === info[0] && p.size === build[0] && p.build === build[1]
     ? {...p, walletCaps:true, file:"build/lean_launch_quote_"+info[1]+".so"} : null;
