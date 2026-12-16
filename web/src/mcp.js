@@ -594,12 +594,12 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     const addrs=await saleAddresses(c,pin,a.rpc,publicView);
     const got = addrs.length ? await LV.readLaunches({ read, pin, addresses: addrs }) : [];
     const ok = got.filter((r) => !r.error); for (const r of ok) r.name = LV.selfName(r.mintData); await LM.addMetaplexNames(read, ok).catch(() => {});
-    return { cluster: c, items: ok.map(r => facts(r, c)), unreadable: got.length - ok.length };
+    return { cluster: c, records: ok, items: ok.map(r => facts(r, c)), unreadable: got.length - ok.length };
   }
   // Public, read-only homepage preview. The caller cannot choose the network,
   // program set, addresses or RPC provider.
   async function previewPresales() {
-    const { cluster, items, unreadable } = await presaleIndex({ cluster: "mainnet-beta" },true);
+    const { cluster, records, items, unreadable } = await presaleIndex({ cluster: "mainnet-beta" },true);
     const rank = { open: 0, filled: 1, notice: 2 };
     const order = f => f.phase === "notice" ? f.window.opens : f.window.closes;
     const stats = new Map();
@@ -624,7 +624,17 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
         wallet_cap_bps:raise.wallet_cap_bps || 0, wallet_cap:raise.wallet_cap_sol ?? raise.wallet_cap_usdc ?? raise.wallet_cap_quote ?? null,
         virtual_curve:pool.virtual_curve, adjustable:pool.adjustable, trade_fee_ppb:pool.trade_fee_ppb, variable_fee:pool.variable_fee,
       }));
-    return { cluster, presales, unreadable, truncated:active.length>presales.length };
+    // Use the pool and opening time recorded at Finalize. A mint can trade in several pools.
+    const launched = records
+      .filter(({ l }) => l.venue === LV.AMM_V2 && l.state === L.FINALIZED && l.pool && l.opened > 0)
+      .sort((a,b) => b.l.opened - a.l.opened || a.address.localeCompare(b.address))
+      .slice(0, 100)
+      .map(({ address, l, program, usdc, name }) => ({
+        presale: address, mint: l.mint, pool: l.pool, program, pool_program: LV.NATIVE_AMM,
+        quote_mint: l.quoteMint ?? usdc ?? M.NATIVE_MINT,
+        name: name?.name || null, symbol: name?.symbol || null, opened: l.opened,
+      }));
+    return { cluster, presales, launched, unreadable, truncated:active.length>presales.length };
   }
   tool("list_presales", "Every Fair Launch of the pinned launch programs, read from the chain: phase, creator wallet (launcher), raise against its minimum and maximum, venue, LP, flags.", { cluster: P.cluster, phase: { type: "string", enum: PHASES }, rpc: P.rpc }, [], async (a) => {
     const { cluster: c, items, unreadable } = await presaleIndex(a);

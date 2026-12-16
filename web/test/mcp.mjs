@@ -667,6 +667,7 @@ assert.equal(preview.presales.find(p => p.presale === open.launch).launcher,curr
 assert.deepEqual(preview.presales.find(p => p.presale === open.launch).starting_fdv,
   {soft:1.95,hard:19.5,current:5.85});
 assert(!preview.presales.some(p => p.presale === done.launch));
+assert.deepEqual(preview.launched,[]); // The settled sale is on Lean AMM v1.
 assert(preview.presales.every(p => p.currency === "SOL" && p.phase === "open"));
 searched=[];
 assert.deepEqual((await home.previewPresales()).presales,[]);
@@ -982,6 +983,38 @@ for (const usdc of [false,true]) {
   searched=expired.receipts;
   const refunded=await readResult(native,"build_refund",{wallet,presale:expired.launch});
   assert(refunded.transactions[0].programs.includes(nativeRegular.program));
+}
+
+// Discover uses the actual v2 pool address, even when two markets have the same ticker.
+{
+  const quotePin=win.LPM.launches[mainnet].scheduled.quote.ammV2Fees;
+  const feed=localServer({amm:legacy,scheduled:{ammV2:nativeRegular,quote:{ammV2Fees:quotePin}}},mainnet);
+  const custom=addr("preview quote"), expected=[];
+  for(let i=0;i<101;i++){
+    const usdc=i===1?stableMint:i===2?custom:null;
+    const program=usdc===custom?quotePin.program:nativeRegular.program;
+    const pool=addr("preview pool "+i), opened=now-i-1, start=now-90000, end=start+86400;
+    const row=addLaunch(world,{program,name:"preview "+i,token:{name:"Same name",symbol:"RTM",decimals:6},
+      net:stableNet,usdc,l:{venue:LV.AMM_V2,poolBps:9500n,announced:start,start,end,deadline:end+172800,
+        soft:coin,hard:2n*coin,raised:coin,used:coin,state:L.FINALIZED,opened,pool,lpKey:positionNft,
+        terms:usdc===custom?{ammV2Fees:FIXED_V2_FEES}:{},table:[{kind:1,amount:2000000n},{kind:2,amount:1900000n}]}});
+    world.accounts.get(row.launch).data.set(M.b58decode(positionAddress),usdc?676:80);
+    expected.push({presale:row.launch,mint:row.mint,pool,program,pool_program:LV.NATIVE_AMM,
+      quote_mint:usdc??M.NATIVE_MINT,name:"Same name",symbol:"RTM",opened});
+  }
+  const previous=searched, refund=sale("preview refund",{venue:LV.AMM_V2,end:now-10,raised:coin/2n},[],nativeRegular.program);
+  searched=[pending.launch,done.launch,refund.launch,...expected.map(p=>p.presale).reverse()];
+  const start=fixtureMethods.length;
+  const listing=await readResult(feed,"list_presales",{cluster:mainnet});
+  assert(!("launched" in listing));
+  const calls=fixtureMethods.slice(start);
+  const result=await feed.previewPresales();
+  assert.deepEqual(fixtureMethods.slice(start+calls.length),calls);
+  assert.equal(result.unreadable,0);
+  assert.deepEqual(result.presales.map(p=>p.presale),[pending.launch]);
+  assert.deepEqual(result.launched,expected.slice(0,100));
+  assert.equal(result.truncated,false);
+  searched=previous;
 }
 
 // Optional local artifacts allow replay through the complete pinned verifier,
