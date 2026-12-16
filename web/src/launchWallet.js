@@ -6,6 +6,20 @@ const ensure=(ok,msg)=>{ if(!ok)throw Error(msg); };
 const stale="The account changed. Review the transaction again.";
 export const supportsV1 = feature => Array.from(feature?.supportedTransactionVersions || []).some(v=>v===1 || v==="1");
 
+function checkReceiptFunds(value) {
+  const error=value?.err;
+  if (!error) return;
+  if (error==="InvalidAccountForFee")
+    throw Error("Solana can’t use the connected account to pay the network fee. Check your wallet’s SOL account. Nothing was sent.");
+  if (error==="InsufficientFundsForFee")
+    throw Error("The connected wallet needs SOL for the network fee before it can collect this receipt. Nothing was sent.");
+  const logs=Array.isArray(value.logs)?value.logs:[];
+  if (error.InsufficientFundsForRent || (error.InstructionError?.[1]?.Custom===1 &&
+    logs.some(line=>/^Transfer: insufficient lamports,? \d+, need \d+/.test(line)))) {
+    throw Error("The wallet needs SOL for account rent and network fees before any tokens or SOL can be returned. Nothing was sent.");
+  }
+}
+
 // The caller simulates and submits through the same configured mainnet RPC.
 // The wallet always signs first, including when a new account must co-sign.
 export async function prepareLaunch(request) {
@@ -59,6 +73,7 @@ async function simulateAndSign({payer,instructions,extra=[],alt,feature,connecti
   catch { return null; }
   if (result?.value?.err === "BlockhashNotFound")return null;
   if (result?.value?.err !== null) {
+    if (receipt) checkReceiptFunds(result?.value);
     const error=result?.value?.err;
     const code=error?.InstructionError?.[1]?.Custom;
     if (Number.isInteger(code)) throw Error("Simulation failed. Custom program error: 0x"+code.toString(16));
@@ -75,6 +90,7 @@ async function simulateAndSign({payer,instructions,extra=[],alt,feature,connecti
       try { check=await connection.simulateTransaction(probe,{sigVerify:false,commitment:"confirmed"}); }
       catch { throw Error("Unable to recheck the wallet’s changes. Nothing was sent."); }
       ensure(check?.value?.err !== "BlockhashNotFound","The wallet’s blockhash expired or is too new. Wait a few seconds and retry. Nothing was sent.");
+      if (receipt) checkReceiptFunds(check?.value);
       ensure(check?.value?.err === null,"The transaction with wallet checks failed simulation. Nothing was sent.");
     }});
 }

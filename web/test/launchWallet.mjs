@@ -255,3 +255,17 @@ for(const version of ["legacy",0,1]){
     assert.deepEqual(events,["wallet"]);
   });
 }
+
+test("receipt simulation distinguishes fee payer and rent problems before and after signing",async()=>{
+  for(const afterSign of [false,true])for(const [value,reason] of [
+    [{err:"InvalidAccountForFee"},/SOL account/],
+    [{err:"InsufficientFundsForFee"},/SOL for the network fee/],
+    [{err:{InstructionError:[0,{Custom:1}]},logs:["Transfer: insufficient lamports 100, need 2039280"]},/account rent/],
+    [{err:{InstructionError:[0,{Custom:1}]},logs:[]},afterSign?/failed simulation/:/custom program error/i],
+  ]){
+    const {request,events}=receiptRequest(1);
+    request.connection.simulateTransaction=async()=>({value:afterSign&&!events.length?{err:null}:value});
+    await assert.rejects(prepareLaunch(request),reason);
+    assert.deepEqual(events,afterSign?["wallet"]:[]);
+  }
+});
