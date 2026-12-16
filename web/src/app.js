@@ -253,7 +253,7 @@ function explain(e, position = false) {
 const directs = new Map();
 let preferV0=false;
 const directOn = (c) => { if (!directs.has(c)) directs.set(c, new Connection((cfg.verify?.[c] || [])[0] || API + rpcPath(c), "confirmed")); return directs.get(c); };
-async function send(label, ixs, extra = [], cluster = null, direct = false, alt = null) {
+async function send(label, ixs, extra = [], cluster = null, direct = false, alt = null, {receiptProgram} = {}) {
   if (!user) { askWallet(); throw new Error("connect a wallet first"); }
   const on = cluster || C.cluster, connection = direct ? directOn(on) : connectionOn(cluster); // (the cluster this transaction is for)
   const payer=user, owner=account, signer=wallet;
@@ -276,7 +276,7 @@ async function send(label, ixs, extra = [], cluster = null, direct = false, alt 
       checkDevnetConfig(await getJson("/api/config"), tag===2?"posting_enabled":tag===3?"submission_enabled":null);
     }
     if (direct || devSite) {
-      signed=await prepareLaunch({payer,instructions:all,extra,alt,feature,connection,sign,current,
+      signed=await prepareLaunch({payer,instructions:all,extra,alt,feature,connection,sign,current,receiptProgram,
         reviewFee:(fee,prior,upper)=>confirmPriority(confirmTx,fee,prior,upper),
         preferV0:preferV0 || on!=="mainnet-beta",progress:()=>{busy.querySelector(".toast-status").textContent="Simulation passed. Review in your wallet";}});
     } else {

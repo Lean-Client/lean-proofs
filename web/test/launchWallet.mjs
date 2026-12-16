@@ -180,3 +180,78 @@ for(const version of [0,1]) {
     await assert.rejects(prepareLaunch(third.request),/account changed/);
   });
 }
+
+import * as L from "../src/launch.js";
+import {createAta} from "../src/market.js";
+
+// Model an oversubscribed SOL launch. Four preconditions and two postconditions
+// bracket the ATA creation (if needed) and the receipt payment.
+function receiptRequest(version,kind="claim",change=()=>{}) {
+  const {request,events}=setup();
+  const program=Keypair.generate().publicKey,key=Keypair.generate().publicKey;
+  const mint=Keypair.generate().publicKey,contributor=payer.publicKey;
+  const [,bump]=L.authority(key,program);
+  const base={program,L:{key,bump,mint,vault:Keypair.generate().publicKey,quote:0},receipt:other.publicKey,contributor};
+  const payment=kind==="refund"?L.refund(base):L.claim({...base,tokenAccount:L.ata(contributor,mint)});
+  const instructions=[payment];
+  if(kind==="claim"){
+    const ata=createAta({payer:String(contributor),owner:String(contributor),mint:String(mint),tokenProgram:String(L.TOKEN)});
+    instructions.unshift(new TransactionInstruction({programId:new PublicKey(ata.programId),data:Buffer.from(ata.data),
+      keys:ata.keys.map(k=>({...k,pubkey:new PublicKey(k.pubkey)}))}));
+  }
+  const guard=(index,tag=6)=>new TransactionInstruction({programId:new PublicKey(LIGHTHOUSE),data:Buffer.from([tag,4,0,0]),
+    keys:[{pubkey:payment.keys[index].pubkey,isWritable:false,isSigner:false}]});
+  const fresh=String(Keypair.generate().publicKey);
+  const signed=request.sign;
+  let result;
+  Object.assign(request,{instructions,receiptProgram:String(program),feature:{supportedTransactionVersions:[version]},
+    sign:async()=>{
+      const edited=kind==="refund"?[payment]:[guard(4,10),guard(1),guard(0),guard(3),...instructions,guard(2),guard(3,10)];
+      change(payment,edited);
+      const input=new TransactionMessage({payerKey:contributor,instructions:edited,recentBlockhash:fresh});
+      const wire=version===1?stampV1(buildV1(contributor,edited,0,1400000),fresh):
+        new VersionedTransaction(version===0?input.compileToV0Message():input.compileToLegacyMessage()).serialize();
+      result=await signed(wire);
+      return result;
+    }});
+  const simulate=request.connection.simulateTransaction;
+  request.connection.simulateTransaction=async(packet,options)=>{
+    const bytes=packet.serialize(),tx=version===1?inspectV1(bytes):VersionedTransaction.deserialize(bytes);
+    assert(tx.signatures.every(sig=>!sig.some(Boolean)));
+    assert.equal(version===1?tx.blockhash:tx.message.recentBlockhash,result?fresh:blockhash);
+    if(result) {
+      const message=b=>version===1?inspectV1(b).message:VersionedTransaction.deserialize(b).message.serialize();
+      assert.deepEqual(message(bytes),message(result));
+    }
+    return simulate(packet,options);
+  };
+  return {request,events,result:()=>result};
+}
+for(const version of ["legacy",0,1]){
+  for(const kind of ["claim","existing ATA","refund"])test(version+" "+kind+" rechecks a refreshed hash and preserves all wallet checks",async()=>{
+    const {request,events,result}=receiptRequest(version,kind);
+    const wire=await prepareLaunch(request);
+    assert.deepEqual(wire,result());
+    assert.deepEqual(events,["simulate","wallet","simulate"]);
+  });
+  test(version+" refreshed hash cannot hide altered payments, authority, permissions or an invalid blockhash",async()=>{
+    for(const change of [
+      ix=>{ix.keys[3].pubkey=Keypair.generate().publicKey},
+      ix=>{ix.keys[5].isWritable=true},
+      ix=>{ix.data[0]=7},
+      (ix,all)=>{all.push(ix)},
+    ]){
+      const {request,events}=receiptRequest(version,"claim",change);
+      await assert.rejects(prepareLaunch(request),/changed/);
+      assert.deepEqual(events,["simulate","wallet"]);
+    }
+    for(const receiptProgram of [undefined,String(other.publicKey)]){
+      const {request}=receiptRequest(version);
+      await assert.rejects(prepareLaunch({...request,receiptProgram}),/changed the blockhash/);
+    }
+    const {request,events}=receiptRequest(version);
+    request.connection.simulateTransaction=async()=>({value:{err:events.includes("wallet")?"BlockhashNotFound":null}});
+    await assert.rejects(prepareLaunch(request),/blockhash expired/);
+    assert.deepEqual(events,["wallet"]);
+  });
+}

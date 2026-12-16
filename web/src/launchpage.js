@@ -1473,12 +1473,14 @@ export function launchPage(x) {
           ["Receipt",receipt],["Excess",fmt(amount,qd,qd)+" "+q],["Raise mint",mint],["You get back","0 "+q]],
           "The issuer fee takes all the excess. Claiming your sale tokens closes this receipt. Cancel to leave it open.") }));
       if (!(await x.confirmTx("Claim", [...facts,...(t.share.back?quoteRows(t.read.quoteInfo):[]),...(t.share.back&&!t.received?[["Excess withheld","The transfer fee consumes the entire excess of "+fmt(t.share.back,qd)+" "+q+". Claiming closes this receipt."]]:[]), ...tokenRows(t.read), ["You receive", `${fmt(receives(t.read,t.share.tokens), l.decimals) } ${sym(r)}`], ["And back", `${fmt(t.received, qd)} ${q}`], ["Receipt", "closed; its rent returns to you"]]))) return;
-      await send("Claim", t.ixs, [], c, true); await after();
+      if (!here() || w !== me()) return;
+      await send("Claim", t.ixs, [], c, true, null, {receiptProgram:t.read.program}); await after();
     });
     for (const b of document.querySelectorAll("[data-refund]")) b.onclick = (e) => runButton(e.target, async () => {
       const t = await build(LV.refundTx({ read: read(c), pin, address: r.address, wallet: w, receipt: b.dataset.refund, shown }));
       if (!(await x.confirmTx("Refund", [...facts,...quoteRows(t.read.quoteInfo), ["You receive", `${fmt(t.received, qd)} ${q} for this receipt after applicable transfer fees`], ["Receipt", "closed; its rent returns to you"]]))) return;
-      await send("Refund", t.ixs, [], c, true); await after();
+      if (!here() || w !== me()) return;
+      await send("Refund", t.ixs, [], c, true, null, {receiptProgram:t.read.program}); await after();
     });
     if ($("lTeam")) $("lTeam").onclick = (e) => runButton(e.target, async () => {
       if (!w) return askWallet();

@@ -27,8 +27,13 @@ export async function prepareLaunch(request) {
 }
 
 // A null result is possible only before requesting a signature.
-async function simulateAndSign({payer,instructions,extra=[],alt,feature,connection,sign,current,reviewFee,preferV0=false,progress=()=>{}},blockhash) {
+async function simulateAndSign({payer,instructions,extra=[],alt,feature,connection,sign,current,reviewFee,receiptProgram,preferV0=false,progress=()=>{}},blockhash) {
   const budget=instructions.some(ix=>ix.programId.equals(ComputeBudgetProgram.programId));
+  // Only the verified contributor claim/refund builders opt in. Settlement
+  // and other sends rely on the blockhash they prepared before signing.
+  const last=instructions.at(-1);
+  const receipt=!!receiptProgram && !alt && !extra.length && String(last.programId)===receiptProgram &&
+    [5,6,7,8].includes(last.data[0]) && last.keys[2]?.pubkey.equals(payer);
   const v1=!preferV0 && !alt && !budget && supportsV1(feature);
   let packet, bytes, keys, message;
   if (v1) {
@@ -64,11 +69,12 @@ async function simulateAndSign({payer,instructions,extra=[],alt,feature,connecti
   progress();
   const out=await sign(Uint8Array.from(bytes));
   ensure(current(),stale);
-  return reviewWallet({original:bytes,returned:out,v1,extra,payer,tables:alt?[alt]:[],current,reviewFee,
+  return reviewWallet({original:bytes,returned:out,v1,extra,payer,tables:alt?[alt]:[],current,reviewFee,receipt,
     simulate:async probe=>{
       let check;
       try { check=await connection.simulateTransaction(probe,{sigVerify:false,commitment:"confirmed"}); }
       catch { throw Error("Unable to recheck the wallet’s changes. Nothing was sent."); }
+      ensure(check?.value?.err !== "BlockhashNotFound","The wallet’s blockhash expired or is too new. Wait a few seconds and retry. Nothing was sent.");
       ensure(check?.value?.err === null,"The transaction with wallet checks failed simulation. Nothing was sent.");
     }});
 }

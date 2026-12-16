@@ -61,20 +61,28 @@ function describe(wire, v1, tables) {
       check(!signer && !writable && (key === LIGHTHOUSE ? guards : seen.size));
     else roles.push([key,signer,writable]);
   }
-  const terms = JSON.stringify([names[0],roles.sort(),calls,heap,
-    v1 ? info.blockhash : m.recentBlockhash, v1 ? [] : m.addressTableLookups]);
+  const blockhash = v1 ? info.blockhash : m.recentBlockhash;
+  const permissions = JSON.stringify([names[0],roles.sort(),v1 ? [] : m.addressTableLookups]);
+  const terms = JSON.stringify(calls);
   const fee = v1 ? info.priorityFee : (price * BigInt(units ?? 1400000) + 999999n) / 1000000n;
-  return {message,signerKeys,signatures:info.signatures,terms,guards,fee,units,version:v1 ? 1 : m.version};
+  return {message,signerKeys,signatures:info.signatures,terms,permissions,heap,blockhash,guards,fee,units,version:v1 ? 1 : m.version};
 }
 
-export async function reviewWallet({original,returned,v1=false,extra=[],payer,tables=[],current,simulate,reviewFee}) {
+export async function reviewWallet({original,returned,v1=false,extra=[],payer,tables=[],current,simulate,reviewFee,receipt=false}) {
   const wire = Uint8Array.from(returned);
   check(wire.length <= (v1 ? V1_MAX_SIZE : 1232), "Wallet checks exceed the transaction size limit. Nothing was sent.");
   const before = describe(original,v1,tables);
   const after = describe(wire,v1,tables);
   const {message,signatures,signerKeys} = after;
-  check(!before.guards && before.terms === after.terms &&
-    (before.version === after.version || (before.version === "legacy" && after.version === 0)));
+  check(before.version === after.version || (before.version === "legacy" && after.version === 0),
+    "The wallet changed the transaction format. Nothing was sent.");
+  check(!before.guards && before.terms === after.terms, "The wallet changed the transaction instructions. Nothing was sent.");
+  check(before.permissions === after.permissions, "The wallet changed an account or its permissions. Nothing was sent.");
+  check(before.heap === after.heap, "The wallet changed the program heap size. Nothing was sent.");
+  // A refreshed hash changes the signed message and therefore always goes
+  // through the exact, unsigned simulation below. Never substitute a hash.
+  check(before.blockhash === after.blockhash || (receipt && !extra.length && !tables.length && signerKeys.length === 1),
+    "The wallet changed the blockhash. Review the transaction again. Nothing was sent.");
   check(signerKeys[0].equals(payer) && signerKeys.length === extra.length+1 &&
     signerKeys.slice(1).every(key => extra.some(k => k.publicKey.equals(key))) &&
     signatures.slice(1).every(sig => !sig.some(Boolean)));
