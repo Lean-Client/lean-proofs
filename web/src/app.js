@@ -1250,7 +1250,7 @@ function renderProgram() {
     : current.some(x => x.subject === "bytecode") ? "Only bytecode proofs cover instructions in the matching build."
     : "These Directory statements do not establish what the deployed instructions do.";
   // what the code depends on from outside: the programs its build names, the mints named for it
-  const d = p.depends, frz = (x) => (x == null ? '<span class="note">not read yet</span>' : x === "frozen" ? '<span class="good">frozen</span>' : x === "upgradeable" ? '<span class="bad">upgradeable</span>' : `<span class="warn">${esc(x)}</span>`);
+  const d = p.depends, frz = (x, core) => (x == null ? '<span class="note">not read yet</span>' : x === "frozen" ? '<span class="good">frozen</span>' : x === "upgradeable" ? `<span class="${core ? "note" : "bad"}">upgradeable</span>` : `<span class="warn">${esc(x)}</span>`);
   const mintRow = (m) => {
     if (!m.program) return `<tr><td>${acctOn(c, m.address)}</td><td colspan="3"><span class="note">${m.read_at ? "no longer a token mint" : "not read yet"}</span></td></tr>`;
     const flags = [m.freeze_authority ? `<span class="bad">Freeze authority ${acctOn(c, m.freeze_authority)}: it can freeze any account holding this token, a vault included.</span>` : `<span class="good">No freeze authority.</span>`,
@@ -1263,8 +1263,8 @@ function renderProgram() {
       <h3><span class="tag">programs</span>Named in the code</h3>
       ${!d || d.cpi == null ? `<p class="note">The code has not been scanned yet.</p>` : `<p class="note">${d.cpi ? "The code makes cross-program calls." : "No cross-program call was found in the code."} ${d.calls.length ? "Addresses of known programs found among its constants:" : "No known program's address was found among its constants."}</p>
         ${d.calls.length ? `<table class="t"><thead><tr><th>program</th><th>can its code change?</th><th class="hide-s">read</th></tr></thead><tbody>${d.calls.map((x) => `<tr><td>${x.listed ? `<a href="/p/${esc(x.address)}/${esc(c)}"><code>${short(x.address)}</code></a>` : acctOn(c, x.address)}${x.known_as ? ` <small class="note">${esc(x.known_as)}</small>` : ""}</td>
-          <td>${frz(x.frozen)}${x.authority ? ` by ${acctOn(c, x.authority)}` : ""}</td><td class="hide-s"><small class="note">${x.read_at ? rel(x.read_at) : "–"}</small></td></tr>`).join("")}</tbody></table>` : ""}
-        <p class="note">This is a scan for the addresses of well-known and listed programs, not a proof: a program can also compute an address while it runs. What a proof assumes about calls is in its statement.</p>`}
+          <td>${frz(x.frozen, x.core_token)}${x.authority ? ` by ${acctOn(c, x.authority)}` : ""}</td><td class="hide-s"><small class="note">${x.read_at ? rel(x.read_at) : "–"}</small></td></tr>`).join("")}</tbody></table>` : ""}
+        <p class="note">A program may use an address to check account ownership or compute it at runtime. The scan only detects contiguous address bytes. SPL Token, Token-2022 and the associated token program are listed here with their upgrade status and excluded from the general upgrade warning.</p>`}
       <h3 style="margin-top:8px"><span class="tag">tokens</span>Mints named for this program</h3>
       ${d?.mints?.length ? `<table class="t"><thead><tr><th>mint</th><th>who controls it</th><th class="hide-s">read</th></tr></thead><tbody>${d.mints.map(mintRow).join("")}</tbody></table>` : `<p class="note">No mint has been named.</p>`}
       <p class="note">Anyone can add a mint. The list may be incomplete, and the directory cannot confirm that the program uses every mint listed.</p>

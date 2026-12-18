@@ -1572,7 +1572,9 @@ page also reads and shows, as chain facts with their time:
   cross-program calls (the system call's symbol or number), and which addresses of well-known programs (SPL Token,
   Token-2022, the associated-token program, Memo, Stake, Metaplex metadata) and of other listed programs appear
   among its bytes. Each one found is read like a listed program (frozen, upgradeable and by whom, unknown). A
-  frozen program that names upgradeable code carries the warning `names_upgradeable_program` on its row.
+  row carries `names_upgradeable_program` for upgradeable dependencies except the exact SPL Token, Token-2022
+  and associated token program addresses. Those addresses may also appear in ownership checks. The table
+  still shows each one's observed upgrade status and authority.
 * **Token mints.** For a mint named for the program (`POST /api/programs/:address/mints`, by anyone): its mint
   authority, its freeze authority (which can freeze a vault holding the token: shown as a red flag), its token
   program, and under Token-2022 its extensions, the ones that let someone else take, block or shrink a holding

@@ -12,11 +12,15 @@
 // or README, not what a package calls itself. A tier is computed from accounts this backend read itself and from
 // records the checker signed, and from nothing else.
 
+import { TOKEN, TOKEN_2022, ATA } from "../web/src/market.js";
 import { proofSubject } from "../web/src/proofSubject.js";
 import { readProgram, digest, digestsMatch, scanBuild, parseMint, WELL_KNOWN, RISKY_EXTENSIONS } from "./programdata.mjs";
 
 export const CLUSTERS = ["mainnet-beta", "devnet"];
 export const TIERS = ["pure", "frozen_partly", "proven_upgradeable", "listed"];
+// Recognize only these program addresses. A constant may be used to check
+// account ownership even when the program never invokes that dependency.
+const CORE_TOKEN_PROGRAMS = new Set([TOKEN, TOKEN_2022, ATA]);
 const BAD = /^(TRIVIAL|REFUTED)\b/;
 
 // ------------------------------------------------------------------ texts a lister gives
@@ -254,12 +258,12 @@ export function createDirectory(ctx) {
     // what the code depends on from outside (§9.9): the programs its build names, the mints named for it
     const calls = (f?.scan?.names || []).map((a) => {
       const own = facts.get(keyOf(p.cluster, a)), x = own && programs.has(keyOf(p.cluster, a)) ? own : aux.get(`program:${p.cluster}:${a}`);
-      return { address: a, known_as: WELL_KNOWN[a] ?? null, listed: programs.has(keyOf(p.cluster, a)), frozen: x ? (x.program === false ? "unknown" : x.frozen) : null, authority: x?.authority ?? null, read_at: x?.read_at ?? null };
+      return { address: a, known_as: WELL_KNOWN[a] ?? null, core_token: CORE_TOKEN_PROGRAMS.has(a), listed: programs.has(keyOf(p.cluster, a)), frozen: x ? (x.program === false ? "unknown" : x.frozen) : null, authority: x?.authority ?? null, read_at: x?.read_at ?? null };
     });
     const named = (mints.get(key) || []).map((m) => { const x = aux.get(`mint:${p.cluster}:${m}`); return { address: m, read_at: x?.read_at ?? null, ...(x?.mint ? { ...x.mint, risky_extensions: x.mint.extensions.filter((e) => RISKY_EXTENSIONS.includes(e)) } : { program: null }) }; });
     // red flags decided from the chain alone; they are shown on the row and do not move the tier (§9.9)
     const warnings = [];
-    if (calls.some((c) => c.frozen === "upgradeable")) warnings.push("names_upgradeable_program");
+    if (calls.some((c) => c.frozen === "upgradeable" && !c.core_token)) warnings.push("names_upgradeable_program");
     if (calls.some((c) => c.frozen === "unknown" || c.frozen === "closed")) warnings.push("names_program_of_unknown_state");
     if (t.adapters_differ) warnings.push("slots_with_different_adapters");
     const open = bounties.filter((b) => b.state === "open");

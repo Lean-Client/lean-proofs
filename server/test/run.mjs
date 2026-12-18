@@ -914,9 +914,10 @@ try {
       && p3.files.map((x) => x.path).join() === "Bounty.lean,Bounty/Adapter.lean" && /stakeVault := 3/.test(p3.files[1].text) && p3.files[1].sha256.length === 64);
     // what the frozen farm depends on, read from the chain
     const dep = await until(async () => { const d = (await one(farm)).program.depends; return d.calls.length === 2 && d.calls.every((c) => c.frozen) ? d : null; });
-    check("depends: the farm's build makes cross-program calls and names SPL Token (frozen) and Token-2022 (upgradeable, with its authority); the row carries that as a warning and stays pure", !!dep && dep.cpi === true
+    check("depends: the farm's build makes cross-program calls and names SPL Token (frozen) and Token-2022 (upgradeable, with its authority); core token dependencies are listed neutrally", !!dep && dep.cpi === true
       && dep.calls.find((c) => c.address === TOKEN).frozen === "frozen" && dep.calls.find((c) => c.address === M.TOKEN_2022).frozen === "upgradeable" && dep.calls.find((c) => c.address === M.TOKEN_2022).authority === addr("token-2022-authority")
-      && dep.calls[0].known_as === "SPL Token" && (await one(farm)).program.warnings.join() === "names_upgradeable_program" && (await one(farm)).program.tier === "pure" && !!(await until(async () => (await rows())[0].warnings.join() === "names_upgradeable_program")));
+      && dep.calls[0].known_as === "SPL Token" && dep.calls.every(c => c.core_token)
+      && !(await one(farm)).program.warnings.length && (await one(farm)).program.tier === "pure" && !(await rows())[0].warnings.length);
     const addMint = (a, b) => api(h, `/api/programs/${a}/mints`, { method: "POST", headers: { "Content-Type": "application/json", "X-Real-IP": `198.51.99.${++ipn & 255}` }, body: JSON.stringify(b) });
     const m1 = await addMint(farm, { cluster: "devnet", mint: addr("stake-mint") }), m2 = await addMint(farm, { cluster: "devnet", mint: addr("reward-mint") });
     check("mints: a mint named for a program is read: its freeze authority, its mint authority, the token program; twice is once", m1.status === 200 && m2.status === 200 && m2.json.program.depends.mints.length === 2
@@ -924,7 +925,7 @@ try {
       && (await addMint(farm, { cluster: "devnet", mint: addr("stake-mint") })).json.already === true && (await one(farm)).program.depends.mints.length === 2);
     check("mints: a wallet, a program, a token account are not mints (400); a program that is not listed has none (404)", (await addMint(farm, { cluster: "devnet", mint: addr("sponsor-1") })).status === 400 && (await addMint(farm, { cluster: "devnet", mint: farm })).status === 400
       && (await addMint(farm, { cluster: "devnet", mint: h.leanAcct })).status === 400 && (await addMint(addr("nobody"), { cluster: "devnet", mint: addr("stake-mint") })).status === 404 && (await addMint(farm, { cluster: "devnet", mint: "x" })).status === 400);
-    check("mints: naming a mint moves no tier and puts no warning on the row (that the program uses it is the namer's word)", (await one(farm)).program.tier === "pure" && (await one(farm)).program.warnings.join() === "names_upgradeable_program");
+    check("mints: naming a mint moves no tier and puts no warning on the row (that the program uses it is the namer's word)", (await one(farm)).program.tier === "pure" && !(await one(farm)).program.warnings.length);
     const ad = await one(amm);
     check("program page: an address listed on both clusters: mainnet by default, the other named; ?cluster= picks", ad.program.cluster === "mainnet-beta" && ad.also.join() === "devnet" && (await one(amm, "devnet")).program.cluster === "devnet" && (await one(amm, "devnet")).program.properties[0].title === "A swap never lowers k"
       && (await one(amm, "devnet")).program.properties[0].subject === "custom" && (await one(amm, "devnet")).program.properties[0].slot === null && (await one(amm, "devnet")).program.properties[0].flags.join() === "UNMODELLED_SYSCALL:0x9377323c,NO_SANITY");
