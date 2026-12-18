@@ -1,5 +1,10 @@
 // Small shared UI elements. Icon names are internal, never supplied by a program or wallet.
 const paths = {
+  star: '<path d="m12 2.7 2.86 6.06 6.7.82-4.96 4.7 1.26 6.74L12 17.7l-5.86 3.32 1.26-6.74-4.96-4.7 6.7-.82Z"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 14h2m3 0h2m-7 3h2"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/>',
+  list: '<path d="M8 5h13M8 12h13M8 19h13M3 5h.5M3 12h.5M3 19h.5"/>',
+  sort: '<path d="M8 20V4L4 8m12-4v16l4-4"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.9"/><path d="m16 16 5 5"/>',
   plus: '<path d="M12 4v16M4 12h16"/>',
   book: '<path d="M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14"/>',

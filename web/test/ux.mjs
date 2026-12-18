@@ -283,7 +283,7 @@ try {
     assert.equal(hard[2],"95 SOL");
     assert.equal(hard[4],"5 SOL");
     await p.press("#ecRange","Home");
-    assert.match(await p.innerText("#ecStatus"), /full refund/);
+    assert.match(await p.innerText("#ecStatus"), /Below the soft cap.*request a refund and the pool stays closed/);
     assert.equal((await values())[0],"0");
     await p.press("#ecRange","End");
     assert.equal((await values())[5],"25 SOL");

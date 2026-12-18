@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { publicLink, assetUrls, projectRef, projectUri, displayFields, readProject, verifyMetadata } from "../src/project.js";
+import { publicLink, assetUrls, projectRef, projectUri, displayFields, readProject, verifyMetadata, hydrateBadges } from "../src/project.js";
 import { emptyProject, fields, projectProblem } from "../src/projectForm.js";
 import { encodeProfile, decodeLaunch } from "../src/launch.js";
 import { namedMint } from "../../server/test/launchworld.mjs";
@@ -110,4 +110,58 @@ import {publishProject} from "../src/projectForm.js";
     draft.description="Changed";
     await assert.rejects(run(),/gateways/);
   } finally {delete globalThis.Image;delete globalThis.location;}
+}
+
+// Card artwork can use our verified raw CID mirror immediately. Exercise
+// hydration without the network, including the normal path for creators.
+{
+  const original = globalThis.fetch;
+  const requests = [], images = [];
+  const [a,b,c,d,art] = await Promise.all(["a","b","c","d","artwork"].map(x => rawId(Buffer.from(x))));
+  const gateway = id => assetUrls("ipfs://" + id)[0];
+  let failMirror = false;
+  globalThis.fetch = async (url,opts) => {
+    requests.push(url);
+    assert.equal(opts.credentials,"omit");
+    assert.equal(opts.referrerPolicy,"no-referrer");
+    if (failMirror && url === publicRead(d)) return new Response(null,{status:429});
+    return Response.json({image:gateway(art)});
+  };
+  globalThis.Image = class {
+    set src(url) {
+      images.push(url);
+      this.naturalWidth=this.naturalHeight=32;
+      queueMicrotask(() => failMirror && url === publicRead(art) ? this.onerror() : this.onload());
+    }
+    removeAttribute() {}
+  };
+  const paint = async uris => {
+    requests.length = images.length = 0;
+    const cards = uris.map(tokenUri => ({
+      isConnected:true, dataset:{tokenUri}, classList:{contains:()=>false},
+      closest:selector => selector === "#lResults", replaceChildren(image) { this.image = image; }
+    }));
+    hydrateBadges({querySelectorAll:()=>cards});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert(cards.every(card=>card.image));
+    for (const card of cards) card.isConnected=false;
+  };
+  try {
+    await paint([gateway(a),"ipfs://"+b,gateway(c)]);
+    // Node has no IntersectionObserver, so the fallback queue processes
+    // these three badges in reverse order.
+    assert.deepEqual(requests,[publicRead(c),publicRead(b),gateway(a)]);
+    assert.deepEqual(images.sort(),[publicRead(art),publicRead(art),gateway(art)].sort());
+    failMirror=true;
+    await paint([gateway(d)]);
+    assert.deepEqual(requests,[publicRead(d),gateway(d)]);
+    assert.deepEqual(images,[publicRead(art),gateway(art)]);
+    const custom = "https://example.org/file?cid=" + d;
+    await paint([custom]);
+    assert.deepEqual(requests,[custom]);
+    requests.length = images.length = 0;
+    await verifyMetadata(gateway(a),{requireImage:true});
+    assert.deepEqual(requests,[gateway(a)]);
+    assert.deepEqual(images,[gateway(art)]);
+  } finally {globalThis.fetch=original;delete globalThis.Image;}
 }

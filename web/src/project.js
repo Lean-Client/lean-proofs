@@ -114,13 +114,20 @@ async function jsonBody(response) {
   } finally { await reader.cancel().catch(() => {}); }
 }
 const cache = new Map();
-async function resolve(uri, request, pinnedDocument) {
+// Prioritize the existing, hash-checked read endpoint for visible listing
+// badges. Only reorder an existing mirror, never proxy arbitrary token URLs.
+function listingUrls(urls, preferMirror) {
+  if (!preferMirror || !urls || urls.length < 2) return urls;
+  const mirror = urls.find(url => url === publicRead(new URL(url).searchParams.get("cid")));
+  return mirror ? [mirror, ...urls.filter(url => url !== mirror)] : urls;
+}
+async function resolve(uri, request, pinnedDocument, preferMirror) {
   const list = assetUrls(uri);
   if (!list.length) throw Error("Use a public HTTPS, IPFS or Arweave metadata file.");
   if (/\.(?:png|jpe?g|webp|gif)(?:[?#]|$)/i.test(list[0])) return { urls: list, direct: true };
   // A matched upload can use the exact document after public Pinata and
   // our independent read path both fail. Existing URLs use all gateways.
-  for (const url of pinnedDocument ? list.slice(0,2) : list) {
+  for (const url of pinnedDocument ? list.slice(0,2) : listingUrls(list, preferMirror)) {
     const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 4800);
     try {
       // Public gateways commonly redirect a CID to a per-file subdomain.
@@ -143,11 +150,11 @@ async function resolve(uri, request, pinnedDocument) {
   if (pinnedDocument) return {...displayFields(pinnedDocument,uri),byContentId:true};
   throw Error("The project JSON could not be read. Check public access and browser permissions, then retry.");
 }
-export function readProject(uri, { fresh = false, request = fetch, pinnedDocument = null } = {}) {
+export function readProject(uri, { fresh = false, request = fetch, pinnedDocument = null, preferMirror = false } = {}) {
   if (pinnedDocument) return resolve(uri,request,pinnedDocument);
   const saved = cache.get(uri);
   if (!fresh && saved && saved.until > Date.now()) return saved.promise;
-  const promise = resolve(uri, request);
+  const promise = resolve(uri, request, null, !fresh && preferMirror);
   if (cache.size >= 160) cache.delete(cache.keys().next().value);
   cache.set(uri, { promise, until: Date.now() + 180000 });
   promise.catch(() => { if (cache.get(uri)?.promise === promise) cache.delete(uri); });
@@ -207,25 +214,27 @@ export function drawProject(el, info, label = "From the project") {
   if (!el.hidden) el.append(title, ...(text.textContent ? [text] : []), ...(links.childElementCount ? [links] : []));
 }
 
-async function fillBadge(el) {
+async function fillBadge(el, preferMirror) {
   if (!el.isConnected) return;
   const { tokenUri, project, localArt } = el.dataset;
   const detail = el.classList.contains("big") ? document.getElementById("projectDetails") : null;
   const ref = projectUri(project);
-  const override = ref ? await readProject(ref).catch(() => null) : null;
+  const read = uri => readProject(uri, { preferMirror }).catch(() => null);
+  const art = urls => loadArt(listingUrls(urls, preferMirror));
+  const override = ref ? await read(ref) : null;
   if (!el.isConnected) return;
   const standard = tokenUri && !localArt && (!override || project.startsWith("LLD1:"))
-    ? await readProject(tokenUri).catch(() => null) : null;
+    ? await read(tokenUri) : null;
   if (!el.isConnected) return;
   const info = override || standard;
   if (info && detail?.isConnected) drawProject(detail, info, override ? "From the Fair Launch creator" : "From the token metadata");
   const overrideImage = override && project.startsWith("LLP1:");
   const urls = localArt ? [localArt] : overrideImage ? override.urls : standard?.urls;
-  let image = urls?.length ? await loadArt(urls) : null;
+  let image = urls?.length ? await art(urls) : null;
   // A broken presale image should not hide a working token image.
   if (!image && el.isConnected && overrideImage && tokenUri && !localArt) {
-    const backup = await readProject(tokenUri).catch(() => null);
-    if (backup?.urls?.length && el.isConnected) image = await loadArt(backup.urls);
+    const backup = await read(tokenUri);
+    if (backup?.urls?.length && el.isConnected) image = await art(backup.urls);
   }
   if (image && el.isConnected) el.replaceChildren(image);
 }
@@ -236,8 +245,11 @@ function drain() {
   while (active < 5 && queue.length) {
     const el = queue.shift();
     if (!el.isConnected) continue;
+    // The mirror admits two simultaneous reads per client. Other badges
+    // keep loading directly from public gateways without waiting in line.
+    const preferMirror = active < 2 && !!el.closest("#lResults");
     active++;
-    fillBadge(el).catch(() => {}).finally(() => { active--; drain(); });
+    fillBadge(el, preferMirror).catch(() => {}).finally(() => { active--; drain(); });
   }
 }
 const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(entries => {

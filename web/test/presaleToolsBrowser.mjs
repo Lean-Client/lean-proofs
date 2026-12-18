@@ -32,6 +32,19 @@ const cancelled = make("ended","OTHER","Alto",now-400000,3,creator);
 // Reverse schedule order in the feed to check that featured cards are sorted.
 const later = make("later","FRSH","Fresh",now+172800,1,addr("later"));
 const ids = [later.launch,live.launch,upcoming.launch,cancelled.launch];
+// Only the collection scenario exposes these accounts in discovery. Include
+// another wallet's receipt to ensure the panel counts only this user's share.
+const ended = (name, finalized) => addLaunch(world, {
+  name, program, token:{name,symbol:finalized?"POOL":"BACK",decimals:6},
+  receipts:finalized ? [{contributor:user,amount:SOL},{contributor:creator,amount:19n*SOL}] :
+    [{contributor:user,amount:2n*SOL}],
+  l:{announced:now-200000,start:now-100000,end:now-2000,deadline:now+170800,
+    state:finalized?L.FINALIZED:L.ANNOUNCED,soft:5n*SOL,hard:10n*SOL,
+    raised:finalized?20n*SOL:2n*SOL,used:finalized?10n*SOL:0n,
+    ...(finalized?{opened:now-1000,pool:addr("completed pool")}:{}),
+    poolBps:9500,venue:1,table:[{kind:1,amount:100000000000n},{kind:2,amount:95000000000n}]}
+});
+const completed=ended("Completed",true), missed=ended("Missed",false);
 function fixturePin(name) {
   const program=addr(name), code=Buffer.from("fixture "+name);
   setProgram(world,program,{so:code,pad:4});
@@ -172,6 +185,10 @@ try {
     tab.on("pageerror",e=>errors.push(e.message));
     await tab.addInitScript(f=>{
       window.fixture=f;
+      if (sessionStorage.getItem("collectibles")) for (const sale of f.collectibles) {
+        f.ids.push(sale.launch);
+        f.receipts.push(...sale.receipts);
+      }
       if (sessionStorage.getItem("published")) {
         const all=sessionStorage.getItem("published")==="all";
         if(all) f.pins["mainnet-beta"]=f.legacy;
@@ -191,7 +208,7 @@ try {
         f.ids.push(f.pending.launch);
         f.receipts.push(...f.pending.receipts);
       }
-    },{accounts,pins,ids,browseFeed,receipts:live.receipts,user,base,legacy,scheduled,pending,capped,ready,almost,dlmmPin,nativePin,nativeCap,native,creatorBuilds,splitBuild,instantBuilds,quoteBuilds,extendedPin});
+    },{accounts,pins,ids,browseFeed,receipts:live.receipts,collectibles:[completed,missed],user,base,legacy,scheduled,pending,capped,ready,almost,dlmmPin,nativePin,nativeCap,native,creatorBuilds,splitBuild,instantBuilds,quoteBuilds,extendedPin});
     const origin="https://launch.example.test";
     let fxCalls=0,fxAge=0;
     const fx={quotes:{
@@ -235,6 +252,17 @@ try {
     assert.equal(fxCalls,1,"All listing cards share a price request");
     assert.equal(await tab.locator(".lcard .fl-fdv").count(),3,"Cancelled sales have no opening cap");
     await fit("list");
+    const view=mode=>tab.locator('[data-layout="'+mode+'"]');
+    await view("list").click();
+    assert.equal(await view("list").getAttribute("aria-pressed"),"true");
+    assert.equal(await tab.locator("#lResults").getAttribute("data-density"),"list");
+    assert.equal(await tab.locator(".lcard").count(),4);
+    assert.equal(await tab.locator(".mint-caution").count(),3,"Compact view preserves mint warnings");
+    await fit("compact");
+    await go("/");
+    assert.equal(await view("list").getAttribute("aria-pressed"),"true","Remember the selected layout");
+    await view("grid").click();
+    assert.equal(await view("grid").getAttribute("aria-pressed"),"true");
     if(width===320 || width===1344){
       // Simulate a slow pair of nodes. Cards appear and remain searchable
       // before either direct reader responds. The index cannot attest code.
@@ -276,6 +304,12 @@ try {
     await tab.click('[data-stage="notice"]');
     assert.equal(await tab.locator(".fl-feature").count(),0);
     assert.equal(await tab.locator(".lcard").count(),2);
+    const firstLink=()=>tab.locator(".lcard").first().getAttribute("href");
+    assert((await firstLink()).includes(upcoming.launch));
+    await tab.selectOption("#lOrder","new");
+    assert((await firstLink()).includes(later.launch),"Newest announcement first");
+    await tab.selectOption("#lOrder","schedule");
+    assert((await firstLink()).includes(upcoming.launch),"Soonest opening first");
     await tab.fill("#lFind input","Fresh");
     assert.equal(await tab.locator(".lcard").count(),1);
     assert((await tab.locator(".lcard").getAttribute("href")).includes(later.launch));
@@ -283,6 +317,7 @@ try {
     await tab.click('[data-stage=""]');
     assert.equal(await tab.locator(".fl-feature").count(),2);
     await tab.locator('[data-follow="'+upcoming.launch+'"]').click();
+    assert.equal(await tab.innerText('[data-stage="following"] .phase-total'),"1");
     await tab.locator('[data-stage="following"]').click();
     assert.equal(await tab.locator(".lcard").count(),1);
     const [download] = await Promise.all([tab.waitForEvent("download"),tab.locator("[data-calendar]").click()]);
@@ -356,6 +391,27 @@ try {
       await tab.click("#lReadAgain");
       await tab.waitForSelector(".lmine");
       assert.equal(await tab.locator("#lReadAgain").count(),0);
+    }
+    if ([320,375,1344].includes(width)) {
+      await tab.evaluate(()=>{sessionStorage.setItem("collectibles","1");sessionStorage.removeItem("connected");});
+      await go("/");
+      const rows=tab.locator("#lCollect .collect-row");
+      assert.equal(await rows.count(),0);
+      assert.equal(await tab.locator(`.lcard[href="https://leanclient.app/?t=${completed.mint}#token"]`).count(),1);
+      assert.equal(await tab.locator(`.lcard[href="${base}/${missed.launch}"]`).count(),1);
+      await tab.click("#lCollectConnect");
+      await rows.first().waitFor();
+      assert.equal(await rows.count(),2);
+      await fit("claims and refunds");
+      for (const [sale,action,expected] of [[completed,"claim",/5,000 POOL \+ 0\.5 SOL/],[missed,"refund",/2 SOL/]]) {
+        const path="/"+sale.launch+"?collect=1";
+        const row=tab.locator(`#lCollect .collect-row[href="${base}${path}"]`);
+        assert.match(await row.innerText(),expected);
+        await row.click();
+        await tab.waitForSelector(`[data-${action}="${sale.receipts[0]}"]:focus`);
+        await go("/");
+      }
+      await tab.evaluate(()=>sessionStorage.removeItem("collectibles"));
     }
     await go("/new");
     assert.equal(await tab.innerText(".wizard-head h1"),"Create a Fair Launch");
@@ -529,6 +585,11 @@ try {
     await tab.fill("#wWalletCap","1");
     await tab.waitForSelector(".w-preview-only"); // Capped release has a different pin.
     await tab.evaluate(()=>sessionStorage.setItem("published","all"));
+    await go("/");
+    await tab.selectOption("#lOrder","funded");
+    await tab.click('[data-stage="open"]');
+    assert((await firstLink()).includes(almost.launch),"Highest fraction of the cap first");
+    await fit("funding sort");
     await go("/check");
     const groups=tab.locator("#checkRows .launch-releases");
     assert.equal(await groups.count(),2);
