@@ -168,7 +168,7 @@ try {
   check("indexer: live reward (SOL escrow above base, with the top-up; $LEAN vault balance)", by[h.B.counter].reward === "3000000000" && by[h.B.vault].reward === "250000000000" && by[h.B.amm].reward === "10000000000");
   check("indexer: a closed bounty from the program's own transactions (reward, how)", by[h.B.deposit].reward === "1000000000" && by[h.B.deposit].submissions === 1);
   check("indexer: listing minimum (0.02 SOL is not listed)", by[h.B.zero].listed === false && by[h.B.counter].listed === true);
-  check("indexer: statement kind labels (bytecode for a pinned build, model otherwise)", by[h.B.counter].statement.subject === "bytecode" && by[h.B.vault].statement.subject === "model" && by[h.B.zero].statement.flags.includes("TRIVIAL"));
+  check("indexer: attaching a build without a standard tag keeps a custom subject", by[h.B.counter].statement.subject === "custom" && by[h.B.vault].statement.subject === "model" && by[h.B.zero].statement.flags.includes("TRIVIAL"));
   const d = (await api(h, `/api/bounties/${h.B.counter}`)).json;
   check("detail: submissions with index, payee, commitment and status (lapsed, rejected, committed)", JSON.stringify(d.submission_list.map((s) => [s.index, s.status])) === '[[0,"lapsed"],[1,"rejected"],[2,"committed"]]'
     && d.submission_list[2].payee === h.subs["counter:2"].payee && d.submission_list[2].commitment === h.subs["counter:2"].commitment);
@@ -833,7 +833,7 @@ try {
       && PD.parseMint({ owner: TOKEN, data: un }) === null && PD.parseMint(null) === null;
   })());
   check("tier: slot levels and counts", JSON.stringify(tier("frozen", [pr("P1"), pr("P2", { subject: "model", build: null }), pr("P2", { build: "stale" }), pr(null)]).slots) === '{"P1":"bytecode","P2":"model","P3":null,"P4":null,"P5":null}'
-    && JSON.stringify(tier("frozen", [pr("P1"), pr("P2", { subject: "model", build: null }), pr("P2", { build: "stale" }), pr(null, { flags: ["TRIVIAL"] })]).counts) === '{"slots_bytecode":1,"slots_source":0,"slots":2,"bytecode":1,"source":0,"model":1,"flagged":1,"stale":1}');
+    && JSON.stringify(tier("frozen", [pr("P1"), pr("P2", { subject: "model", build: null }), pr("P2", { build: "stale" }), pr(null, { flags: ["TRIVIAL"] })]).counts) === '{"slots_bytecode":1,"slots_source":0,"slots":2,"bytecode":1,"source":0,"model":1,"custom":0,"flagged":1,"stale":1}');
   const row = (address, frozen, props, extra = {}) => { const t = PG.tierOf({ frozen, properties: props }, SL); return { address, tier_rank: t.rank, counts: t.counts, escrow: { sol: "0", lean: "0" }, listed_at: 1, ...extra }; };
   const order = (rows) => rows.slice().sort(PG.compareRows).map((r) => r.address).join();
   check("order: by tier first; a pure program with no bounty is above an upgradeable one with a large escrow", order([row("u", "upgradeable", all5, { escrow: { sol: "900000000000", lean: "0" } }), row("l", "frozen", [], { escrow: { sol: "999999999999999", lean: "0" } }), row("f", "frozen", all5.slice(2)), row("p", "frozen", all5)]) === "p,f,u,l");
@@ -896,8 +896,8 @@ try {
     check("facts: loader v2 is frozen; a closed program is closed", Old.facts.frozen === "frozen" && Old.facts.loader === "v2" && Cl.facts.frozen === "closed" && Cl.facts.code_sha256 === null);
     // properties and tiers
     check("tier: the frozen farm with P1..P7 proven of its bytecode is pure, first in the list", list[0].address === farm && F.tier === "pure" && F.build_match === "match" && SL7.every((s) => F.slots[s]?.level === "bytecode") && F.counts.properties === 7);
-    check("tier: the devnet AMM (one custom bytecode property, upgradeable) is proven but upgradeable; the counter (frozen, nothing proven, its pinned build on chain) is listed, unproven",
-      Ad.tier === "proven_upgradeable" && Ad.build_match === "match" && Ad.counts.bytecode === 1 && Ad.counts.slots === 0 && Cn.tier === "listed" && Cn.build_match === "match" && Cn.facts.frozen === "frozen" && Cn.counts.properties === 0);
+    check("tier: the devnet AMM (one custom property with a matching build, upgradeable) is proven but upgradeable; the counter (frozen, nothing proven, its pinned build on chain) is listed, unproven",
+      Ad.tier === "proven_upgradeable" && Ad.build_match === "match" && Ad.counts.bytecode === 0 && Ad.counts.model === 0 && Ad.counts.custom === 1 && Ad.counts.slots === 0 && Cn.tier === "listed" && Cn.build_match === "match" && Cn.facts.frozen === "frozen" && Cn.counts.properties === 0);
     check("tier: the mainnet program at the devnet AMM's address has none of its proofs or bounties (records are the market's cluster's)", Am.tier === "listed" && Am.counts.properties === 0 && Am.open_bounties === 0 && Am.build_match === "none" && Am.records_here === false);
     // the hostile lister: a well-known name on its own program moves nothing
     const hl = await post({ address: addr("closed-program"), cluster: "mainnet-beta", name: "Jupiter", description: "The leading aggregator. All five slots proven." });
@@ -927,7 +927,7 @@ try {
     check("mints: naming a mint moves no tier and puts no warning on the row (that the program uses it is the namer's word)", (await one(farm)).program.tier === "pure" && (await one(farm)).program.warnings.join() === "names_upgradeable_program");
     const ad = await one(amm);
     check("program page: an address listed on both clusters: mainnet by default, the other named; ?cluster= picks", ad.program.cluster === "mainnet-beta" && ad.also.join() === "devnet" && (await one(amm, "devnet")).program.cluster === "devnet" && (await one(amm, "devnet")).program.properties[0].title === "A swap never lowers k"
-      && (await one(amm, "devnet")).program.properties[0].slot === null && (await one(amm, "devnet")).program.properties[0].flags.join() === "UNMODELLED_SYSCALL:0x9377323c,NO_SANITY");
+      && (await one(amm, "devnet")).program.properties[0].subject === "custom" && (await one(amm, "devnet")).program.properties[0].slot === null && (await one(amm, "devnet")).program.properties[0].flags.join() === "UNMODELLED_SYSCALL:0x9377323c,NO_SANITY");
     // a package that names the standard without the checker's tag gets no slot
     {
       const w2 = await buildWorld(undefined, { farm: true }); void w2;

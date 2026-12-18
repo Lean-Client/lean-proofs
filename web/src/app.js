@@ -1,3 +1,4 @@
+import { proofSubject } from "./proofSubject.js";
 import { mountPolicy, releaseInfo, scheduledLaunchInfo } from "./policyUI.js";
 import { rankPrograms } from "./directoryCoverage.js";
 import { getDeployments, mountShare, markSnapshot } from "./directoryTools.js";
@@ -119,6 +120,7 @@ const acctLink = (a) => (a ? `<a href="${explorer("account", a)}" target="_blank
 const txLink = (s, text = "tx") => (s ? `<a href="${explorer("tx", s)}" target="_blank" rel="noopener">${text}</a>` : "");
 const pill = (s) => `<span class="pill ${esc(s)}">${esc(s)}</span>`;
 const kindChip = (subject) => (subject === "bytecode" ? `<span class="chip bytecode" title="About the deployed build">bytecode</span>`
+  : subject === "custom" ? `<span class="chip" title="Read the custom Lean proposition to determine its scope">custom</span>`
   : subject === "source" ? `<span class="chip source" title="About the program's Lean source, not the deployed build">source level</span>` : `<span class="chip model" title="About a Lean model of the program">model-level</span>`);
 const envName = (h) => C.environments?.find((e) => e.env_hash === h)?.name || (h ? shortHash(h) : "–");
 
@@ -362,7 +364,7 @@ async function chainCheck(b, st) {
   } catch (e) { return { ok: false, problems: [e.message], onchain: null, canonical: false, files: null, record: null }; }
 }
 const titleOf = (b) => b.statement?.title || `Bounty ${short(b.address)}`;
-const subjectOf = (b) => b.statement?.subject || (b.build_hash && !b.directory ? "bytecode" : "model");
+const subjectOf = (b) => b.statement?.subject || "custom";
 function rowHtml(b) {
   const st = b.state === "closed" ? b.closed?.how || "closed" : b.superseded ? "superseded" : b.state;
   const when = b.state === "open" ? (b.expiry > now() ? clock(b.expiry) : "submissions closed")
@@ -438,7 +440,7 @@ function renderBounty() {
   const signed = !!cur.chain?.record?.ok, pf = signed ? cur.chain.record.record : pfRaw;
   const filesOk = !!cur.chain?.files?.ok, meta = filesOk ? cur.chain.files.meta : null;
   const by = (ok, yes, no) => `<small class="note" style="display:block">${ok ? yes : no}</small>`;
-  const subject = (signed ? pf.subject || (pf.standard && pf.level === "source" ? "source" : pf.flags?.includes("MODEL_LEVEL") ? "model" : cur.chain.onchain.buildHash ? "bytecode" : "model") : null) || st?.subject || subjectOf(b), me = user?.toBase58();
+  const subject = signed ? proofSubject(pf, cur.chain.onchain.buildHash) : st?.subject || subjectOf(b), me = user?.toBase58();
   const state = b.state === "closed" ? b.closed?.how || "closed" : b.state;
   const files = st?.files || [];
   // the files first (their text hashes to the statement hash on chain: the page checked), the statement itself in front; the kernel's print last
@@ -447,6 +449,8 @@ function renderBounty() {
   const band = subject === "bytecode"
     ? `<div class="kindband"><span class="chip bytecode">bytecode</span><div><b>A statement about the deployed build.</b><p>It speaks of the exact <code>program.so</code> whose sha256 is pinned in the bounty (<code>${shortHash(b.build_hash)}</code>), under the kit's sBPF v3 model.
        ${chainMatch === "match" ? "At preflight the program on chain was this build, followed by zeros." : chainMatch === "differs" ? '<span class="bad">At preflight the program on chain was not this build.</span>' : "The program on chain was not compared at preflight."} An upgrade later does not change what the statement is about.</p></div></div>`
+    : subject === "custom" ? `<div class="kindband model">${kindChip("custom")}<div><b>A custom Lean proposition.</b><p>Read the statement to see what it covers.
+       ${b.build_hash ? `The attached build <code>${esc(shortHash(b.build_hash))}</code> ${chainMatch === "match" ? "matched the chain at preflight" : chainMatch === "differs" ? "differed from the chain at preflight" : "has no confirmed preflight match"}. A build match alone says nothing about the proposition’s scope.` : ""}</p></div></div>`
     : subject === "source" ? `<div class="kindband model"><span class="chip source">source level</span><div><b>A statement about the program’s Lean source.</b><p>The proof leaves the behavior of the deployed bytes unproven.
        ${b.build_hash ? `The package pins build <code>${shortHash(b.build_hash)}</code> beside it, so that the directory can say whether the program on chain is that build${chainMatch === "match" ? " (at preflight it was)" : chainMatch === "differs" ? ' (<span class="bad">at preflight it was not</span>)' : ""}.` : ""}</p></div></div>`
     : `<div class="kindband model"><span class="chip model">model-level</span><div><b>A statement about a Lean model, not the deployed bytes.</b><p>A proof shows the model has the property. Whether the model matches the program on chain is the sponsor's argument (see the README${st?.meta?.verify ? " and the verified build it links" : ""}); the checker does not check it.</p></div></div>`;
@@ -740,7 +744,7 @@ dropZone($("pkgDrop"), $("pkgFile"), async (file) => {
     if (pkg.meta.cluster !== C.cluster) throw new Error(`bounty.json names ${pkg.meta.cluster}; this market runs on ${C.cluster}`);
     if (!C.environments.some((e) => e.name === pkg.meta.env)) throw new Error(`bounty.json: unknown environment "${pkg.meta.env}"`);
     Object.assign(post, { file: f, pkg });
-    $("pkgInfo").innerHTML = `<div class="msg ok">${pkg.files.length} files · statement <code>${shortHash(pkg.statementHash)}</code> · ${pkg.buildHash ? "pins <b>program.so</b>: a bytecode statement" : "no program.so: a model-level statement"}</div>
+    $("pkgInfo").innerHTML = `<div class="msg ok">${pkg.files.length} files · statement <code>${shortHash(pkg.statementHash)}</code> · ${pkg.buildHash ? "includes <b>program.so</b> · scope pending preflight" : "no program.so: a model-level statement"}</div>
       <div class="filelist">${pkg.files.map((x) => `<div><span>${esc(x.path)}</span><span>${x.data.length} B</span></div>`).join("")}</div>`;
     postStep(1);
     await uploadPackage();
@@ -779,7 +783,7 @@ function postBlock() {
   const pf = post.pf;
   if (!pf) return post.waiting ? null : "the preflight"; // a waiting statement can be posted without a preflight
   if (pf.result === "refused") return "refused";
-  if (pf.subject === "bytecode" && pf.chain_match === "differs") return "chain";
+  if (post.pkg?.buildHash && pf.chain_match === "differs") return "chain";
   return null;
 }
 function renderPost() {
@@ -788,7 +792,7 @@ function renderPost() {
     postStep(2);
     $("pfInfo").innerHTML = `<div class="msg ${pf.result === "refused" ? "bad" : "ok"}">${pf.result === "refused" ? `Refused: ${esc(pf.reason)}` : "Both kernels accept the statement."} ${kindChip(pf.subject)}</div>
       ${pf.kernel_print ? `<pre class="src kernel" style="max-height:200px">${esc(pf.kernel_print)}</pre>` : ""}${flagList(pf.flags)}
-      ${pf.subject === "bytecode" && pf.chain_match === "differs" ? `<div class="msg bad">The program on chain is not the pinned build: a bytecode bounty needs a match to post.</div>` : ""}`;
+      ${post.pkg?.buildHash && pf.chain_match === "differs" ? `<div class="msg bad">The attached build differs from the deployed code. Posting requires a match.</div>` : ""}`;
     $("terms").hidden = !!postBlock();
   }
   if (!post.pkg) { go.disabled = true; go.textContent = "Choose a package"; return; }
@@ -944,7 +948,7 @@ function buildFact(p) {
   if (p.build_match === "differs") return ["bad", "Differs", "Statements pin a build for this program, and the code on chain is not it."];
   return ["none", "No build pinned", "No Directory statement pins the build. Published replay archives appear separately."];
 }
-const proofKinds = [["bytecode", "bytecode"], ["source", "Lean source"], ["model", "model"]];
+const proofKinds = [["bytecode", "bytecode"], ["source", "Lean source"], ["model", "model"], ["custom", "custom"]];
 // free_count is the number of distinct accepted statements without a counted bounty proof.
 // Several submissions can prove one statement. Never sum the individual records here.
 const directCount = p => Number.isSafeInteger(p.free_count) && p.free_count > 0 ? p.free_count : 0;
@@ -1022,7 +1026,7 @@ const evidence = {
   replay: p=>!!releaseInfo(p,cfg.launches?.["mainnet-beta"]),
   upgradeable: p=>p.facts?.frozen==="upgradeable",
   proven: (p) => proofCount(p) > 0, bytecode: (p) => p.counts?.bytecode > 0,
-  source: (p) => p.counts?.source > 0, model: (p) => levelCount(p,"model") > 0, direct: (p) => directCount(p) > 0,
+  source: (p) => p.counts?.source > 0, model: (p) => levelCount(p,"model") > 0, custom: (p) => levelCount(p,"custom") > 0, direct: (p) => directCount(p) > 0,
   frozen: (p) => p.facts?.frozen === "frozen", bounties: (p) => p.open_bounties > 0,
 };
 function renderDir() {
@@ -1177,6 +1181,7 @@ function proofRow(x, standard) {
   const status = x.superseded ? pill("superseded") : x.build === "stale" ? '<span class="stale">stale</span>'
     : x.counts ? pill("accepted") : pill("excluded");
   const scope = x.subject === "bytecode" ? "Covers only the specified instructions under the sBPF model."
+    : x.subject === "custom" ? "Read the custom proposition for its scope. A build match alone establishes no link to the instructions."
     : x.subject === "source" ? "Covers the Lean source. The deployed bytecode remains unproven by this check."
     : "Covers a Lean model. Whether it matches the deployed program remains unproven.";
   return `<div class="prop">

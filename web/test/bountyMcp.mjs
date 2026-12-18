@@ -530,7 +530,7 @@ for (const includeBuild of [false,true]) {
   row.statement.title="unverified title";
   const detail = await pass("get_bounty",{bounty:id,wallet:payee},dirTools);
   assert.equal(detail.title_untrusted,"Reserve rule");
-  assert.equal(detail.subject,"model","attaching a matching binary alone cannot establish a bytecode proof");
+  assert.equal(detail.subject,includeBuild ? "custom" : "model","attaching a matching binary alone cannot establish a bytecode proof");
   assert(detail.can_submit && detail.accounts_verified && detail.reward.winner === "0.095" && detail.package_sha256 === hex(source));
   assert.equal((await pass("get_statement",{bounty:id},dirTools)).statement_hash,target);
   const prepare = {...prep,bounty:id,statement_hash:target};

@@ -57,6 +57,7 @@ import * as M from "../web/src/market.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "../web/src/pkg.js";
 import { startCranks, readBounties, readReceipts } from "./crank.mjs";
 import { proposals } from "./proposals.mjs";
+import { proofSubject } from "../web/src/proofSubject.js";
 import { createDirectory, CLUSTERS } from "./programs.mjs";
 import { createFarms, farmTransaction } from "./farms.mjs";
 
@@ -410,16 +411,12 @@ function subView(s, b) {
     archive_sha256: s.upload?.archive_sha256 ?? null, uploaded: s.upload?.uploaded ?? null, files: s.upload?.files ?? null,
     verdict: v ? { hash: v.hash, result: v.result, reason: v.reason, log_sha256: v.log_sha256 } : null };
 }
-/** What a statement is about (§6.7): the pinned build ("bytecode"), a program's Lean source ("source": a standard
- * statement the checker tagged so, §9.4) or a Lean model ("model"). The preflight's MODEL_LEVEL flag decides when
- * there is one; else whether the package pins a program.so. */
-const subjectOf = (st, pf) => st.directory && !pf?.standard ? "model" : pf?.subject || (pf?.standard && pf.level === "source" ? "source" : pf?.flags?.includes("MODEL_LEVEL") ? "model" : st.buildHash ? "bytecode" : "model");
 function statementView(hash) {
   const st = S.statements.get(hash);
   if (!st) return null;
   const pf = st.preflight ? S.recordBy.get(st.preflight) : null;
   return { title: st.title, campaign: st.meta?.campaign ?? null, env: st.meta?.env ?? null, cluster: st.meta?.cluster ?? null, verify: st.meta?.verify ?? null,
-    subject: subjectOf(st, pf), flags: pf?.flags ?? null, preflight: pf ? pf.hash : null, preflight_result: pf?.result ?? null,
+    subject: proofSubject(pf, st.buildHash, STANDARD), flags: pf?.flags ?? null, preflight: pf ? pf.hash : null, preflight_result: pf?.result ?? null,
     waiting: !pf && !st.job ? WAITING : null };
 }
 function bountyView(b, full = false) {
@@ -752,7 +749,7 @@ function getStatement(hash) {
   });
   return { statement_hash: hash, files, package_sha256:st.packageSha256, meta: st.meta, build_hash: st.buildHash, title: st.title, uploaded: st.uploaded, job: st.job,
     job_state: st.job ? S.jobs.get(st.job)?.state ?? null : pf ? null : "waiting", waiting: !pf && !st.job ? WAITING : null, signed_by: Object.keys(st.auth || {}),
-    preflight: pf ? recordView(pf) : null, kernel_print: pf?.kernel_print ?? null, subject: subjectOf(st, pf), flags: pf?.flags ?? null };
+    preflight: pf ? recordView(pf) : null, kernel_print: pf?.kernel_print ?? null, subject: proofSubject(pf, st.buildHash, STANDARD), flags: pf?.flags ?? null };
 }
 
 async function postArchive(addr, index, bytes) {

@@ -31,6 +31,9 @@ test("lexicographic coverage, ties and filter-independent ranks",()=>{
   assert.equal(badgeState(compiled,hash,now)[0],"1 bytecode claim");
   assert.equal(badgeState(src,hash,now)[0],"1 source claim");
   assert.equal(badgeState(empty,hash,now)[0],"No receipts");
+  const custom={...empty,build_match:"match",counts:{...empty.counts, custom:5}};
+  assert.equal(coverage(custom,now).level,"");
+  assert.equal(badgeState(custom,hash,now)[0],"Custom only");
 });
 test("old, inconsistent or stale snapshots never get a positive badge or rank",()=>{
   for(const row of [

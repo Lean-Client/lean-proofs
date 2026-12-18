@@ -615,6 +615,11 @@ paths match `^Solution(/[A-Za-z0-9_]+)*\.lean$` or are `Solution.lean`; anything
 
 ### 3.3 What a statement can be about, and how it binds to the program
 
+The directory reports an attached build and its chain comparison separately from the subject of a proof.
+A `bytecode` label requires a signed preflight recognizing a standard slot applied to that build (§9.4).
+Untagged statements with a build and no model flag are `custom`. Their receipts remain visible and do
+not contribute to bytecode, source or model coverage.
+
 1. **Bytecode statements** (strongest). The checker generates `Bounty/Built.lean` from `program.so` with the
    environment's `spec-gen.mjs program.so prog` (namespace `Spec.Built`, `def prog : Prog`, the instruction words
    decoded and checked by the kernel); a sponsor file of that name must equal the generated one byte for byte. The

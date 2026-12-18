@@ -38,7 +38,7 @@ export function directorySnapshot(p) {
   return {
     address:p.address,receipts:receiptSet(p),slot:positive(f.read_slot),deployed:positive(f.last_deploy_slot),
     code:hash(f.code_sha256)?f.code_sha256:null,authority:validAddress(f.authority)?f.authority:null,status,
-    proofs:[...fields.map(k=>count(p.counts?.[k])),count(p.free_count)].join(","),
+    proofs:[...fields.map(k=>count(p.counts?.[k])),count(p.free_count),...(count(p.counts?.custom)?[p.counts.custom]:[])].join(","),
     build:["match","stale","differs","none"].includes(p.build_match)?p.build_match:"unknown"
   };
 }
@@ -176,7 +176,7 @@ export function programTimeline(p,history) {
   if(time(f.read_at))push("observation",f.read_at,"Directory read the program",positive(f.read_slot)?"Slot "+number(f.read_slot):"Indexed snapshot");
   for(const x of array(p.properties)){
     if(!validAddress(x?.bounty)||!hash(x.statement_hash))continue;
-    const subject=["source","bytecode","model"].includes(x.subject)?x.subject:"unspecified";
+    const subject=["source","bytecode","model","custom"].includes(x.subject)?x.subject:"unspecified";
     const scope=x.superseded?"superseded":x.build==="stale"?"build mismatch":x.counts===true?"counted in snapshot":"excluded";
     push("proof",x.proven_at,"Bounty receipt · "+subject,compact(x.statement_hash)+" · "+scope,"/bounties/"+x.bounty);
   }

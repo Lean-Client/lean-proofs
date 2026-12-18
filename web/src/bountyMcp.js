@@ -1,3 +1,4 @@
+import { proofSubject } from "./proofSubject.js";
 // Lean Proofs' agent surface. All endpoints and program identities come from site
 // configuration. No signing, wallet seeds, execution of Lean, or general HTTP relay.
 import { Buffer } from "node:buffer";
@@ -80,7 +81,7 @@ function summary(b,c) {
   return { bounty: b.address, page: SITE + "/bounties/" + b.address, title_untrusted: clean(b.statement?.title),
     state: b.state, canonical: b.canonical === true, program: b.program_id, build_hash: b.build_hash,
     statement_hash: b.statement_hash, env_hash: b.env_hash, preflight: b.statement?.preflight_result === "ok" ? "ok" : "unverified",
-    subject: ["model","source","bytecode"].includes(b.statement?.subject) ? b.statement.subject : "unknown",
+    subject: ["model","source","bytecode","custom"].includes(b.statement?.subject) ? b.statement.subject : "unknown",
     expires_at: b.expiry, submissions: b.submissions, award_delay_seconds: b.delay, reward: rewardOf(b,c) };
 }
 function verifyUpload(reply, c, s, b, sha, deadline) {
@@ -394,9 +395,7 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
       title = await checkAssets(ctx,b,submitSlot,open && !submitSlot);
     }
     const facts = { ...summary(b,ctx.c), subject_cluster:targetCluster, statement_verified:true, accounts_verified:open, practice_only:!open,
-      ...(ctx.community && {title_untrusted:title,subject:chk.record.standard && chk.record.level === "bytecode" &&
-        bound.buildHash && !chk.record.flags.includes("MODEL_LEVEL") ? "bytecode" :
-        chk.record.standard && chk.record.level === "source" ? "source" : "model"}),
+      ...(ctx.community && {title_untrusted:title}), subject:proofSubject(chk.record, bound.buildHash),
       checker:M.checkerAt(current.cfg,clock()), environment:clean(env.name), preflight_hash:hash(Buffer.from(pf.record)),
       flags:(chk.record.flags||[]).filter(f => typeof f === "string" && /^[A-Z_]{1,40}$/.test(f)).slice(0,24),
       package_url:api + "/api/statements/" + bound.statementHash + "/package",

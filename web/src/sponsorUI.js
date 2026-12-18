@@ -1,3 +1,4 @@
+import { proofSubject } from "./proofSubject.js";
 import { directoryHome } from "./routes.js";
 import * as M from "./market.js";
 import { LIMITS, checkPackage } from "./pkg.js";
@@ -321,10 +322,12 @@ export function mountSponsor(root,release,ctx) {
             showInvariantCredit($("Proposer"),credit);
           });
           const record = result.record, build = s.statement.buildHash, flags = record.flags || [];
-          const scope = record.standard && record.level === "bytecode" && build
+          const subject = proofSubject(record, build);
+          const scope = subject === "bytecode"
             ? "The checker recognized a bytecode property. Review the assumptions and which instructions it covers."
-            : record.standard && record.level === "source"
+            : subject === "source"
               ? "The checker recognized a source property. It does not verify the compiled executable."
+              : subject === "custom" ? "Read the custom proposition for its scope. An attached build alone establishes no link to the instructions."
               : "This is a model claim. Proving it does not verify the deployed program.";
           $("CheckSummary").textContent = [scope,
             build && "The attached program bytes matched on mainnet.",

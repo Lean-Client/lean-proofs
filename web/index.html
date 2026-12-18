@@ -98,6 +98,7 @@ if ((location.hostname === "leanclient.app" && /^\/presales\/?$/.test(location.p
           <option value="replay">Published replay</option>
           <option value="upgradeable">Upgradeable code</option>
           <option value="bytecode">Bytecode proofs</option>
+          <option value="custom">Custom proofs</option>
           <option value="source">Source proofs</option>
           <option value="model">Model proofs</option>
           <option value="direct">Without a bounty</option>
@@ -137,6 +138,7 @@ if ((location.hostname === "leanclient.app" && /^\/presales\/?$/.test(location.p
           <dl>
             <div><dt>Bytecode</dt><dd>The proof covers instructions in a specific build under the sBPF model. The directory counts it only when the build matches the program on chain.</dd></div>
             <div><dt>Lean source</dt><dd>The proof covers the program’s Lean code. Whether the compiled program behaves the same way remains unproven.</dd></div>
+            <div><dt>Custom</dt><dd>Read the proposition to see what it covers. Attaching a build alone establishes no link to its instructions. Custom receipts are listed separately and do not add to coverage ranks.</dd></div>
             <div><dt>Model</dt><dd>The proof covers a separate description of the program. Check how its assumptions relate to the deployed code.</dd></div>
           </dl>
           <p>A matching build does not turn a source or model proof into a bytecode proof. A program may also publish evidence separately, as <a href="/amm-v2">Lean AMM v2</a> does.</p>
@@ -219,7 +221,7 @@ if ((location.hostname === "leanclient.app" && /^\/presales\/?$/.test(location.p
       <div class="seg" id="fState" role="group" aria-label="State"><button data-v="open" aria-pressed="true">Open</button><button data-v="awarded">Awarded</button><button data-v="closed">Closed</button><button data-v="">All</button></div>
       <button type="button" id="bMore" aria-controls="bFilters" aria-expanded="false"><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M2 6h3m5 0h8M2 14h8m5 0h3"/><circle cx="7.5" cy="6" r="2.4"/><circle cx="12.5" cy="14" r="2.4"/></svg><span>Filters</span></button>
       <div id="bFilters" hidden>
-      <div class="seg" id="fKind" role="group" aria-label="Statement kind"><button data-v="" aria-pressed="true">Any kind</button><button data-v="bytecode">Bytecode</button><button data-v="source">Source</button><button data-v="model">Model</button></div>
+      <div class="seg" id="fKind" role="group" aria-label="Statement kind"><button data-v="" aria-pressed="true">Any kind</button><button data-v="bytecode">Bytecode</button><button data-v="source">Source</button><button data-v="model">Model</button><button data-v="custom">Custom</button></div>
       <div class="seg" id="fToken" role="group" aria-label="Token"><button data-v="" aria-pressed="true">SOL + $LEAN</button><button data-v="sol">SOL</button><button data-v="lean">$LEAN</button></div>
       <label class="check"><input type="checkbox" id="fSmall"> Include small rewards</label>
       </div>

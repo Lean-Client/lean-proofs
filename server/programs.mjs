@@ -12,6 +12,7 @@
 // or README, not what a package calls itself. A tier is computed from accounts this backend read itself and from
 // records the checker signed, and from nothing else.
 
+import { proofSubject } from "../web/src/proofSubject.js";
 import { readProgram, digest, digestsMatch, scanBuild, parseMint, WELL_KNOWN, RISKY_EXTENSIONS } from "./programdata.mjs";
 
 export const CLUSTERS = ["mainnet-beta", "devnet"];
@@ -48,7 +49,7 @@ export function listingTexts({ name, url, description }) {
 // ------------------------------------------------------------------ tiers (pure)
 
 /** The tier of a program from its facts (§9.5). `frozen` as programdata.mjs gives it; `properties` each
- * { slot: one of `slots` or null, subject: "bytecode" | "source" | "model", flags: [..], build: "match" | "stale" | null,
+ * { slot: one of `slots` or null, subject: "bytecode" | "source" | "model" | "custom", flags: [..], build: "match" | "stale" | null,
  * adapter: the hash of a standard statement's instantiation, or null }; `slots` the standard's slot names. Evidence
  * only: nothing here looks at bounties, money, or anything a lister wrote.
  *   pure                frozen, and every slot proven of the bytecode that is on chain, all with one adapter
@@ -63,19 +64,19 @@ export function listingTexts({ name, url, description }) {
  * slots must share one adapter: a project that proves custody of one vault and solvency of another has not shown
  * the standard of anything. Returns { tier, rank (1 best), slots: { name: "bytecode" | "source" | "model" | null },
  * adapter (pure: the one adapter's hash), adapters_differ, counts: { slots_bytecode, slots_source, slots, bytecode,
- * source, model, flagged, stale } }. */
+ * source, model, custom, flagged, stale } }. */
 export function tierOf({ frozen, properties = [] }, slots = []) {
   const counted = properties.filter((p) => propertyCounts(p));
   const level = Object.fromEntries(slots.map((s) => {
-    const mine = counted.filter((p) => p.slot === s);
+    const mine = counted.filter((p) => p.slot === s && p.subject !== "custom");
     return [s, mine.some((p) => p.subject === "bytecode") ? "bytecode" : mine.some((p) => p.subject === "source") ? "source" : mine.length ? "model" : null];
   }));
   const counts = {
     slots_bytecode: slots.filter((s) => level[s] === "bytecode").length, slots_source: slots.filter((s) => level[s] === "source").length, slots: slots.filter((s) => level[s]).length,
     bytecode: counted.filter((p) => p.subject === "bytecode").length, source: counted.filter((p) => p.subject === "source").length,
-    model: counted.filter((p) => p.subject !== "bytecode" && p.subject !== "source").length,
+    model: counted.filter((p) => p.subject === "model").length, custom: counted.filter((p) => p.subject === "custom").length,
     flagged: properties.filter((p) => (p.flags || []).some((f) => BAD.test(f))).length,
-    stale: properties.filter((p) => (p.subject === "bytecode" && p.build !== "match") || (p.subject === "source" && p.build === "stale")).length,
+    stale: properties.filter(staleProperty).length,
   };
   const isFrozen = frozen === "frozen", all = slots.length > 0 && counts.slots_bytecode === slots.length;
   const std = counted.filter((p) => p.subject === "bytecode" && slots.includes(p.slot) && p.adapter);
@@ -85,7 +86,9 @@ export function tierOf({ frozen, properties = [] }, slots = []) {
     : counted.length && frozen !== "closed" ? "proven_upgradeable" : "listed";
   return { tier, rank: TIERS.indexOf(tier) + 1, slots: level, adapter: tier === "pure" ? adapter : null, adapters_differ: all && !adapter, counts };
 }
-export const propertyCounts = (p) => !(p.flags || []).some((f) => BAD.test(f)) && (p.subject === "bytecode" ? p.build === "match" : p.subject === "source" ? p.build !== "stale" : true);
+const staleProperty = (p) => p.subject === "bytecode" ? p.build !== "match" :
+  (p.subject === "source" || p.subject === "custom") && p.build === "stale";
+export const propertyCounts = (p) => !(p.flags || []).some((f) => BAD.test(f)) && !staleProperty(p);
 
 /** The order of rows (§9.5): by tier; within one, more standard slots proven of the bytecode, more slots at any
  * level, more bytecode properties, more source-level ones, more model-level ones, fewer flagged statements; and only then, to break ties,
@@ -226,16 +229,15 @@ export function createDirectory(ctx) {
       // The level is honoured for any tagged record, of the standard in force or of another (so that a source-level
       // statement of a superseded standard is never shown as bytecode); only the standard in force fills slots. A
       // statement of a standard this one superseded is named as such: a custom property, never a slot.
-      const tagged = typeof pf.standard === "string" && ["bytecode", "source", "model"].includes(pf.level);
+      const subject = proofSubject(pf, st.buildHash, ctx.standard ?? null);
+      const tagged = subject !== "custom" && ["bytecode", "source", "model"].includes(pf.level);
       const slot = ctx.standard && tagged && pf.standard === ctx.standard.id && slotNames.includes(pf.slot) ? pf.slot : null;
       const old = !slot && tagged && ctx.standard?.superseded?.[pf.standard]?.slots?.[pf.slot] ? ctx.standard.superseded[pf.standard] : null;
-      const pinsBuild = !flags.includes("MODEL_LEVEL") && !!build;
-      const subject = tagged ? (pf.level === "bytecode" && pinsBuild ? "bytecode" : pf.level === "source" ? "source" : "model") : pinsBuild && !st.directory ? "bytecode" : "model";
       const prop = { statement_hash: r.statement_hash, standard: slot ? ctx.standard.id : null, slot, title: slot ? ctx.standard.slots[slot].title : old ? `${pf.slot} ${old.slots[pf.slot].title} (${old.title})` : st.title || "A custom property",
         superseded: old ? { standard: pf.standard, slot: pf.slot, title: old.title } : null,
         sponsor_title: st.title || null, subject, flags: flags.filter((x) => x !== "MODEL_LEVEL"), record: r.hash, preflight: pfr.hash, bounty: r.bounty, index: r.index,
-        build_hash: subject === "bytecode" || (subject === "source" && build) ? st.buildHash : null,
-        build: subject === "bytecode" || (subject === "source" && build) ? buildVerdict(f?.code, build) ?? "stale" : null, proven_at: r.at ?? null,
+        build_hash: st.buildHash ?? null,
+        build: st.buildHash ? buildVerdict(f?.code, build) ?? "stale" : null, proven_at: r.at ?? null,
         // the instantiation: its hash as the checker signed it (standard statements), and the files the sponsor wrote
         adapter: slot && typeof pf.adapter === "string" && /^[0-9a-f]{64}$/.test(pf.adapter) ? pf.adapter : null, files: statementFiles(st) };
       // a statement of a superseded standard stays in the record log and on the page, folded; it is no evidence
@@ -245,7 +247,7 @@ export function createDirectory(ctx) {
     // the builds statement packages pin for this program (proven or not), against the chain
     const pinned = new Map();
     for (const b of bounties) { const st = ctx.statements.get(b.statement_hash), d = buildOf(st); if (d && !pinned.has(st.buildHash)) pinned.set(st.buildHash, buildVerdict(f?.code, d)); }
-    const proven = properties.filter((x) => x.subject === "bytecode" && !x.superseded);
+    const proven = properties.filter((x) => x.build_hash && x.subject !== "model" && !x.superseded);
     const build_match = proven.length ? (proven.every((x) => x.build === "match") ? "match" : "stale")
       : [...pinned.values()].includes("match") ? "match" : pinned.size ? "differs" : "none";
     const t = tierOf({ frozen: f?.program === false ? "unknown" : f?.frozen ?? "unknown", properties: properties.filter((x) => !x.superseded) }, slotNames);

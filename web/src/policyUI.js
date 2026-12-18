@@ -72,7 +72,7 @@ export function statementOptions(p) {
 export function mountPolicy(root,p,pins) {
   const rel=releaseInfo(p,pins), levels=counts(p), f=p.facts||{}, hasCode=hash(f.code_sha256);
   const statements=[...statementOptions(p)];
-  const total=levels.model+levels.source+levels.bytecode;
+  const custom=text(p.counts?.custom), total=levels.model+levels.source+levels.bytecode+custom;
   const titles={frozen:["Frozen","No upgrade authority recorded."],upgradeable:["Upgradeable","An authority can replace the program."],closed:["Closed","The program cannot run."]};
   const [status,note]=Object.hasOwn(titles,f.frozen)?titles[f.frozen]:["Unknown","The latest read was inconclusive."];
   const options=(label,key,rows)=>rows.length?`<label class="pc-choice"><span>${label}</span><select data-choice="${key}"><option value="">Choose a proof</option>${rows.map(([id,title])=>`<option value="${h(id)}">${h(title)} · ${h(hash(id)?short(id):id)}</option>`).join("")}</select></label>`:"";
@@ -81,6 +81,7 @@ export function mountPolicy(root,p,pins) {
     <div class="pc-authority"><b class="${f.frozen==="frozen"?"good":"warn"}">${status}</b> ${note}
       ${typeof f.authority==="string"&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(f.authority)?`<a href="https://explorer.solana.com/address/${f.authority}" title="${f.authority}">Authority ${short(f.authority)} ↗</a>`:""}</div></div>
     <div class="pc-levels"${total?"":" hidden"}>${targets.map(([k,name,caption])=>`<div class="${levels[k]?"has":""}"><b><span>${levels[k]}</span> ${name}</b><p>${caption}</p></div>`).join("")}</div>
+    ${custom?`<p>${custom} custom statement${custom===1?"":"s"}. Read each proposition for its scope. Attached builds are compared separately.</p>`:""}
     ${rel?`<a href="${rel.link}" class="pc-collection"><strong>${rel.title} ↗</strong><span>${rel.detail}</span><small>Separate from Directory receipts</small></a>`:""}
     <details class="pc-drawer"><summary>Check my requirements <span>Live mainnet check · No wallet</span></summary>
       <div class="pc-body">

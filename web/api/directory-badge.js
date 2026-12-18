@@ -10,6 +10,7 @@ export function badgeState(p,pin,now) {
   const c=coverage(p,now);
   if (!c.usable) return ["Check pending","#455367"];
   if (c.review) return ["Review build","#91400d"];
+  if (!c.level && Number.isSafeInteger(p.counts?.custom) && p.counts.custom > 0) return ["Custom only","#455367"];
   if (!c.level) return ["No receipts","#455367"];
   return [c.strongest+" "+c.level.toLowerCase()+" claim"+(c.strongest===1?"":"s"),"#224aca"];
 }
