@@ -149,13 +149,32 @@ const ATTRS = new Set('simp reducible irreducible semireducible inline noinline 
 const IMPORTS = /^(Init|Std(\..+)?|Kit(\..+)?|Spec(\..+)?|LeanSVM(\..+)?|Bounty(\..+)?)$/;
 const OPTIONS = new Set(['maxHeartbeats', 'maxRecDepth']);
 // Comments and string/char literals become spaces (line numbers kept).
-function blank(src) {
+function blank(src, errs) {
   let out = '', i = 0, depth = 0;
   const sp = (s) => s.replace(/[^\n]/g, ' ');
   while (i < src.length) {
     if (depth) { if (src.startsWith('-/', i)) { depth--; out += '  '; i += 2; } else if (src.startsWith('/-', i)) { depth++; out += '  '; i += 2; } else { out += src[i] === '\n' ? '\n' : ' '; i++; } continue; }
     if (src.startsWith('/-', i)) { depth = 1; out += '  '; i += 2; continue; }
     if (src.startsWith('--', i)) { const j = src.indexOf('\n', i); const e = j < 0 ? src.length : j; out += sp(src.slice(i, e)); i = e; continue; }
+    // A quoted name can itself contain comment or string delimiters. Consume
+    // it as one token and leave its spelling available to the checks below.
+    if (src[i] === '«') {
+      const end = src.indexOf('»', i + 1);
+      if (end < 0) { errs.push('unterminated identifier escape'); break; }
+      out += src.slice(i, end + 1); i = end + 1; continue;
+    }
+    // Lean raw literals close at a quote followed by the opening number of
+    // hashes (possibly zero). Backslashes have no special meaning in them.
+    if (src[i] === 'r' && !/[\p{L}\p{N}_'!?.]/u.test(src[i - 1] ?? ' ')) {
+      let j = i + 1;
+      while (src[j] === '#') j++;
+      if (src[j] === '"') {
+        const close = '"' + src.slice(i + 1, j);
+        const end = src.indexOf(close, j + 1);
+        if (end < 0) { errs.push('unterminated raw string literal'); break; }
+        out += sp(src.slice(i, end + close.length)); i = end + close.length; continue;
+      }
+    }
     if (src[i] === '"') { let j = i + 1; while (j < src.length && src[j] !== '"') j += src[j] === '\\' ? 2 : 1; out += ' ' + sp(src.slice(i + 1, j)) + ' '; i = j + 1; continue; }
     const m = /^'(\\.[^']*|[^\\'])'/u.exec(src.slice(i, i + 12));
     if (m && !/[\p{L}\p{N}_'!?.]/u.test(src[i - 1] ?? ' ')) { out += sp(m[0]); i += m[0].length; continue; }
@@ -164,17 +183,16 @@ function blank(src) {
   return out;
 }
 export function lint(src) {
-  const errs = [], s = blank(src);
+  const errs = [], s = blank(src, errs);
   const line = (k) => s.slice(0, k).split('\n').length;
   if (/[\u0000-\u0008\u000b-\u001f\u007f‪-‮⁦-⁩​-‏]/.test(src)) errs.push('control or bidirectional characters');
   if (/`/.test(s)) errs.push(`line ${line(s.indexOf('`'))}: quotation or name literal (\`)`);
   for (const m of s.matchAll(/«[^»]*»|#[A-Za-z_][\w]*|[\p{L}_][\p{L}\p{N}_'!?.]*%?/gu)) {
-    const t = m[0];
-    if (t.startsWith('«')) continue;
+    const t = m[0].startsWith('«') ? m[0].slice(1, -1) : m[0];
     if (t.startsWith('#') || t.endsWith('%')) { errs.push(`line ${line(m.index)}: ${t}`); continue; }
     for (const part of t.split('.')) if (REFUSED.has(part)) errs.push(`line ${line(m.index)}: ${t}`);
   }
-  for (const m of s.matchAll(/\bset_option\s+([\w.]+)/g)) if (!OPTIONS.has(m[1])) errs.push(`line ${line(m.index)}: set_option ${m[1]}`);
+  for (const m of s.matchAll(/\bset_option\s+([^\s]+)/g)) if (!OPTIONS.has(m[1])) errs.push(`line ${line(m.index)}: set_option ${m[1]}`);
   for (const m of s.matchAll(/(^|[^\p{L}\p{N}_.])import\s+([^\s]+)/gmu)) if (!IMPORTS.test(m[2])) errs.push(`line ${line(m.index)}: import ${m[2]}`);
   for (const m of s.matchAll(/@\[([^\]]*)\]/g))
     for (const w of m[1].matchAll(/[\p{L}_][\p{L}\p{N}_'!?.]*/gu)) if (!ATTRS.has(w[0])) errs.push(`line ${line(m.index)}: attribute ${w[0]}`);
