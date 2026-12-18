@@ -763,6 +763,9 @@ process's environment). Accept iff:
 3. every axiom in the solution's export is one of `propext`, `Classical.choice`, `Quot.sound`;
 4. no declaration in the export is marked unsafe (lean4export leaves unsafe declarations out by default; the check
    refuses an export that has one anyway).
+5. In both exports, including statement preflight, every declaration sharing a name with one in the running
+   toolchain's `Init` must match that declaration. Compare accounts for the exporter's removal of metadata and
+   normalization of the `let` dependency flag. This checks the meanings of names in the allowed axioms' types too.
 
 Together with the kernel replay of the whole export, this is "Lean's kernel accepts a proof of exactly the frozen
 statement using only the three axioms". The prototype (about 35 lines) gave the results in §3.1.
