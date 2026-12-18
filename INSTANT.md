@@ -68,6 +68,9 @@ A contribution increases the reward. Before the end of the term the sponsor may 
 ## How an award works
 
 1. A wallet commits to a digest of the exact compressed solution bytes, bound to the vault and payee. The app and MCP use the prover's wallet as payee. The transaction includes the next index and the expiry observed on chain. If another submission wins the index, refresh and review again.
+   The browser allows bounded Compute Budget settings and Lighthouse assertions on the payer, vault or clock.
+   It checks the signature, account privileges, blockhash and exact Submit instruction. The browser simulates
+   any adjusted message with an empty signature and asks for confirmation of any added priority fee before sending.
 2. After finalization, the solver uploads the same archive and keeps the signed receipt. The reveal window is 7,200 seconds from the Submit block time. A commitment made before the deadline can still be revealed within its window during the configured grace period. The wallet signature and the upload are separate actions. Proofs, logs and verdicts may become public.
 3. An external API validates the format, records the receipt and leases the build. Only a dedicated external build host elaborates solution source. A different host builds the approved statement, checks the export with Lean's kernel and Nanoda, compares the declarations reachable from the pinned target, and checks the permitted axioms. Con-ron is advisory. See [worker enrollment](checker/OFFHOST.md).
 4. The signer gives priority to the lowest accepted on-chain index. Earlier unresolved indices must be rejected, refused or lapsed first. Missing chain data, a mismatched image, an inactive key or an uncertain transaction can delay payment. The 86,400 second refusal threshold is for defined unresolved cases. It is not a waiting period on a valid award.

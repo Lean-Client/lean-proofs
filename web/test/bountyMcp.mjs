@@ -1,7 +1,7 @@
 // Synthetic signed proof records and a local transport. No chain sends, uploads
 // to a real checker, account files or execution of any Lean source.
 import assert from "node:assert/strict";
-import { ComputeBudgetProgram, PublicKey, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { ComputeBudgetProgram, PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { gunzipSync } from "node:zlib";
 import { ACTIVE_VAULT, resolveVault, routeTools, publicRelease, directoryConfig } from "../src/vaultRelease.js";
 import { vaultActions, checkedCommit, receiptMatches } from "../src/vaultClient.js";
@@ -314,6 +314,57 @@ chain.submissions=2;
 await assert.rejects(ui.signAndSend(waiting));
 delete chain.submissions;
 assert.equal(delivered,1);
+
+// A wallet can add bounded fee and account assertions to the single
+// Submit. Re-simulate the exact changed message with zero signatures, then
+// ask for the fee before sending. All transport and signatures are local.
+async function editedSubmit(change, { approve = true, error = null, reject = null } = {}) {
+  const events = [];
+  let walletBytes;
+  const client = vaultActions(release, { ...clientOptions,
+    async sign(wire) {
+      const tx = TransactionMessage.decompile(VersionedTransaction.deserialize(wire).message);
+      tx.instructions.unshift(ComputeBudgetProgram.setComputeUnitLimit({ units: 200000 }),
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 50001n }));
+      tx.instructions.push(new TransactionInstruction({ programId: new PublicKey(M.LIGHTHOUSE),
+        keys: [{ pubkey: tx.payerKey, isSigner: false, isWritable: false }],
+        data: Buffer.from("060403009e18700f000000000403000001000000000000000000", "hex") }));
+      change(tx);
+      walletBytes = await clientOptions.sign(new VersionedTransaction(tx.compileToV0Message()).serialize());
+      return walletBytes;
+    },
+    async simulate(tx,opts) {
+      events.push("simulate");
+      assert.deepEqual(opts,{ sigVerify:false, commitment:"confirmed" });
+      assert(tx.signatures.every(s => s.every(b => b === 0)));
+      assert.deepEqual(tx.message.serialize(),VersionedTransaction.deserialize(walletBytes).message.serialize());
+      return {value:{err:error}};
+    },
+    reviewPriority(fee,bound) { events.push([fee,bound]); return approve; },
+    async send(bytes) {
+      events.push("send");
+      assert.deepEqual(bytes,walletBytes);
+      return M.b58encode(VersionedTransaction.deserialize(bytes).signatures[0]);
+    },
+  });
+  const pending = client.signAndSend(await client.call(operation,prep));
+  if (reject) await assert.rejects(pending,reject);
+  else await pending;
+  return events;
+}
+assert.deepEqual(await editedSubmit(()=>{}), ["simulate",[10001n,false],"send"]);
+assert.deepEqual(await editedSubmit(()=>{}, {approve:false,reject:/declined/}), ["simulate",[10001n,false]]);
+assert.deepEqual(await editedSubmit(()=>{}, {error:"AssertionFailed",reject:/simulation/}), ["simulate"]);
+for (const change of [
+  t=>{ t.recentBlockhash=addr("new blockhash"); },
+  t=>{ t.instructions[2].data[33]^=1; },
+  t=>{ t.instructions[2].keys[1].isWritable=false; },
+  t=>{ t.instructions[3].keys[0].pubkey=new PublicKey(market); },
+  t=>{ t.instructions[3].data[0]=1; },
+  t=>{ t.instructions.push(t.instructions[0]); },
+  t=>{ t.instructions.splice(2,1); },
+  t=>{ t.instructions.push(SystemProgram.transfer({fromPubkey:t.payerKey,toPubkey:new PublicKey(bounty),lamports:1})); },
+]) assert.deepEqual(await editedSubmit(change,{reject:/Nothing was sent/}),[]);
 
 assert.equal(prepared.commitment,M.hex(M.commitment(bounty,payee,sha)));
 assert(!prepared.sent && !prepared.signed);

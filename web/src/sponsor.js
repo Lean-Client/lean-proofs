@@ -9,6 +9,7 @@ import { checkPackage, LIMITS } from "./pkg.js";
 import { FIRST } from "./firstVault.js";
 import { directoryConfig, publicPin, matchesTerms, vaultTerms } from "./vaultRelease.js";
 import { verifyWalletResult } from "./vaultClient.js";
+import { checkWalletEdits, WalletPolicyError as SponsorError } from "./walletEdits.js";
 
 const loader = "BPFLoaderUpgradeab1e11111111111111111111111";
 const genesis = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
@@ -19,7 +20,7 @@ export const MINIMUM = 100000000n;
 export const RENT = BigInt(M.BOUNTY_RENT);
 const maxStake = BigInt(Number.MAX_SAFE_INTEGER) - RENT;
 export const validAddress = address => typeof address === "string" && address.length <= 44 && M.isKey(address) && M.b58encode(M.key(address)) === address;
-export class SponsorError extends Error {}
+export { SponsorError };
 export function requireThat(value, message) {
   if (!value) throw new SponsorError(message);
 }
@@ -325,83 +326,6 @@ export async function verifiedRefund(release,read,sponsor,expectedCancel) {
   return {ixs:built.ixs,amount,cancel,closes};
 }
 
-// Commit to the instruction bytes before opening the wallet. The transaction
-// cannot be broadcast after a navigation, a wallet change, or wallet edits.
-const budgetProgram=ComputeBudgetProgram.programId.toBase58();
-const changedFunding="The wallet changed the bounty instructions, accounts or deposit. Nothing was sent.";
-const invalidBudget="The wallet returned unsupported or duplicate Solana fee instructions. Nothing was sent.";
-const invalidSigned="The wallet returned an unreadable transaction. Reconnect the wallet and try again. Nothing was sent.";
-
-// Compare resolved accounts and instructions, so recompiling a message may
-// reorder static keys, but cannot change a privilege, destination or amount.
-// The directory, checker and MCP all require exactly rent, Post and stake
-// apart from account-free Compute Budget instructions and checked assertions.
-function fundingDetails(m) {
-  const keys=m.staticAccountKeys.map(String);
-  const name=i=>{
-    requireThat(keys[i]!==undefined,changedFunding);
-    return keys[i];
-  };
-  const roles=keys.map((key,i)=>[key,m.isAccountSigner(i),m.isAccountWritable(i)]);
-  const calls=[], guards=[], seen=new Set();
-  let price=0n, limit;
-  for (const ix of m.compiledInstructions) {
-    const program=name(ix.programIdIndex);
-    if (program===M.LIGHTHOUSE) {
-      guards.push([ix.data,ix.accountKeyIndexes.map(name)]);
-      continue;
-    }
-    if (program!==budgetProgram) {
-      calls.push([program,ix.accountKeyIndexes.map(name),M.hex(ix.data)]);
-      continue;
-    }
-    const data=Buffer.from(ix.data), tag=data[0];
-    requireThat(!ix.accountKeyIndexes.length && !seen.has(tag) && [2,3,4].includes(tag) &&
-      data.length===(tag===3 ? 9 : 5),invalidBudget);
-    seen.add(tag);
-    if (tag===2) {
-      limit=data.readUInt32LE(1);
-      requireThat(limit>0 && limit<=1400000,invalidBudget);
-    }
-    if (tag===3) price=data.readBigUInt64LE(1);
-    if (tag===4) requireThat(data.readUInt32LE(1)>0 && data.readUInt32LE(1)<=67108864,invalidBudget);
-  }
-  requireThat(new Set(keys).size===keys.length && calls.length===3,changedFunding);
-  const budget=roles.find(([key])=>key===budgetProgram);
-  requireThat(budget ? seen.size && !budget[1] && !budget[2] : !seen.size,invalidBudget);
-  const light=roles.find(([key])=>key===M.LIGHTHOUSE);
-  requireThat(light ? !light[1] && !light[2] && guards.length &&
-    guards.every(([data,targets])=>M.fundingAssertion(data,targets,keys[0],calls[0][1][1])) : !guards.length,
-    "The wallet added an unsupported Lighthouse instruction. Nothing was sent.");
-  const accounts=roles.filter(([key])=>key!==budgetProgram && key!==M.LIGHTHOUSE).sort();
-  // Without an explicit CU limit, use the network maximum as a safe upper
-  // bound. Prices are micro-lamports per CU. Round up to whole lamports.
-  const priority=(price*BigInt(limit??1400000)+999999n)/1000000n;
-  return {terms:JSON.stringify([accounts,calls]),priority,upperBound:limit===undefined};
-}
-
-function checkFundingSignature(original,bytes,sponsor) {
-  try {
-    requireThat(bytes.length<=1232,invalidSigned);
-    const signed=VersionedTransaction.deserialize(bytes), m=signed.message;
-    requireThat(Buffer.from(bytes).equals(Buffer.from(signed.serialize())),invalidSigned);
-    requireThat(m.version===0 && !m.addressTableLookups.length,"The wallet changed the transaction format or added a lookup table. Nothing was sent.");
-    requireThat(m.header.numRequiredSignatures===1 && m.header.numReadonlySignedAccounts===0 &&
-      signed.signatures.length===1 && String(m.staticAccountKeys[0])===sponsor,
-      "The wallet changed the fee payer or signer list. Check the connected account. Nothing was sent.");
-    requireThat(ed25519.verify(signed.signatures[0],m.serialize(),M.key(sponsor),{zip215:false}),
-      "The signature did not verify for the connected wallet. Reconnect the signing account. Nothing was sent.");
-    const details=fundingDetails(m);
-    requireThat(details.terms===fundingDetails(original.message).terms,changedFunding);
-    return {...details,signature:M.b58encode(signed.signatures[0]),
-      changed:!Buffer.from(original.message.serialize()).equals(Buffer.from(m.serialize())),
-      unsigned:new VersionedTransaction(m)};
-  } catch (e) {
-    if (e instanceof SponsorError) throw e;
-    throw new SponsorError(invalidSigned);
-  }
-}
-
 export async function sendSponsorTransaction({sponsor,ixs,connection,sign,current,pending,funding=false,reviewPriority,progress=()=>{},simulators=[connection]}) {
   requireThat(current(),"Check the connected wallet and reopen the page.");
   const instructions = ixs.map(ix=>new TransactionInstruction({programId:new PublicKey(ix.programId),
@@ -461,7 +385,7 @@ export async function sendSponsorTransaction({sponsor,ixs,connection,sign,curren
       "The wallet didn’t return a signed transaction. Check the wallet connection and mainnet account. Nothing was sent.");
   }
   if (funding) {
-    const result=checkFundingSignature(tx,signed,sponsor);
+    const result=checkWalletEdits(tx,signed,sponsor,"fund");
     signature=result.signature;
     if (result.changed) {
       // Simulate the exact returned message including any refreshed blockhash.
