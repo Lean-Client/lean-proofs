@@ -1,5 +1,6 @@
 // A release-scoped panel. The parent provides the pinned same-origin MCP
 // client and the wallet's transaction decoder. No wallet provider is imported.
+import { WalletPolicyError } from "./walletEdits.js";
 import { receiptMatches } from "./vaultClient.js";
 import * as M from "./market.js";
 import { FIRST } from "./firstVault.js";
@@ -440,6 +441,10 @@ export function mountVault(root, {release,wallet,connect,signAndSend,call}) {
     try { signature = await signAndSend(p,stop.signal); }
     catch (error) {
       check();
+      if (error instanceof WalletPolicyError) {
+        remember("");
+        throw new Notice(error.message);
+      }
       if (/queue changed\. Refresh before signing\./i.test(error?.message)) {
         remember("");
         synced = false;
