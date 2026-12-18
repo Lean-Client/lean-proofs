@@ -5,6 +5,7 @@ import { ed25519 } from "@noble/curves/ed25519";
 import { PublicKey,TransactionInstruction,TransactionMessage,VersionedTransaction } from "@solana/web3.js";
 import * as M from "./market.js";
 import * as V from "./verify.js";
+import { checkWalletEdits, WalletPolicyError } from "./walletEdits.js";
 import { FIRST } from "./firstVault.js";
 import { publicPin, vaultTerms, matchesTerms } from "./vaultRelease.js";
 
@@ -65,7 +66,7 @@ export function receiptMatches(release,result,hash) {
   } catch { return false; }
 }
 
-export function vaultActions(release,{wallet,connect,sign,send,read,fetcher=fetch}) {
+export function vaultActions(release,{wallet,connect,sign,send,read,simulate,reviewPriority,fetcher=fetch}) {
   let serial=0;
   const verified=new WeakSet();
   const call=async(name,args={})=>{
@@ -101,10 +102,26 @@ export function vaultActions(release,{wallet,connect,sign,send,read,fetcher=fetc
     const wire=await checkedCommit(release,prepared,prover,read);
     signal?.throwIfAborted();
     requireMatch(prover===wallet(),"The wallet changed. Reconnect and review.");
-    const signed=await sign(Uint8Array.from(wire));
+    const signed=Uint8Array.from(await sign(Uint8Array.from(wire)));
     signal?.throwIfAborted();
     requireMatch(prover===wallet(),"The wallet changed. No transaction was sent.");
-    const sig=verifyWalletResult(wire,signed,prover);
+    const result=checkWalletEdits(VersionedTransaction.deserialize(wire),signed,prover,"submit");
+    const sig=result.signature;
+    if (result.changed) {
+      // The original simulation covered the unmodified commitment only.
+      // Recheck all wallet instructions without exposing a usable signature.
+      let reply;
+      try { reply=await simulate(result.unsigned,{sigVerify:false,commitment:"confirmed"}); }
+      catch { throw new WalletPolicyError("Could not simulate the updated commitment. Nothing was sent."); }
+      if (reply?.value?.err!==null)
+        throw new WalletPolicyError("The updated commitment failed simulation. Refresh the vault. Nothing was sent.");
+      signal?.throwIfAborted();
+      requireMatch(prover===wallet(),"The wallet changed. No transaction was sent.");
+      if (result.priority && !(await reviewPriority?.(result.priority,result.upperBound)))
+        throw new WalletPolicyError("Priority fee declined. Nothing was sent.");
+      signal?.throwIfAborted();
+      requireMatch(prover===wallet(),"The wallet changed. No transaction was sent.");
+    }
     try {
       const sent=await send(signed);
       requireMatch(sent===sig,"Unconfirmed signature.");

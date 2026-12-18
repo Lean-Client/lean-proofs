@@ -23,7 +23,7 @@ import { fetchLaunchIndex } from "./launchIndex.js";
 import { prepareLaunch, supportsV1 } from "./launchWallet.js";
 import { launchPage } from "./launchpage.js";
 import { ACTIVE_VAULT, resolveVault, directoryConfig, publicRelease, publicPin } from "./vaultRelease.js";
-import { sponsorReader, SponsorError, validAddress } from "./sponsor.js";
+import { sponsorReader, SponsorError, sol as preciseSol, validAddress } from "./sponsor.js";
 import { mountInvariants, loadProposal } from "./invariants.js";
 import { mountSponsor, sponsorControls } from "./sponsorUI.js";
 import { mountFreeProof, renderFreeProofs } from "./freeProof.js";
@@ -1546,6 +1546,16 @@ function syncPaidView(view,arg,selected=null) {
       if (!panel.isConnected || !account || !wallet) throw Error("Reconnect your wallet first.");
       const [out]=await wallet.features["solana:signTransaction"].signTransaction({transaction,account,chain:"solana:mainnet"});
       return out.signedTransaction;
+    },
+    simulate(tx,options) {
+      if (!panel.isConnected || !nodes.length) throw Error("Reopen this vault.");
+      return directOn("mainnet-beta").simulateTransaction(tx,options);
+    },
+    reviewPriority(priority,upperBound) {
+      return panel.isConnected && confirmTx("Send with this priority fee?",[
+        ["Vault",current.bounty],["Prover",user.toBase58()],
+        ["Wallet priority fee",(upperBound ? "Up to " : "") + preciseSol(priority)]
+      ],"The wallet added a priority fee to the commitment. The base network fee is separate.",{signed:true});
     },
     async send(bytes) {
       if (!panel.isConnected || !nodes.length) throw Error("Reopen this vault.");
