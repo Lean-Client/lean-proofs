@@ -705,11 +705,26 @@ try {
     assert.equal(await tab.inputValue("#nf-compound"),"25");
     if (creatorBuilds.length) {
       await tab.evaluate(()=>sessionStorage.setItem("creator","yes"));
+      const legacyFees=encodeV2Fees({cliff:3_000_000n,mode:0});
+      const oldDraft={...custom,ammV2Fees:Buffer.from(legacyFees).toString("base64url")};
+      await go("/");
+      await go("/new#draft="+Buffer.from(JSON.stringify(oldDraft)).toString("base64url"));
+      assert.match(await tab.innerText("#launch"),/choose the raise token/);
+      await tab.click('[data-step="2"] button');
+      assert.equal(await tab.inputValue("#nf-rate"),"0.3");
+      assert.equal(await tab.locator('[data-nf-pick="mode:0"]').count(),0);
+      assert.equal(await tab.locator('[data-nf-pick^="mode:"][aria-pressed=true]').count(),0);
+      await tab.click('[data-nf-pick="mode:1"]');
+      assert.match(await tab.innerText(".nf-preview"),/LP and protocol fees accrue in/);
+      assert.doesNotMatch(await tab.innerText("#launch"),/choose the raise token/);
+      assert.equal(await tab.inputValue("#nf-rate"),"0.3");
       await go("/new");
       await tab.click('[data-step="1"] button');
       assert.equal(await tab.inputValue("#wWalletPct"),"2");
       await expectProgram(creatorBuilds[1]);
       await tab.click('[data-step="2"] button');
+      assert.equal(await tab.getAttribute('[data-nf-pick="mode:1"]',"aria-pressed"),"true");
+      assert.equal(await tab.locator('[data-nf-pick="mode:0"]').count(),0);
       await tab.click('[data-split="custom"]');
       await tab.fill("#wContributor","70.25");
       await tab.waitForFunction(()=>document.querySelector("#wPoolPct")?.value==="29.75%");

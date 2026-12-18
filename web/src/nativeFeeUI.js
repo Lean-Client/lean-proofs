@@ -1,6 +1,6 @@
 // Fair Launch creator form and disclosures for native AMM v2. Drafts are
 // strings in display units. Only the SDK's validated values reach Announce.
-import { FIXED_V2_FEES, validateV2Fees, validateV2Reserves, endingV2Fee, protocolV2Rate } from "./ammV2Fees.js";
+import { DEFAULT_V2_FEES, FIXED_V2_FEES, requireQuoteCollection, validateV2Fees, validateV2Reserves, endingV2Fee, protocolV2Rate } from "./ammV2Fees.js";
 
 function decimal(value, digits) {
   const s = String(value).padStart(digits + 1, "0");
@@ -15,7 +15,7 @@ const hasVirtual = t => !!(t?.virtualA || t?.virtualB);
 
 // Keep independent values for linear percentage points and relative exponential
 // drops. Switching units must never reuse the previous rate with a new meaning.
-export function nativeFeeForm(t = FIXED_V2_FEES) {
+export function nativeFeeForm(t = DEFAULT_V2_FEES) {
   return {
     rate: decimal(t.cliff, 7), mode: t.mode, compound: t.mode === 2 ? bps(t.compound) : "50",
     schedule: t.schedule, periods: t.schedule ? String(t.periods) : "5",
@@ -68,6 +68,7 @@ export function nativeFeePlan(form, release, poolTokens, hard, poolBps, handover
   const preview = !configurable;
   try {
     const fees = readNativeFeeForm(form);
+    if (configurable) requireQuoteCollection(fees);
     if (poolTokens && hard && poolBps) validateV2Reserves(fees, poolTokens, hard, BigInt(poolBps), handover);
     return { configurable, preview, fees };
   } catch (error) {
@@ -94,7 +95,7 @@ export function nativePoolRows(t = FIXED_V2_FEES, currency, locked) {
   if (t === null) return [];
   const rows = [
     [t.dynamic || t.schedule ? "Starting base split" : "Swap fee split", split(t)],
-    ["Fee collection", t.mode ? currency + " only" : "In the output token"],
+    ["LP and protocol fees", t.mode ? currency + " only" : "In the swap output token"],
   ];
   if (t.mode === 2) rows.push(["LP fees reinvested", bps(t.compound) + "%"]);
   if (t.schedule) rows.push(["Base fee reduction",
@@ -123,6 +124,7 @@ export function nativeFeeEditor(plan, form, currency, locked, esc) {
     <span><b>${label}</b> ${help}</span></label>`;
   const previewBox = t => `<div class="nf-preview" aria-live="polite">
       <div><b>${nativeFeeSummary(t)}</b><span>${split(t)}${t.dynamic || t.schedule ? " at the starting base rate" : ""}</span></div>
+      <p>LP and protocol fees accrue in ${t.mode ? esc(currency) : "the swap output token"}.</p>
       ${t.schedule ? `<p>${t.periods} reductions, one every ${interval(t.frequency,t)} after trading opens.</p>` : ""}
       ${t.dynamic ? `<p>With volatility, the total can reach ${dynamicMax(t)}. The protocol share varies with the total.</p>` : ""}
       ${t.mode === 2 ? `<p>${bps(t.compound)}% of the LP share goes back into the pool.</p>` : ""}
@@ -149,7 +151,7 @@ export function nativeFeeEditor(plan, form, currency, locked, esc) {
       </div>
       ${f.schedule === 1 ? field("linear", "Decrease per interval, percentage points") :
         field("exponential", "Decrease per interval, % of previous rate")}` : ""}
-    ${choices("mode", "Collect fees in", [[0,"Output token"],[1,currency + " only"],[2,currency + " + reinvest"]])}
+    ${choices("mode", "LP and protocol fees", [[1,esc(currency) + " only"],[2,esc(currency) + " + reinvest LP fees"]])}
     ${f.mode === 2 ? field("compound", "Share of LP fees to reinvest, %") : ""}
     ${toggle("dynamic","Dynamic fee","Increase the swap fee with volatility.")}
     ${f.dynamic ? `<div class="frow">${field("filter","Filter, seconds",true)}${field("decay","Decay, seconds",true)}

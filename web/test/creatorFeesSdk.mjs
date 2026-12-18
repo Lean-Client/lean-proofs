@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { PublicKey } from '@solana/web3.js';
 import * as L from '../src/launch.js';
 import * as LV from '../src/launchverify.js';
-import { V2_GENESIS } from '../src/ammV2.js';
+import { V2_GENESIS, announceV2 } from '../src/ammV2.js';
 import { validateV2Fees } from '../src/ammV2Fees.js';
 
 const id = n => String(new PublicKey(Buffer.alloc(32,n)));
@@ -132,7 +132,14 @@ for (const capped of [false,true]) test('creator program pins, token tax and lau
   assert.equal(announced.creatorMint.transferFee.newer.bps,250);
   assert.equal(bytes.length,capped?312:304);
   assert.deepEqual([...bytes.slice(42,44)],[2,1]);
+  assert.equal(bytes[198] & 3,1);
   assert.deepEqual(L.decodeTerms(bytes.slice(196,304),4).ammV2Fees,fees);
+  const withMode = (mode,compound=0) => ({terms:{...terms,ammV2Fees:{...fees,mode,compound}}});
+  await assert.rejects(build(withMode(0)),/choose the raise token/);
+  const verified = await LV.verifyNative({read,pin,program:release.program});
+  assert.throws(()=>announceV2(verified,{...t,...withMode(0),venue:4,launch,launcher,mint}),/choose the raise token/);
+  const compound = await build(withMode(2,3750));
+  assert.deepEqual(L.decodeTerms(compound.ixs.at(-1).data.slice(196,304),4).ammV2Fees,{...fees,mode:2,compound:3750});
   assert(LV.txSize(announced.ixs,launcher)<=1232);
   const dynamic = await build({walletCap:0n,walletCapBps:200});
   assert.equal(dynamic.program,programCapped);
@@ -155,6 +162,9 @@ for (const capped of [false,true]) test('creator program pins, token tax and lau
     record.writeUInt32LE(20_000_000,356);
     record.set(ann.slice(42,44),464);
     record.set(ann.slice(196,272),600);
+    // Before the new creator policy, configurable sales could commit mode 0.
+    // Contributions and receipts must continue to use that recorded policy.
+    record[602] &= ~3;
     record.writeUInt32LE(10,388); record.writeUInt32LE(3,420);
     put(launch,programCapped,record);
     const vault = Buffer.alloc(182);
@@ -170,6 +180,7 @@ for (const capped of [false,true]) test('creator program pins, token tax and lau
     put(LV.walletReceipt(launch,wallet,programCapped),programCapped,receipt);
     const request = {read,pin,wallet,address:launch};
     const {l:shown} = await LV.readLaunch(request);
+    assert.equal(shown.terms.ammV2Fees.mode,0);
     assert.equal(shown.walletCap,20_000_000n);
     assert.equal(shown.walletCapBps,200);
     await assert.rejects(LV.contributeTx({...request,shown,amount:10_000_000n}),/limit/);

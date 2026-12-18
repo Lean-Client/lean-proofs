@@ -846,6 +846,13 @@ const feeArgs={opening_pct:"2.0000001",collection:"compound",compound_bps:3500,c
   schedule:"linear",periods:4,frequency:"900",step_pct:"0.1",
   dynamic:{filter_seconds:10,decay_seconds:90,reduction_bps:2000,max_volatility:9500,control:20000}};
 const fees=parsePool(feeArgs), detail=describePool(fees), rawFees=encodeV2Fees(fees);
+assert.equal(parsePool().mode,1);
+assert.equal(parsePool({opening_pct:"1"}).mode,1);
+assert.equal(parsePool({opening_pct:"1",collection:"quote"}).mode,1);
+assert.throws(()=>parsePool({opening_pct:"1",collection:"output"}),/quote or compound/);
+assert.equal(detail.fee_currency,"raise_token");
+assert.equal(describePool(FIXED_V2_FEES).settings.collection,"output");
+assert.equal(describePool(FIXED_V2_FEES).fee_currency,"swap_output");
 assert.deepEqual(detail.settings,feeArgs);
 assert.equal(detail.opening_protocol_pct,"0.35");
 assert.equal(detail.opening_lp_pct,"1.6500001");
@@ -859,6 +866,7 @@ for (const invalid of [{...feeArgs,opening_pct:"1.00000001"},{...feeArgs,step_pc
 for (const name of ["plan_presale","build_announce"]) {
   const props=list.find(t=>t.name===name).inputSchema.properties;
   assert.equal(props.amm_v2_fees.additionalProperties,false);
+  assert.deepEqual(props.amm_v2_fees.properties.collection.enum,["quote","compound"]);
   assert.equal(props.amm_v2_fees.properties.dynamic.additionalProperties,false);
   const args=name==="plan_presale"?sample:{wallet,mint:saleMint,min_sol:"0.5",max_sol:"2",venue:"lean_amm_v2"};
   await reject(native,name,{...args,amm_v2_fees:feeArgs},/fixed 1%/);
@@ -1126,6 +1134,7 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
       const creatorAbout=await readResult(creatorServer,"about",{});
       assert.equal(creatorAbout.default_venue,"lean_amm_v2");
       assert(creatorAbout.lean_amm.pool_terms.every(p=>p.configurable_fees && p.custom_tokens));
+      assert(creatorAbout.lean_amm.pool_terms.every(p=>p.swap_fee.includes("LP and protocol fees accrue in the raise token")));
       const check=await readResult(creatorServer,"check_programs",{});
       assert(check.programs.filter(p=>p.configurable_fees).every(p=>p.amm_v2_evidence===null));
       const custom={custom_token:true,mint_authority:"retain",amm_v2_fees:feeArgs};
@@ -1135,6 +1144,10 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
       assert.equal(automatic.launch_program,creators[1].program);
       assert.equal(automatic.wallet_cap_bps,200);
       assert.equal(automatic.venue,"lean_amm_v2");
+      assert.equal(automatic.swap_fee.settings.collection,"quote");
+      assert.equal(parse(draftOf(automatic)).ammV2Fees.mode,1);
+      for(const tool of ["plan_presale","build_announce"])
+        await reject(creatorServer,tool,{...implicit,amm_v2_fees:{opening_pct:"1",collection:"output"}},/quote or compound/);
       const configBytes=Buffer.alloc(236);
       configBytes.set(Buffer.from("daf42168cbcb2b6f","hex"));
       configBytes.writeBigUInt64LE(2500n,12);
@@ -1200,6 +1213,8 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
         const args={...arbitrary,quote_mint:mint,venue:"lean_amm_v2"};
         const build=await readResult(flexible,"build_announce",args);
         assert.equal(build.quote_token_program,tp);
+        assert.equal(build.swap_fee.fee_currency,"raise_token");
+        assert.equal(build.swap_fee.settings.collection,"quote");
         if(tp===M.TOKEN_2022)for(const venue of ["meteora","raydium","meteora_dlmm"]){
           const plan=await readResult(flexible,"plan_presale",{...args,venue});
           assert(!plan.ok && plan.problems.some(p=>p.includes("Token-2022")));
@@ -1222,6 +1237,8 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
           assert.equal(check.raise.quote_mint,mint);
           assert.equal(check.raise.quote_decimals,8);
           assert.equal(check.raise.quote_token_program,tp);
+          assert.equal(check.pool.swap_fee.settings.collection,"output");
+          assert.equal(check.pool.swap_fee.fee_currency,"swap_output");
           if(open){
             const request={wallet,presale,quote_mint:mint,amount_quote:"0.12345678"};
             const order=await readResult(flexible,"build_buy",request);

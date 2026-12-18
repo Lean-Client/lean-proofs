@@ -1,8 +1,8 @@
 // Offline creator form, sale review and participant estimates.
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {nativeFeeForm, nativeFeePlan, nativePoolRows, nativeFeeSummary, readNativeFeeForm} from "../src/nativeFeeUI.js";
-import {validateV2Fees, encodeV2Fees, decodeV2Fees, FIXED_V2_FEES} from "../src/ammV2Fees.js";
+import {nativeFeeForm, nativeFeePlan, nativeFeeEditor, nativePoolRows, nativeFeeSummary, readNativeFeeForm} from "../src/nativeFeeUI.js";
+import {validateV2Fees, encodeV2Fees, decodeV2Fees, DEFAULT_V2_FEES, FIXED_V2_FEES} from "../src/ammV2Fees.js";
 import {tokenForm, tokenPlan, extensionRows, tokenWarnings, tokenDetails} from "../src/creatorTokenUI.js";
 import {walletPolicy, capTotal} from "../src/walletCapUI.js";
 import {presaleEconomics, poolCurve, formatRatio, openingValuations, quotePoolValuations, quoteValuations} from "../src/presaleEconomics.js";
@@ -24,7 +24,7 @@ test("legacy Fair Launch can only preview an edited draft, and no invalid edit f
   assert.equal(nativeFeeSummary(),"1% fixed fee");
   assert.equal(nativePoolRows(undefined,"SOL",true)[0][1],"0.75% LP · 0.25% protocol");
   assert.equal(nativeFeePlan(null,{}).fees,undefined);
-  assert.deepEqual(nativeFeePlan(null,configurable).fees,FIXED_V2_FEES);
+  assert.deepEqual(nativeFeePlan(null,configurable).fees,DEFAULT_V2_FEES);
   const f=nativeFeeForm(custom);
   assert.equal(nativeFeePlan(f,{}).preview,true);
   assert.equal(nativeFeePlan(f,configurable).preview,false);
@@ -36,14 +36,33 @@ test("legacy Fair Launch can only preview an edited draft, and no invalid edit f
   assert.match(nativeFeePlan(f,configurable,max,10000n,9500).error,/overflow/);
 });
 
+test("new announcements collect in the raise token and old drafts require an explicit selection",()=>{
+  assert.equal(nativeFeeForm().mode,1);
+  const old=decodeV2Fees(encodeV2Fees({...custom,mode:0,compound:0}));
+  const form=nativeFeeForm(old);
+  const pending=nativeFeePlan(form,configurable);
+  assert.equal(form.mode,0);
+  assert.equal(pending.fees,undefined);
+  assert.match(pending.error,/choose the raise token/);
+  const html=nativeFeeEditor(pending,form,"USDC",true,String);
+  assert.doesNotMatch(html,/data-nf-pick="mode:0"/);
+  for (const mode of [1,2]) {
+    assert.ok(html.includes('data-nf-pick="mode:'+mode+'" aria-pressed="false"'));
+    const plan=nativeFeePlan({...form,mode},configurable);
+    assert.deepEqual(plan.fees,{...old,mode,compound:mode===2?5000:0});
+    assert.match(nativeFeeEditor(plan,{...form,mode},"USDC",true,String),/LP and protocol fees accrue in USDC/);
+  }
+  assert.equal(Object.fromEntries(nativePoolRows(old,"USDC",true))["LP and protocol fees"],"In the swap output token");
+});
+
 test("all pool settings round-trip between agent bytes and the editable form",()=>{
-  for (const t of [FIXED_V2_FEES,custom,{...custom,schedule:1,reduction:100000n,byTime:false}]) {
+  for (const t of [FIXED_V2_FEES,DEFAULT_V2_FEES,custom,{...custom,schedule:1,reduction:100000n,byTime:false}]) {
     const decoded=decodeV2Fees(encodeV2Fees(t));
     assert.deepEqual(readNativeFeeForm(nativeFeeForm(decoded)),t);
   }
   const rows=Object.fromEntries(nativePoolRows(custom,"USDC",false));
   assert.equal(rows["LP fees reinvested"],"43.21%");
-  assert.equal(rows["Fee collection"],"USDC only");
+  assert.equal(rows["LP and protocol fees"],"USDC only");
   assert.match(rows["Trading opens"],/1 second after/);
   assert.match(rows["Virtual reserves"],/10000000000000000/);
   assert.match(rows["Adjustable pool"],/move the price/);

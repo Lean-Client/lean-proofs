@@ -7,6 +7,15 @@ export const FIXED_V2_FEES = Object.freeze({
   periods:0n, frequency:0n, reduction:0n, filter:0, decay:0, dynamicReduction:0, maxVolatility:0, control:0,
   virtualA:0n, virtualB:0n, activationDelay:0n,
 });
+// The original fixed-fee release collects in the output token. Decoding
+// announced terms must also keep an explicit mode 0 unchanged.
+export const DEFAULT_V2_FEES = Object.freeze({ ...FIXED_V2_FEES, mode:1 });
+
+// Creation policy only. Existing launches must settle with their original terms.
+export function requireQuoteCollection(fees) {
+  if (fees.mode === 0)
+    throw new RangeError('This draft uses output-token fees. In Pool & team, choose the raise token for LP and protocol fees, with or without LP reinvestment.');
+}
 
 const check = (ok, message) => { if (!ok) throw new RangeError(message); };
 const uint = (value, limit) => typeof value === 'bigint' && value >= 0n && value <= limit;
@@ -30,7 +39,7 @@ export function validateV2Fees(fees) {
     'Specify the starting Lean AMM v2 swap fee.');
   for (const key of Object.keys(fees))
     check(Object.hasOwn(FIXED_V2_FEES, key), 'Unknown Lean AMM v2 setting: ' + key);
-  const t = {...FIXED_V2_FEES, ...fees};
+  const t = {...DEFAULT_V2_FEES, ...fees};
   for (const key of ['byTime','adjustable','dynamic']) check(typeof t[key] === 'boolean', 'Invalid ' + key);
   for (const [key,max] of Object.entries(numeric))
     check(Number.isInteger(t[key]) && t[key] >= 0 && t[key] <= max, 'Invalid ' + key);

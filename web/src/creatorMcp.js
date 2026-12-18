@@ -1,18 +1,19 @@
 // Exact MCP inputs and readbacks shared by Fair Launch plans and announcements.
-import { validateV2Fees, endingV2Fee, protocolV2Rate, FIXED_V2_FEES } from "./ammV2Fees.js";
+import { validateV2Fees, endingV2Fee, protocolV2Rate, DEFAULT_V2_FEES, FIXED_V2_FEES } from "./ammV2Fees.js";
 import { extensionProblems } from "./launchmint.js";
 
 const text = description => ({ type:"string", description });
 const uint = (maximum, description, minimum = 0) => ({ type:"integer", minimum, maximum, description });
 const fields = (properties, required, description) => ({ type:"object", properties, required, additionalProperties:false, description });
 const choice = (values, description) => ({ type:"string", enum:values, description });
+// Keep index 0 for already-announced pools. Only 1 and 2 can be requested.
 const collections = ["output", "quote", "compound"];
 const schedules = ["fixed", "linear", "exponential"];
 const raw = description => ({...text(description), pattern:"^[0-9]{1,20}$"});
 const pct = description => ({...text(description), pattern:"^(?:[0-9]{1,2}(?:[.][0-9]{1,7})?|[.][0-9]{1,7})$"});
 export const poolSchema = fields({
   opening_pct:pct("Total opening base fee, 0.05 through 89 percent. Example \"0.3\" for 0.30%."),
-  collection:choice(collections,"Default output. Quote collects in the selected raise asset. Compound reinvests part of LP fees."),
+  collection:choice(collections.slice(1),"LP and protocol fees accrue in the raise token. Default quote. Compound reinvests a share of LP fees in the pool."),
   compound_bps:uint(10000,"Share of the LP fees to reinvest. Use only with compound collection."),
   clock:choice(["slots","seconds"],"Clock for activation delay and fee periods. Default slots."),
   activation_delay:raw("Delay from settlement in the selected clock. Maximum 6696000 slots or 2678400 seconds."),
@@ -31,7 +32,7 @@ export const poolSchema = fields({
   virtual_token_units:raw("Virtual base reserve in raw token units. Default zero."),
   virtual_quote_units:raw("Virtual quote reserve in lamports or raise token base units. Default zero."),
   adjustable:{type:"boolean",description:"Allows an unlocked sole position holder to move the price. Default false."}
-},["opening_pct"],"Lean AMM v2 pool terms. Requires a configurable program for the chosen wallet limit. Omission uses a fixed 1% swap fee and no virtual reserves.");
+},["opening_pct"],"Lean AMM v2 pool terms. Requires a configurable program for the chosen wallet limit. Omission uses a fixed 1% swap fee in the raise token and no virtual reserves.");
 
 export const protocolSchema = fields({
   program:text("Reviewed frozen program on Solana. Its upgrade authority must be revoked."),
@@ -75,13 +76,14 @@ function formatPct(ppb) {
 }
 
 export function parsePool(a) {
-  if (a === undefined) return FIXED_V2_FEES;
+  if (a === undefined) return DEFAULT_V2_FEES;
   const schedule = schedules.indexOf(a.schedule ?? "fixed");
   requireValue(schedule === 1 || a.step_pct === undefined, "Use step_pct only for a linear schedule.");
   requireValue(schedule === 2 || a.reduction_bps === undefined, "Use reduction_bps only for exponential decay.");
   requireValue(schedule ? a.periods && a.frequency && (schedule === 1 ? a.step_pct : a.reduction_bps)
     : a.periods === undefined && a.frequency === undefined, "A changing fee requires periods, frequency and a matching reduction.");
-  const mode = collections.indexOf(a.collection ?? "output");
+  const mode = collections.indexOf(a.collection === undefined ? "quote" : a.collection);
+  requireValue(mode > 0, "Choose quote or compound for collection. LP and protocol fees accrue in the raise token.");
   requireValue(mode === 2 || a.compound_bps === undefined, "Select compound before setting compound_bps.");
   const v = a.dynamic;
   return validateV2Fees({
@@ -126,9 +128,11 @@ export function describePool(settings) {
   };
   const label = opening + "%" + (t.schedule ? " to " + ending + "% (" + terms.schedule + ")" : "") +
     (t.dynamic ? " plus a volatility fee" : "");
-  return {configurable_at_announce:settings != null, settings:terms, opening_lp_pct:lp, opening_protocol_pct:cut,
+  return {configurable_at_announce:settings != null, settings:terms, fee_currency:t.mode ? "raise_token" : "swap_output",
+    opening_lp_pct:lp, opening_protocol_pct:cut,
     ending_base_pct:ending, label,
     note:"Opening base fee " + opening + "% total, " + lp + "% to LPs and " + cut + "% to the protocol before rounding. " +
+      "LP and protocol fees accrue in the " + (t.mode ? "raise token" : "swap output token") + ". " +
       "Swaps pay fees separately from the 5% launch fee."};
 }
 

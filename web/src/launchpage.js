@@ -2109,6 +2109,7 @@ export function launchPage(x) {
       </div>
       <div class="wizard-draft" id="wizardDraft"></div>
       ${draftNotice ? `<p class="msg">${esc(draftNotice)}</p>` : ""}
+      ${draftNotice && W.step !== 2 && pl.native?.configurable && W.nativeFees?.mode === 0 ? `<p class="msg warn" role="status">${esc(pl.native.error)}</p>` : ""}
       ${W.directoryProgram && !W.handover ? `<div id="wDirectory" class="sb-protocol">
         <b>Protocol from the Directory</b> ${evidenceLinks(W.directoryProgram)}<br>
         <code>${esc(W.directoryProgram)}</code><br>
@@ -2194,7 +2195,7 @@ export function launchPage(x) {
         <div class="opts pool-options">${LV.creationVenues(pin).map((v, i) => {
           const issue=pl.venueIssues[v], on = !issue && pin.programs.some((p) => p.venue === v);
           const description = v === LV.AMM_V2 && LV.scheduledProgram(pin, v, pl.limited)?.configurableFees
-            ? "Set fees, virtual reserves and position settings." : VENUE_PICK[v][1];
+            ? "Set fees in the raise token, virtual reserves and position settings." : VENUE_PICK[v][1];
           return `<button type="button" class="opt" data-venue="${v}" aria-pressed="${W.venue === v}"${on ? "" : " disabled"}>
             <img class="pool-mark" width="34" height="34" alt="" src="${poolMark[v]}">
             <b>${VENUE_PICK[v][0]}${i === 0 ? '<span class="rec">Recommended</span>' : ""}</b>

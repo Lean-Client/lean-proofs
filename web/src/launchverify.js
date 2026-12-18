@@ -11,6 +11,7 @@ import * as F from './farm.js';
 import * as L from './launch.js';
 import * as LM from './launchmint.js';
 import { VENUE_V2, V2_AMM, verifyV2, announceV2, isV2FeeBuild } from './ammV2.js';
+import { requireQuoteCollection } from './ammV2Fees.js';
 import { addTokenHook, addQuoteHook } from './creatorHook.js';
 import { inspectCreatorMint, netAmount } from './creatorToken.js';
 import { quoteBuilds } from "./quoteBuilds.js";
@@ -947,8 +948,10 @@ export async function announceTx({ read, pin, venue, launcher, launch, mint, new
     : cap ? capProgram(pin, venue) || fail('Wallet limits are in preview. This venue has no active capped program.')
     : pin.programs.find((p) => p.venue === venue && !p.walletCaps && !p.scheduled) || fail('no launch program is pinned for this venue on this cluster');
   const mintMode = t.mintMode ?? t.protocol?.mintMode ?? 0, customToken = t.customToken ?? false;
-  if (venue === AMM_V2) L.checkV2Sale({...t, walletCapBps, poolBps:t.bps}, prog.configurableFees === true);
-  else if (mintMode === 2 || customToken || t.terms?.ammV2Fees) fail('Custom settings require Lean AMM v2.');
+  if (venue === AMM_V2) {
+    L.checkV2Sale({...t, walletCapBps, poolBps:t.bps}, prog.configurableFees === true);
+    if (prog.configurableFees) requireQuoteCollection(t.terms.ammV2Fees);
+  } else if (mintMode === 2 || customToken || t.terms?.ammV2Fees) fail('Custom settings require Lean AMM v2.');
   const checks = {read, pin, program:prog.program, quote:t.quote};
   const verified = venue === AMM_V2 ? await verifyNative(checks) : await gate(checks);
   if (venue === DLMM) await checkDlmmRelease(read);

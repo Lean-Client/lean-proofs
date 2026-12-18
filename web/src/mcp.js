@@ -87,7 +87,9 @@ function validateArgs(schema, value) {
       continue;
     }
     need(types.includes(typeof v) && (typeof v !== "number" || Number.isFinite(v)), "Invalid type for " + k + ".");
-    if (rule.enum) need(rule.enum.includes(v), "Invalid value for " + k + ".");
+    if (rule.enum) need(rule.enum.includes(v), rule === poolSchema.properties.collection
+      ? "Choose quote or compound for collection. LP and protocol fees accrue in the raise token."
+      : "Invalid value for " + k + ".");
     if (rule.type === "object") validateArgs(rule, v);
   }
 }
@@ -560,9 +562,9 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
           pool_terms:[false,true].map(wallet_caps => {
             const p=LV.scheduledProgram(pin,LV.AMM_V2,wallet_caps);
             return {wallet_caps, launch_program:p?.program ?? null, configurable_fees:!!p?.configurableFees, custom_tokens:!!p?.configurableFees,
-              swap_fee:p ? describePool().note : null,
+              swap_fee:p ? describePool(p.configurableFees ? parsePool() : undefined).note : null,
               settings:!p ? "No matching release." : p.configurableFees
-                ? "Set amm_v2_fees for a custom pool. A 1% fixed swap fee is the default. Use custom_token for retained mint authority or extensions."
+                ? "Set amm_v2_fees for a custom pool. The default is 1% in the raise token. Choose quote or compound for collection. Use custom_token for retained mint authority or extensions."
                 : "This frozen launch program fixes the swap fee at 1%. It requires mint authority revocation or protocol handover, freeze authority revocation and metadata extensions only."};
           }),
           settlement:v2Settlement, upgrade_risk:v2Risk }

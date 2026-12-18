@@ -5,6 +5,7 @@ import { PublicKey, TransactionInstruction, SYSVAR_CLOCK_PUBKEY, AddressLookupTa
   AddressLookupTableProgram, TransactionMessage, VersionedTransaction } from '@solana/web3.js';
 import { Buffer } from 'buffer';
 import * as L from './launch.js';
+import { requireQuoteCollection } from './ammV2Fees.js';
 import { hookKeys, resolveHook, appendHook, quotePolicy } from './creatorHook.js';
 import { inspectCreatorMint, netAmount } from './creatorToken.js';
 import { buildV1, inspectV1, stampV1 } from './launchWire.js';
@@ -175,6 +176,7 @@ function checkAnnouncedAccounts(pin, sale) {
 
 export function announceV2(pin, sale) {
   const mode = checkSale(pin, sale);
+  if (pin.configurableFees) requireQuoteCollection(sale.terms.ammV2Fees);
   if (sale.program != null && !P(sale.program).equals(P(pin.program))) throw new Error('Wrong v2 launch program.');
   const quoteVault = checkAnnouncedAccounts(pin, sale);
   // Announce carries only the mint and the vault derived above. The token

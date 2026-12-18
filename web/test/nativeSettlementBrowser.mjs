@@ -56,6 +56,9 @@ window.go=async ({accounts,launch,program,pins,instant,custom})=>{
  }};
  const r=await LV.readLaunch({pin,read,address:launch});
  if (!!r.l.instant!==instant || !!r.l.customSplit!==custom) throw Error("wrong sale release or token split");
+ // These configurable sales were already announced with output-token fees.
+ // Both signing requests must still run under their recorded mode 0.
+ if ((instant || custom) && r.l.terms.ammV2Fees?.mode!==0) throw Error("existing fee policy changed");
  if (instant) {
    // The record must contain absolute times, even for immediate openings.
    const d=ledger.get(launch).data;
