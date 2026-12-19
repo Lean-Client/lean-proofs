@@ -1,0 +1,83 @@
+import FarmAudit.OpenProbeTransferMetas
+namespace FarmAudit.Guard.Opening.Probe
+open LeanSVM Spec Spec.Built FarmSafety
+
+def writesSourceInfo (x : Tx) : List StackWrite :=
+  (StackWrite.byte 0x200002f42 ((x.base.readU8 (x.account 3 + 3)).toUInt64).toUInt8) ::
+  (StackWrite.byte 0x200002f41 ((x.base.readU8 (x.account 3 + 2)).toUInt64).toUInt8) ::
+  (StackWrite.byte 0x200002f40 ((x.base.readU8 (x.account 3 + 1)).toUInt64).toUInt8) ::
+  (StackWrite.word 0x200002f38 (0x0)) ::
+  (StackWrite.word 0x200002f30 (x.account 3 + 40)) ::
+  (StackWrite.word 0x200002f28 (x.account 3 + 88)) ::
+  (StackWrite.word 0x200002f20 ((x.base.readU64 (x.account 3 + 80)))) ::
+  (StackWrite.word 0x200002f18 (x.account 3 + 72)) ::
+  (StackWrite.word 0x200002f10 (x.account 3 + 8)) ::
+  (writesTransferMetas x)
+
+structure RegsSourceInfo (x : Tx) (r : Nat → UInt64) : Prop where
+  r0 : r 0 = 0x0
+  r6 : r 6 = x.account 5
+  r7 : r 7 = 0x200001fa8
+  r8 : r 8 = x.account 4
+  r9 : r 9 = x.account 2
+  r10 : r 10 = 0x200003000
+
+theorem traceSourceInfo (x : Tx) (saved : Region x) (r : Nat → UInt64) (fs : List Frame)
+    (regs : RegsTransferMetas x r) (stack : fs.map Frame.ret = [1943, 191]) :
+    ∃ u gs, Run 23 ⟨r,464,fs,image x.base (writesTransferMetas x)⟩ ⟨u,465,gs,image x.base (writesSourceInfo x)⟩ ∧
+      gs.map Frame.ret = [1943, 191] ∧ RegsSourceInfo x u := by
+  have beginRun := Run.zero (Mach.mk r 464 fs (image x.base (writesTransferMetas x)))
+  have room464 : fs.length + 1 < 64 := by
+    have depth := congrArg List.length stack
+    simp at depth
+    omega
+  let f464 := callerFrame r 465
+  let entered464 := set r 10 (r 10 + 4096)
+  have sp464 : entered464 10 = (0x200004000) := address_add (0x200003000) 4096 (0x200004000) (show r 10 = (0x200003000) from regs.r10) rfl
+  have path464 : Run _ _ ⟨entered464,399,(f464::fs),image x.base (writesTransferMetas x)⟩ := beginRun.snoc (pushCall 464 399 r fs (image x.base (writesTransferMetas x)) lean_farms_464 room464)
+  let u399 := set entered464 3 ((x.base.readU64 (x.account 3 + 80)))
+  have path399 : Run _ _ ⟨u399,400,(f464::fs),image x.base (writesTransferMetas x)⟩ := path464.snoc (step_load entered464 (f464::fs) (image x.base (writesTransferMetas x)) _ _ _ _ _ (x.account 3 + 80) ((x.base.readU64 (x.account 3 + 80))) lean_farms_399 (address_add (x.account 3) 0x50 (x.account 3 + 80) (show entered464 2 = (x.account 3) from regs.r2) (rfl)) (record_word (image_agrees x.base (writesTransferMetas x) (rfl)) (saved.region 3 (by decide)) 80 (by decide)))
+  let u400 := set u399 4 ((x.base.readU8 (x.account 3 + 1)).toUInt64)
+  have path400 : Run _ _ ⟨u400,401,(f464::fs),image x.base (writesTransferMetas x)⟩ := path399.snoc (step_load u399 (f464::fs) (image x.base (writesTransferMetas x)) _ _ _ _ _ (x.account 3 + 1) ((x.base.readU8 (x.account 3 + 1)).toUInt64) lean_farms_400 (address_add (x.account 3) 0x1 (x.account 3 + 1) (show u399 2 = (x.account 3) from regs.r2) (rfl)) (congrArg UInt8.toUInt64 (input_flag (image_agrees x.base (writesTransferMetas x) (rfl)) (saved.region 3 (by decide)) 1 (by decide))))
+  let u401 := set u400 5 ((x.base.readU8 (x.account 3 + 2)).toUInt64)
+  have path401 : Run _ _ ⟨u401,402,(f464::fs),image x.base (writesTransferMetas x)⟩ := path400.snoc (step_load u400 (f464::fs) (image x.base (writesTransferMetas x)) _ _ _ _ _ (x.account 3 + 2) ((x.base.readU8 (x.account 3 + 2)).toUInt64) lean_farms_401 (address_add (x.account 3) 0x2 (x.account 3 + 2) (show u400 2 = (x.account 3) from regs.r2) (rfl)) (congrArg UInt8.toUInt64 (input_flag (image_agrees x.base (writesTransferMetas x) (rfl)) (saved.region 3 (by decide)) 2 (by decide))))
+  let u402 := set u401 6 ((x.base.readU8 (x.account 3 + 3)).toUInt64)
+  have path402 : Run _ _ ⟨u402,403,(f464::fs),image x.base (writesTransferMetas x)⟩ := path401.snoc (step_load u401 (f464::fs) (image x.base (writesTransferMetas x)) _ _ _ _ _ (x.account 3 + 3) ((x.base.readU8 (x.account 3 + 3)).toUInt64) lean_farms_402 (address_add (x.account 3) 0x3 (x.account 3 + 3) (show u401 2 = (x.account 3) from regs.r2) (rfl)) (congrArg UInt8.toUInt64 (input_flag (image_agrees x.base (writesTransferMetas x) (rfl)) (saved.region 3 (by decide)) 3 (by decide))))
+  let u403 := set u402 7 (x.account 3)
+  have path403 : Run _ _ ⟨u403,404,(f464::fs),image x.base (writesTransferMetas x)⟩ := path402.snoc (step_mov u402 (f464::fs) (image x.base (writesTransferMetas x)) _ _ _ _ lean_farms_403 regs.r2)
+  let u404 := set u403 7 (x.account 3 + 8)
+  have path404 : Run _ _ ⟨u404,405,(f464::fs),image x.base (writesTransferMetas x)⟩ := path403.snoc (addImm 404 7 0x8 (x.account 3 + 8) u403 (f464::fs) (image x.base (writesTransferMetas x)) lean_farms_404 (address_add (x.account 3) 0x8 (x.account 3 + 8) (show u403 7 = (x.account 3) from rfl) (rfl)))
+  let xs405 := (StackWrite.word 0x200002f10 (x.account 3 + 8)) :: (writesTransferMetas x)
+  have path405 : Run _ _ ⟨u404,406,(f464::fs),image x.base xs405⟩ := path404.snoc (step_store u404 (f464::fs) (image x.base (writesTransferMetas x)) _ _ _ _ _ 0x200002f10 (x.account 3 + 8) lean_farms_405 (address_add (0x200002f10) 0x0 (0x200002f10) (show u404 1 = (0x200002f10) from regs.r1) (UInt64.add_zero _)) rfl)
+  let u406 := set u404 7 (x.account 3)
+  have path406 : Run _ _ ⟨u406,407,(f464::fs),image x.base xs405⟩ := path405.snoc (step_mov u404 (f464::fs) (image x.base xs405) _ _ _ _ lean_farms_406 regs.r2)
+  let u407 := set u406 7 (x.account 3 + 72)
+  have path407 : Run _ _ ⟨u407,408,(f464::fs),image x.base xs405⟩ := path406.snoc (addImm 407 7 0x48 (x.account 3 + 72) u406 (f464::fs) (image x.base xs405) lean_farms_407 (address_add (x.account 3) 0x48 (x.account 3 + 72) (show u406 7 = (x.account 3) from rfl) (rfl)))
+  let xs408 := (StackWrite.word 0x200002f18 (x.account 3 + 72)) :: xs405
+  have path408 : Run _ _ ⟨u407,409,(f464::fs),image x.base xs408⟩ := path407.snoc (step_store u407 (f464::fs) (image x.base xs405) _ _ _ _ _ 0x200002f18 (x.account 3 + 72) lean_farms_408 (address_add (0x200002f10) 0x8 (0x200002f18) (show u407 1 = (0x200002f10) from regs.r1) (rfl)) rfl)
+  let xs409 := (StackWrite.word 0x200002f20 ((x.base.readU64 (x.account 3 + 80)))) :: xs408
+  have path409 : Run _ _ ⟨u407,410,(f464::fs),image x.base xs409⟩ := path408.snoc (step_store u407 (f464::fs) (image x.base xs408) _ _ _ _ _ 0x200002f20 ((x.base.readU64 (x.account 3 + 80))) lean_farms_409 (address_add (0x200002f10) 0x10 (0x200002f20) (show u407 1 = (0x200002f10) from regs.r1) (rfl)) rfl)
+  let u410 := set u407 3 (x.account 3)
+  have path410 : Run _ _ ⟨u410,411,(f464::fs),image x.base xs409⟩ := path409.snoc (step_mov u407 (f464::fs) (image x.base xs409) _ _ _ _ lean_farms_410 regs.r2)
+  let u411 := set u410 3 (x.account 3 + 88)
+  have path411 : Run _ _ ⟨u411,412,(f464::fs),image x.base xs409⟩ := path410.snoc (addImm 411 3 0x58 (x.account 3 + 88) u410 (f464::fs) (image x.base xs409) lean_farms_411 (address_add (x.account 3) 0x58 (x.account 3 + 88) (show u410 3 = (x.account 3) from rfl) (rfl)))
+  let xs412 := (StackWrite.word 0x200002f28 (x.account 3 + 88)) :: xs409
+  have path412 : Run _ _ ⟨u411,413,(f464::fs),image x.base xs412⟩ := path411.snoc (step_store u411 (f464::fs) (image x.base xs409) _ _ _ _ _ 0x200002f28 (x.account 3 + 88) lean_farms_412 (address_add (0x200002f10) 0x18 (0x200002f28) (show u411 1 = (0x200002f10) from regs.r1) (rfl)) rfl)
+  let u413 := set u411 2 (x.account 3 + 40)
+  have path413 : Run _ _ ⟨u413,414,(f464::fs),image x.base xs412⟩ := path412.snoc (addImm 413 2 0x28 (x.account 3 + 40) u411 (f464::fs) (image x.base xs412) lean_farms_413 (address_add (x.account 3) 0x28 (x.account 3 + 40) (show u411 2 = (x.account 3) from regs.r2) (rfl)))
+  let xs414 := (StackWrite.word 0x200002f30 (x.account 3 + 40)) :: xs412
+  have path414 : Run _ _ ⟨u413,415,(f464::fs),image x.base xs414⟩ := path413.snoc (step_store u413 (f464::fs) (image x.base xs412) _ _ _ _ _ 0x200002f30 (x.account 3 + 40) lean_farms_414 (address_add (0x200002f10) 0x20 (0x200002f30) (show u413 1 = (0x200002f10) from regs.r1) (rfl)) rfl)
+  let xs415 := (StackWrite.word 0x200002f38 (0x0)) :: xs414
+  have path415 : Run _ _ ⟨u413,416,(f464::fs),image x.base xs415⟩ := path414.snoc (step_store u413 (f464::fs) (image x.base xs414) _ _ _ _ _ 0x200002f38 (0x0) lean_farms_415 (address_add (0x200002f10) 0x28 (0x200002f38) (show u413 1 = (0x200002f10) from regs.r1) (rfl)) rfl)
+  let xs416 := (StackWrite.byte 0x200002f40 ((x.base.readU8 (x.account 3 + 1)).toUInt64).toUInt8) :: xs415
+  have path416 : Run _ _ ⟨u413,417,(f464::fs),image x.base xs416⟩ := path415.snoc (step_store u413 (f464::fs) (image x.base xs415) _ _ _ _ _ 0x200002f40 ((x.base.readU8 (x.account 3 + 1)).toUInt64) lean_farms_416 (address_add (0x200002f10) 0x30 (0x200002f40) (show u413 1 = (0x200002f10) from regs.r1) (rfl)) rfl)
+  let xs417 := (StackWrite.byte 0x200002f41 ((x.base.readU8 (x.account 3 + 2)).toUInt64).toUInt8) :: xs416
+  have path417 : Run _ _ ⟨u413,418,(f464::fs),image x.base xs417⟩ := path416.snoc (step_store u413 (f464::fs) (image x.base xs416) _ _ _ _ _ 0x200002f41 ((x.base.readU8 (x.account 3 + 2)).toUInt64) lean_farms_417 (address_add (0x200002f10) 0x31 (0x200002f41) (show u413 1 = (0x200002f10) from regs.r1) (rfl)) rfl)
+  let xs418 := (StackWrite.byte 0x200002f42 ((x.base.readU8 (x.account 3 + 3)).toUInt64).toUInt8) :: xs417
+  have path418 : Run _ _ ⟨u413,419,(f464::fs),image x.base xs418⟩ := path417.snoc (step_store u413 (f464::fs) (image x.base xs417) _ _ _ _ _ 0x200002f42 ((x.base.readU8 (x.account 3 + 3)).toUInt64) lean_farms_418 (address_add (0x200002f10) 0x32 (0x200002f42) (show u413 1 = (0x200002f10) from regs.r1) (rfl)) rfl)
+  let u419 := set u413 0 (0x0)
+  have path419 : Run _ _ ⟨u419,420,(f464::fs),image x.base xs418⟩ := path418.snoc (step_mov u413 (f464::fs) (image x.base xs418) _ _ _ _ lean_farms_419 rfl)
+  obtain ⟨popped420,exit420,return420,keep420⟩ := pop_result 420 lean_farms_420 u419 f464 fs (image x.base xs418)
+  have path420 : Run _ _ ⟨popped420,465,fs,image x.base xs418⟩ := path419.snoc (exit420)
+  exact ⟨popped420,fs,path420,stack,⟨return420.trans (show u419 0 = (0x0) from rfl),(keep420.six.trans (show f464.r6 = (x.account 5) from regs.r6)),(keep420.seven.trans (show f464.r7 = (0x200001fa8) from regs.r7)),(keep420.eight.trans (show f464.r8 = (x.account 4) from regs.r8)),(keep420.nine.trans (show f464.r9 = (x.account 2) from regs.r9)),(keep420.sp.trans (show f464.r10 = (0x200003000) from regs.r10))⟩⟩
+end FarmAudit.Guard.Opening.Probe

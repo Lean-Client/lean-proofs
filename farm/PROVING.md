@@ -1,5 +1,7 @@
 # The compiled program: what is proven of it, and what is not
 
+For the current tracked ELF, see the separate [P4 proof and replay](FarmAudit/README.md).
+
 **This file is about the build before Token-2022 was added**, sha256
 `47271d70694f10cd45aadad0b8fdd8e07c9d6c1f57d62c09efd74db59fada996` (16,568 bytes, 2,029 instructions). The program
 has since changed (every instruction checks the token program and the mint's extensions; a vault may be a
@@ -11,7 +13,7 @@ The theorems in `LeanFarms/` are about the Lean source.
 
 ## Summary
 
-**No slot of the standard is proven of the build.** What is proven at bytecode level is one theorem about every
+**This historical proof did not establish a slot of the standard for that build.** What is proven at bytecode level is one theorem about every
 Exit, and the pieces around it:
 
 | | statement | status |

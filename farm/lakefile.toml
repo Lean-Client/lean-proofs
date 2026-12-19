@@ -23,3 +23,9 @@ name = "LeanFarms"
 name = "Proof"
 globs = ["Proof.+"]
 moreLeanArgs = ["--tstack=1048576"]
+
+# Separate from the historical Proof.Built tables.
+[[lean_lib]]
+name = "FarmAudit"
+globs = ["FarmAudit.+"]
+moreLeanArgs = ["-j1", "-DElab.async=false", "-M5500"]
