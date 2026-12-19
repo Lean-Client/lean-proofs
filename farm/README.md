@@ -113,6 +113,9 @@ On a shared machine every Lean build runs through `scripts/run.sh`: niced, four 
 
 ## What is proven
 
+For the pinned bytecode, [FarmAudit.elf_p4](FarmAudit/README.md) proves exit and recovery of principal under
+the v1.4 premises. Run `bash farm/scripts/check-elf-p4.sh` from the repository root.
+
 Of the **source** (`LeanFarms.entrypoint`), by Lean's kernel, on Lean's three standard axioms:
 
 | theorem | file | statement |
@@ -148,16 +151,13 @@ not allowed (`fee_mint_refused`).
   here is the build above. A farm that stakes an SPL Token (as lSOL) does not need Token-2022 to exit.
 * **Exit forfeits rewards not claimed.** Send Claim and Exit together.
 * **Rewards released while nobody is staked** stay in the reward vault for ever.
-* **The binary.** Nothing is proven of `build/lean_farms.so`; it is tested.
 
 ## What is not proven
 
-* **The compiled program.** The slots are proven of the Lean source only; no slot is proven of
-  `build/lean_farms.so`, and nothing at all is proven of the present build: what `Proof/` and `PROVING.md` hold
-  (every Exit of the build reaches an exit, and P4 of the build from an unproven refinement) was done for the build
-  before Token-2022 was added and has to be done again for this one. Everything about the build is tested
-  (`make test`), not proven.
-* That Stake and Claim succeed when they should: Exit's success is proven for every valid Exit (`p4`, source),
+* **The compiled program.** The [bytecode proof](FarmAudit/README.md) covers P4 for the pinned build.
+  The other six slots and a general refinement of the source remain outside that proof. The older
+  `Proof/Built` tables and `make prove` concern the historical build described in [PROVING.md](PROVING.md).
+* That Stake and Claim succeed when they should: Exit's success is proven for every valid Exit (`p4`, source and pinned bytecode),
   Open's for one concrete input (`LeanFarms/Witness.lean`: a kernel-checked successful Open, so the slots' premises
   can be met: a step exists and a reachable chain holds a farm; no reachable chain with a position is exhibited).
 * When rewards are released is fixed by this program (a rate per slot between two slots) but by no slot of the

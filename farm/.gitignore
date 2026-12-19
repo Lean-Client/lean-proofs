@@ -3,3 +3,4 @@ build/*
 !build/lean_farms.so
 target/
 Proof/Farm/Try*.lean
+FarmAudit/Built/
