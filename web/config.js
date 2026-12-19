@@ -32,7 +32,7 @@ window.LPM = {
   // --final, each dump equal to its build) with their frozen lookup tables. The v4 mainnet programs (3n692Frk…,
   // AYfyDUMD…, 3mYWY2kg…) stay on chain unused: mainnet uses v5 or the separate capped family.
   launches: {
-    "mainnet-beta": { amm: { program: "FgaGBnR2mw3Yjqifmb78JXBpDXHH2FkxbCxutHBdx44N", build: "9b2d5ff0a40747543fd9380296e3cb45cded508f801785404eb10b2d1b8d17c0", size: 61504 },
+    "mainnet-beta": { pump:true, amm: { program: "FgaGBnR2mw3Yjqifmb78JXBpDXHH2FkxbCxutHBdx44N", build: "9b2d5ff0a40747543fd9380296e3cb45cded508f801785404eb10b2d1b8d17c0", size: 61504 },
       cpmm: { program: "Hg6wmthzWZcsZAK2iq4kRSxYxVKLpyCgQGsfhbd3XLgd", build: "be58b16362b15034f0a4074f912dc78ea515f6b10da5941ce5bcb5a7f761f4cd", size: 66944 },
       damm: { program: "C6ajA8V37cYSuDwxaiegExSAZ5CZNghs2ToXQwDLYFsj", build: "e3b35b3a75470bad4724b370adc174881e33608768071b57c24c6e1085ef3028", size: 64224 },
       scheduled: {

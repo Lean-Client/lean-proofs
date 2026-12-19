@@ -9,7 +9,7 @@ export function walletPolicy(w, soft, supportsDynamic) {
   // Older venues have a single optional amount input. Their pre-v5 drafts
   // can restore as "off", but an amount typed into that input must take effect.
   const mode = w.capMode === "auto" ? supportsDynamic ? "dynamic" : "fixed" :
-    w.capMode === "off" && ![4,5].includes(w.venue) ? "fixed" : w.capMode;
+    w.capMode === "off" && ![4,5,6].includes(w.venue) ? "fixed" : w.capMode;
   if (mode !== "dynamic") return {mode, limited:mode === "fixed" && !!w.walletCap.trim(), bps:0, preview:false};
   const m = /^(\d{1,3})(?:\.(\d{1,2}))?$/.exec(w.walletCapPct.trim());
   const n = m && Number(m[1] + (m[2] || "").padEnd(2,"0"));
@@ -26,7 +26,7 @@ export function walletLabel(pl, q, fmt) {
 export function walletEditor(w, pl, q, esc, fmt, pick) {
   const {mode, bps, preview} = pl.capPolicy;
   const active = mode === "dynamic";
-  const choices = pl.native || active ? pick("data-wallet-mode", mode, [
+  const choices = pl.native || pl.pump || active ? pick("data-wallet-mode", mode, [
     ["dynamic", pl.dynamicReady ? "Dynamic" : "Dynamic · preview"], ["fixed","Fixed"], ["off","No limit"]
   ]) : "";
   const range = bps && pl.walletCap && pl.hard && pl.hard < (1n << 64n) && pl.soft <= pl.hard ?

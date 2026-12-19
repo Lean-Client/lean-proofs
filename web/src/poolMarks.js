@@ -23,4 +23,14 @@ const raydium = image(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 4
   </g>
 </svg>`);
 
-export const poolMark = {1:"/logo.svg", 2:raydium, 3:meteora, 4:"/logo.svg", 5:meteora};
+// Two-tone capsule for the Pump.fun curve option.
+const pump = image(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">
+  <g transform="rotate(-45 18 18)">
+    <rect x="2" y="10" width="32" height="16" rx="8" fill="#fff"/>
+    <path fill="#58dda3" d="M18 10h8a8 8 0 0 1 0 16h-8Z"/>
+    <rect x="2" y="10" width="32" height="16" rx="8" fill="none" stroke="#193e35" stroke-width="2"/>
+    <path stroke="#193e35" stroke-width="2" d="M18 10v16"/>
+  </g>
+</svg>`);
+
+export const poolMark = {1:"/logo.svg", 2:raydium, 3:meteora, 4:"/logo.svg", 5:meteora, 6:pump};

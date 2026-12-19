@@ -32,8 +32,9 @@ export async function buildLaunchIndex(pin,addresses,reader) {
     if(!items.length)return data;
     const keep=new Set([LV.CLOCK]);
     for(const r of items){
-      for(const k of [r.address,r.l.mint,r.l.vault,r.l.quoteVault,r.l.extendedQuote?r.l.quoteMint:null])if(k)keep.add(k);
-      r.name=LV.selfName(r.mintData,r.l.mint);
+      for(const k of r.mint?.pending ? [r.address] :
+        [r.address,r.l.mint,r.l.vault,r.l.quoteVault,r.l.extendedQuote?r.l.quoteMint:null])if(k)keep.add(k);
+      r.name=r.name||LV.selfName(r.mintData,r.l.mint);
     }
     const packed=[];
     let bytes=0;
@@ -85,7 +86,7 @@ export async function previewGroup(data,pin){
   for(const r of items){
     ensure([L.ANNOUNCED,L.FINALIZED,L.RECLAIMED].includes(r.l.state) &&
       r.l.hard>0n && r.l.soft>0n && r.l.tPresale>0n && r.l.decimals<=255);
-    r.name=labels.get(r.address)||null;
+    r.name=r.name||labels.get(r.address)||null;
   }
   return {cluster:mainnet,items,unread:rows.filter(r=>r.error),preview:true,at:data.at};
 }

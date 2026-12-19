@@ -1,8 +1,10 @@
 // Distinguish launch terms, observed state and the separate source proof.
-import {ANNOUNCED, FINALIZED, RECLAIMED} from "./launch.js";
+import {PUMP} from "./pump.js";
+import {ANNOUNCED, FINALIZED, RECLAIMED, refundable} from "./launch.js";
 import {CPMM, AMM_V2, DLMM} from "./launchverify.js";
 
 export function liquidityState(l) {
+  if(l.venue===PUMP)return ["none","Pump.fun curve","This sale creates no LP position. Pump.fun controls any later migration to a pool."];
   if(l.state===RECLAIMED)return ["none","Reclaimed","The creator took back the sale tokens. No liquidity was opened by this Fair Launch."];
   const type=l.terms.lpLock;
   if(![0,1,2].includes(type)||![ANNOUNCED,FINALIZED].includes(l.state))return ["none","Unknown","The account does not identify a supported lock."];
@@ -27,9 +29,9 @@ export function verificationRows(r,source,limit){
   const qualified=match&&source;
   const out=[
     ["Launch program",...build,"program"],
-    ["Mint authority",...authority(m.mintAuthority,"This mint cannot issue more units under the current token rules.",
+    ["Mint authority",...authority(m?.mintAuthority,"This mint cannot issue more units under the current token rules.",
       "More tokens can be issued. Review who controls the mint and any declared protocol."),"mint"],
-    ["Freeze authority",...authority(m.freezeAuthority,"The mint has no authority to freeze an individual token account.",
+    ["Freeze authority",...authority(m?.freezeAuthority,"The mint has no authority to freeze an individual token account.",
       "The freeze authority can restrict token transfers."),"mint"],
     ["Pool liquidity",...lock,"sale"],
     ["Team allocation",l.tTeam?"warn":"none",l.tTeam?"Vested share":"None declared",
@@ -43,6 +45,12 @@ export function verificationRows(r,source,limit){
       qualified?"The published Lean proofs cover selected rules for successful calls, including allocation, settlement and refunds under account and funding assumptions. They do not establish compiler equivalence, future prices or the behavior of external venues.":
       "The page could not match this program to a reviewed source release. Check the exact deployment and its build.","source"],
   ];
+  if(l.venue===PUMP && l.state!==FINALIZED) {
+    const failed=r.now!=null && refundable(l,r.now);
+    out.splice(1,2,["New mint","none",failed?"No mint created":"Pending settlement",
+      failed?"The sale ended without a curve purchase. Check your receipts for refunds.":
+        "The reserved mint address becomes a token only at settlement. Check the actual authorities after creation.","sale"]);
+  }
   if(l.protocol)out.splice(4,0,["Receiving protocol","warn","Separate program","The Fair Launch proofs do not establish what the receiving program will do with tokens or authority.","protocol"]);
   return out;
 }

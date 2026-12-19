@@ -27,7 +27,11 @@ import { Keypair, PublicKey, TransactionInstruction, TransactionMessage, Version
 import * as M from "./market.js";
 import * as L from "./launch.js";
 import * as LV from "./launchverify.js";
-import { quoteValuations, quotePoolValuations } from "./presaleEconomics.js";
+import { PUMP, pumpQuote, pumpProgram, readPump, pumpFinalize, pumpAnnounce } from "./pumpWire.js";
+import { PUMP_ID, PUMP_SLOT, samePump } from "./pump.js";
+import { pumpBuild } from "./pumpBuild.js";
+import { pumpSourceFor } from "./pumpRead.js";
+import { quoteValuations, quotePoolValuations, quoteAmount, formatRatio } from "./presaleEconomics.js";
 import * as LM from "./launchmint.js";
 import { rpcReader } from "./verify.js";
 import { SLOTS, V5, v5Slot, v5SourceFor } from "./launchpage.js";
@@ -36,10 +40,14 @@ import { CAP_PATTERN, quoteUnits, raiseUnits, walletCapLamports, walletCapUsdc }
 
 export const SITE = "https://leanclient.app/presales", PROOFS = "https://proofs.leanclient.app";
 const VENUE = { meteora_dlmm: LV.DLMM, raydium: LV.CPMM, meteora: LV.DAMM, lean_amm: LV.AMM, lean_amm_v2: LV.AMM_V2 };
-const VENUE_NAME = { 5: "meteora_dlmm", 1: "lean_amm", 2: "raydium", 3: "meteora", 4: "lean_amm_v2" };
+// Pump creates the mint at settlement. Keep it out of the existing-mint planner.
+const VENUE_NAME = { [PUMP]: "pump_fun", 5: "meteora_dlmm", 1: "lean_amm", 2: "raydium", 3: "meteora", 4: "lean_amm_v2" };
 const defaultVenue = pin => pin.custom ? "lean_amm_v2" : "raydium";
 const tokenProgram = {type:"string",enum:["token-2022","spl"],description:"Default token-2022 with on-mint metadata. SPL Token uses Metaplex."};
 const lockMetadata = {type:"boolean",description:"Default true locks the name, symbol and metadata URI at token creation. False leaves them editable by the creator."};
+const pumpRisk = "Pump.fun can upgrade its program or change its settings. Either can block settlement. Refunds open at the recorded deadline if settlement fails.";
+const pumpSettlement = "At the scheduled close anyone can create the Token-2022 mint and make one collective purchase on the Pump.fun bonding curve. The finalizer pays account creation costs. Buyers share the purchased tokens and excess SOL in proportion to their deposits, rounded down.";
+const pumpBasis = "Implied valuation in SOL from average contributor cost per token including Lean and Pump.fun fees, multiplied by the announced supply. The opening market price may differ.";
 const v2Risk = "Lean AMM v2 is upgradeable. Finalize checks its pinned executable. A change can block settlement or affect a position after launch.";
 const v2Settlement = "Finalize on the Fair Launch page in two steps. Prepare funds new accounts with SOL. Keep the signers for Finalize. A failed or competing settlement can strand rent.";
 const v2Pool = (lock, destination) => {
@@ -107,6 +115,47 @@ function walletLimit(l, deposited) {
       ["minimum_deposit_" + currency]:tok(L.effectiveMinimum(l),l.quoteDecimals) } : {}),
     ...(deposited === undefined ? {} : { ["wallet_remaining_" + currency]: cap ? tok(cap > deposited ? cap - deposited : 0n, l.quoteDecimals) : null }) };
 }
+
+// A Pump sale makes exactly one purchase. There is no fixed allocation or
+// LP. Requote at each funding level, including any unspendable lamports.
+function pumpPurchase(q,raised) {
+  return {accepted_sol:tok(q.accepted,9),lean_fee_sol:tok(q.fee,9),spent_sol:tok(q.spent,9),
+    lean_treasury_sol:tok(L.treasuryCut(q.accepted),9),lean_buyback_sol:tok(L.buybackCut(q.accepted),9),
+    curve_sol:tok(q.curveSol,9),protocol_fee_sol:tok(q.protocolFee,9),creator_fee_sol:tok(q.creatorFee,9),
+    tokens:tok(q.tokens,6),excess_sol:tok(raised-q.accepted,9),completes_curve:q.complete};
+}
+function pumpFacts({l,mint},common) {
+  const p=l.pump, finalized=l.state===L.FINALIZED, refund=common.phase==="refund";
+  const current=!refund && l.raised>=l.soft ? pumpQuote(p,l.raised<l.hard?l.raised:l.hard) : null;
+  const fdv=q=>q?.tokens ? quoteAmount([q.accepted*p.supply,q.tokens*1000000000n]) : null;
+  const flags=finalized || refund ? [] : [pumpRisk];
+  if(mint.pending)flags.push("The announced mint address is reserved. Token authorities and supply cannot be inspected until creation.");
+  if(mint.mintAuthority)flags.push("The mint has a mint authority at "+mint.mintAuthority+".");
+  if(mint.freezeAuthority)flags.push("The mint has a freeze authority at "+mint.freezeAuthority+".");
+  return {...common,venue_id:PUMP,
+    what_now:common.phase==="finalize" ? "The minimum was reached. Anyone can finalize the collective purchase." : common.what_now,
+    starting_fdv:refund ? null : {soft:fdv(pumpQuote(p,l.soft)),hard:fdv(pumpQuote(p,l.hard)),current:fdv(current)},
+    starting_fdv_basis:pumpBasis,opening_pool_fdv:null,
+    price_if_closed_now:current?.tokens ? formatRatio([current.accepted,current.tokens*1000n],15)+" SOL per token on average, including fees" : null,
+    split:{custom_split:false,tokens_to_buyers:current?tok(current.tokens,6):null,
+      tokens_to_pool:"0",tokens_to_team:"0",tokens_to_protocol:"0",token_fee:"0",fee_pct:5,fee_currency:"SOL",
+      fee_charged:finalized?tok(current.fee,9):"0",accepted_at_finalize:finalized?tok(l.used,9):null,
+      fee_if_finalized_now:current&&!finalized?tok(current.fee,9):null,fee_basis:feeRule,
+      fee_split:"The treasury receives half rounded down. The buyback address receives the remainder."},
+    pool:{venue:VENUE_NAME[PUMP],program:PUMP_ID,curve:"Pump.fun bonding curve",address:l.pool,
+      settlement:pumpSettlement,lp:null,trading_fee:null,opened:finalized?iso(l.opened):null},
+    pump:{creator:l.launcher,initial_virtual_tokens:tok(p.virtualTokens,6),initial_virtual_sol:tok(p.virtualSol,9),
+      initial_real_tokens:tok(p.realTokens,6),purchase_protocol_bps_including_block_zero_tax:Number(p.protocolBps),
+      purchase_creator_bps:Number(p.creatorBps),purchase:current?pumpPurchase(current,l.raised):null,
+      purchase_status:finalized?"settled":current?"estimate":null},
+    flags,not_covered:NOT_COVERED};
+}
+async function loadNames(read,records) {
+  const existing=records.filter(r=>!r.l.pump);
+  for(const r of existing)r.name=LV.selfName(r.mintData);
+  if(existing.length)await LM.addMetaplexNames(read,existing).catch(()=>{});
+}
+
 function quoteSplit(used, usdc, protocol, bps, asset) {
   const fee = L.fee(used), unit = asset ? "quote" : usdc ? "usdc" : "sol", fmt = n => tok(n, asset?.decimals ?? (usdc ? 6 : 9));
   const terms = { protocol, poolBps:BigInt(bps) };
@@ -134,7 +183,7 @@ async function verifiedProtocol(read,p,mintMode) {
 
 /** What an agent checks itself before it signs anything this server built: it does not have to trust this server. */
 export const CHECKLIST = [
-  "Decode the transaction yourself. The fee payer and the only signer you add is the wallet you named. Every other signature already on it is a fresh account key made for this transaction.",
+  "Decode the transaction yourself. Verify the fee payer and every signer in must_sign. A Pump.fun announcement also needs the new sale account you generated locally. Other tools may include fresh signatures for one-use accounts.",
   "Verify all programs and writable accounts. Expect System, ComputeBudget, SPL Token, Token-2022, Associated Token, the launch and venue programs and, for named SPL tokens, Metaplex. Check any transfer hook separately, including the accounts it uses.",
   "Simulate with your own node. Check the requested debit in the sale currency, the USDC mint if applicable, and the SOL cost of fees, rent and any temporary finalization loan.",
   "Read the Fair Launch account and compare its frozen program with the published build in check_programs. Inspect the mint and freeze authorities directly.",
@@ -144,7 +193,7 @@ export const CHECKLIST = [
   "Check the deployed build before choosing a replay_proofs family. Use creator for creator_evidence, amm-v2 for an original native Lean AMM v2 match and scheduled for a scheduled_evidence match.",
   "Know what is not covered: price, the venues' own upgradeable programs, Token-2022 upgrades, the token's metadata, same-block bots at Finalize.",
 ];
-export const NOT_COVERED = ["Price: nothing here says what a token is worth.", "The venues' own programs (Raydium CPMM and its locking program, Meteora DAMM v2 and Lean AMM v2) can be upgraded by their teams.",
+export const NOT_COVERED = ["Price: nothing here says what a token is worth.", "The venues' own programs (Raydium CPMM and its locking program, Meteora DAMM v2, Pump.fun and Lean AMM v2) can be upgraded by their teams.",
   "Token-2022 can be upgraded by its maintainers. External transfer hooks, mint powers, token taxes and permanent delegates can change balances or block transfers.", "Metadata: the token's name, symbol and image are what its maker wrote.", "Same-block bots: Finalize is open to anyone; a bot can finalize and buy in one transaction.",
   V5.limits, "A pinned protocol program's own behaviour, when a Fair Launch hands part of itself to one."];
 
@@ -170,15 +219,35 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
   const tierCache = new Map();
   async function tierOf(c, read, l) { if (l.venue !== LV.CPMM || !l.terms.config) return null; const [a] = await read([l.terms.config]).catch(() => []); return a && LV.cpmmConfigOk(a, LV.netOf(c)) ? LV.cpmmTier(l.terms.config, a) : null; }
   function facts(r, c, extra = {}) {
-    const l = r.l, now = r.now, ph = LV.phase(l, now), d = l.decimals ?? r.mint.decimals, s = LV.split(l), q = l.customQuote ? "SPL" : l.quote === LV.USDC ? "USDC" : "SOL", qd = l.quoteDecimals;
-    const supply = l.tPresale + l.tPool + l.tTeam + l.tProtocol, used = l.state === L.FINALIZED ? l.used : s.used;
+    const l = r.l, now = r.now, ph = LV.phase(l, now), d = l.decimals ?? r.mint.decimals, q = l.customQuote ? "SPL" : l.quote === LV.USDC ? "USDC" : "SOL", qd = l.quoteDecimals;
+    const supply = l.tPresale + l.tPool + l.tTeam + l.tProtocol;
     const finalized = l.state === L.FINALIZED, eligible = finalized || (l.raised >= l.soft && (ph === "open" || ph === "finalize"));
     const native = l.venue === LV.AMM_V2;
     const econ = { ...l, transferFee:r.creatorMint?.transferFee, epoch:r.epoch, grossSupply:r.mint.supply };
+    const controls = l.customToken ? r.creatorMint : null;
+    const common = {
+      presale: r.address, cluster: c, page: `${c === "devnet" ? PROOFS + "/launch" : SITE}/${r.address}${c === "devnet" ? "/devnet" : ""}`,
+      token: { mint: l.mint, name: l.pump?.name || r.name?.name || null, symbol: l.pump?.symbol || r.name?.symbol || null, name_note: "as its maker wrote it", decimals: d, supply: tok(l.pump?.supply ?? r.mint.supply ?? supply, d),
+        ...(l.pump ? { mint_pending:!!r.mint.pending, supply_basis:"Announced Pump.fun supply",on_chain_supply:r.mint.pending?null:tok(r.mint.supply,d) } : {}),
+        ...(native ? { mint_mode:["revoke","protocol","retain"][l.mintMode ?? 0], custom_token:!!l.customToken,
+          announced_allocation:tok(supply,d), controls } : {}), token_program: r.mint.tokenProgram === M.TOKEN_2022 ? "Token-2022" : "SPL Token",
+        ...(l.pump && r.mint.pending ? {authority_status:"unknown_until_created"} :
+          {mint_authority:r.mint.mintAuthority || null,freeze_authority:r.mint.freezeAuthority || null}) },
+      phase: ph, what_now: { notice: "Not open yet.", open: "Open: anyone can buy in.", filled: "Full. Deposits have stopped. Finalization opens at the scheduled close.", finalize: "Closed with its minimum reached: anyone can finalize to open the pool.", claim: "Launched: buyers claim their tokens.", refund: l.extendedQuote ? "Refunds open. Issuer fees or a hook may reduce or block the return." : "Refunds open: every buyer can take back 100%.", reclaimed: "Cancelled by its creator: buyers take their money back." }[ph],
+      program: r.program, venue: VENUE_NAME[l.venue], launcher: l.launcher,
+      window: { announced: iso(l.announced), opens_immediately:!!l.instant && l.start === l.announced, duration_seconds:l.end-l.start, opens: iso(l.start), closes: iso(l.end), refunds_from_if_not_finalized: iso(l.deadline), now: iso(now) },
+      raise: { currency: q, ...(l.extendedQuote?{extended_quote:true,quote_controls:quotePolicy(l.quoteInfo)}:{}), ...(l.customQuote ? {quote_mint:l.quoteMint,quote_token_program:l.quoteTokenProgram,quote_decimals:qd} : {}), raised: tok(l.raised, qd), minimum: tok(l.soft, qd), maximum: tok(l.hard, qd), ...walletLimit(l),
+        ...(l.walletCap ? { wallet_cap_rule: l.walletCapBps ? variableCapRule : capRule } : {}), early_finalization: !!l.terms.fill && !l.scheduled,
+        at_maximum: !l.terms.fill ? "Deposits continue and excess contributions are returned proportionally." :
+          l.scheduled ? "First come, first served. Deposits stop when full. Finalization waits for the scheduled close." :
+            "First come, first served. Deposits stop when full and anyone can finalize early.",
+        full: l.terms.fill ? LV.full(l) : false },
+    };
+    if(l.venue===PUMP)return pumpFacts(r,common);
+    const s = LV.split(l), used = finalized ? l.used : s.used;
     const lp = l.venue === LV.DLMM ? `${l.terms.lpDest} has ${l.terms.lpLock ? "withdrawal and fee rights" : "fee rights only"}` : native ? v2Pool(l.terms.lpLock, l.terms.lpDest) : l.terms.lpLock === 2 ? "burned at launch" : l.terms.lpLock === 0 ? `locked for ever at launch; its trading fees go to ${l.terms.lpDest}${l.lpToProtocol ? " (the pinned protocol program)" : ""}` : `sent UNLOCKED to ${l.terms.lpDest}, who can withdraw the pool's liquidity at any time`;
     const flags = [];
     const swap = native ? describePool(l.terms.ammV2Fees) : null;
-    const controls = l.customToken ? r.creatorMint : null;
     if (native) flags.push(v2Risk,...poolWarnings(l.terms.ammV2Fees,l.terms.lpLock),...tokenWarnings(controls));
     if (l.extendedQuote) flags.push(...quoteWarnings(l.quoteInfo));
     else if (l.customQuote) flags.push("Check the raise mint and freeze authority. A frozen account can block refunds and settlement.");
@@ -189,24 +258,12 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     if (r.mint.mintAuthority && !(l.mintMode === 1 && r.mint.mintAuthority === r.auth)) flags.push(`The mint has a mint authority: ${r.mint.mintAuthority}.`);
     if (r.mint.freezeAuthority) flags.push(`The mint has a freeze authority: ${r.mint.freezeAuthority}.`);
     return {
-      presale: r.address, cluster: c, page: `${c === "devnet" ? PROOFS + "/launch" : SITE}/${r.address}${c === "devnet" ? "/devnet" : ""}`,
-      token: { mint: l.mint, name: r.name?.name || null, symbol: r.name?.symbol || null, name_note: "as its maker wrote it", decimals: d, supply: tok(r.mint.supply ?? supply, d),
-        ...(native ? { mint_mode:["revoke","protocol","retain"][l.mintMode ?? 0], custom_token:!!l.customToken,
-          announced_allocation:tok(supply,d), controls } : {}), token_program: r.mint.tokenProgram === M.TOKEN_2022 ? "Token-2022" : "SPL Token", mint_authority: r.mint.mintAuthority || null, freeze_authority: r.mint.freezeAuthority || null },
-      phase: ph, what_now: { notice: "Not open yet.", open: "Open: anyone can buy in.", filled: "Full. Deposits have stopped. Finalization opens at the scheduled close.", finalize: "Closed with its minimum reached: anyone can finalize to open the pool.", claim: "Launched: buyers claim their tokens.", refund: l.extendedQuote ? "Refunds open. Issuer fees or a hook may reduce or block the return." : "Refunds open: every buyer can take back 100%.", reclaimed: "Cancelled by its creator: buyers take their money back." }[ph],
-      program: r.program, venue: VENUE_NAME[l.venue], launcher: l.launcher,
+      ...common,
       ...(l.protocol ? {protocol:{
         program:l.protocol.program, destination:l.protocol.destination, program_data_sha256:l.protocol.hash,
         seed_hex:Buffer.from(l.protocol.seed).toString("hex"), bump:l.protocol.destBump, pool_bps:Number(l.poolBps),
         mint_authority:l.mintMode===1, lp_rights:l.lpToProtocol, tokens:tok(l.tProtocol,d),
         ["quote_if_finalized_"+q.toLowerCase()]:tok(s.protocol,qd) }} : {}),
-      window: { announced: iso(l.announced), opens_immediately:!!l.instant && l.start === l.announced, duration_seconds:l.end-l.start, opens: iso(l.start), closes: iso(l.end), refunds_from_if_not_finalized: iso(l.deadline), now: iso(now) },
-      raise: { currency: q, ...(l.extendedQuote?{extended_quote:true,quote_controls:quotePolicy(l.quoteInfo)}:{}), ...(l.customQuote ? {quote_mint:l.quoteMint,quote_token_program:l.quoteTokenProgram,quote_decimals:qd} : {}), raised: tok(l.raised, qd), minimum: tok(l.soft, qd), maximum: tok(l.hard, qd), ...walletLimit(l),
-        ...(l.walletCap ? { wallet_cap_rule: l.walletCapBps ? variableCapRule : capRule } : {}), early_finalization: !!l.terms.fill && !l.scheduled,
-        at_maximum: !l.terms.fill ? "Deposits continue and excess contributions are returned proportionally." :
-          l.scheduled ? "First come, first served. Deposits stop when full. Finalization waits for the scheduled close." :
-            "First come, first served. Deposits stop when full and anyone can finalize early.",
-        full: l.terms.fill ? LV.full(l) : false },
       starting_fdv: ["refund","reclaimed"].includes(ph) ? null : quoteValuations(econ),
       opening_pool_fdv: ["refund","reclaimed"].includes(ph) || (finalized && (l.quoteInfo?.transferFee || r.creatorMint?.transferFee)) ? null : quotePoolValuations(econ),
       starting_fdv_basis: "Sale price times current token supply in whole units of the raise currency. Includes pool and reserved tokens. Current is null below the minimum. Circulating value can differ.",
@@ -235,7 +292,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
   async function readOne(c, a, wallet = null, receipts = []) {
     const read = readerOf(c, a.rpc), pin = pinOf(c);
     const r = await LV.readLaunch({ read, pin, address: key(a.presale, "presale"), wallet, receipts });
-    r.name = LV.selfName(r.mintData); await LM.addMetaplexNames(read, [r]).catch(() => {});
+    await loadNames(read,[r]);
     return { r, read, pin };
   }
   async function walletReceipts(c, a, wallet, presale) {
@@ -244,11 +301,13 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
   }
 
   // ---- transactions: unsigned for the wallet, the fresh keys' signatures only
-  async function assemble(c, a, wallet, ixs, signers = [], altAddress = null, what = "") {
+  async function assemble(c, a, wallet, ixs, signers = [], altAddress = null, what = "", localAccount = null) {
     const read = readerOf(c, a.rpc);
     const alts = altAddress ? [await LV.readAlt({ read, pin: pinOf(c), address: altAddress })] : [];
     const { value: bh } = await rpcCall(c, a.rpc, "getLatestBlockhash", [{ commitment: "confirmed" }]);
     const msg = new TransactionMessage({ payerKey: new PublicKey(wallet), recentBlockhash: bh.blockhash, instructions: ixs.map(toIx) }).compileToV0Message(alts);
+    if(localAccount)need(!signers.length && msg.header.numRequiredSignatures===2 &&
+      String(msg.staticAccountKeys[0])===wallet && String(msg.staticAccountKeys[1])===localAccount,"Unexpected announcement signers.");
     const tx = new VersionedTransaction(msg); if (signers.length) tx.sign(signers);
     const packet = Buffer.from(tx.serialize());
     need(packet.length<=1232, "The transaction exceeds the v0 packet size. An address lookup table is required.");
@@ -256,8 +315,9 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     const keys = msg.staticAccountKeys.map(String), programs = [...new Set(msg.compiledInstructions.map((i) => keys[i.programIdIndex]))];
     const before = await rpcCall(c, a.rpc, "getBalance", [wallet, { commitment: "confirmed" }]).then((x) => x.value).catch(() => null);
     const sim = await rpcCall(c, a.rpc, "simulateTransaction", [b64, { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed", accounts: { encoding: "base64", addresses: [wallet] } }]).then((x) => x.value).catch((e) => ({ err: `not simulated: ${clean(e)}` }));
+    if(localAccount)need(sim?.err===null,"Announcement simulation failed. Check the accounts, rent and current Pump.fun settings.");
     const after = sim?.accounts?.[0]?.lamports;
-    return { what, cluster: c, transaction_base64: b64, version: 0, fee_payer: wallet, must_sign: [wallet], already_signed_by_fresh_keys: signers.map((s) => s.publicKey.toBase58()),
+    return { what, cluster: c, transaction_base64: b64, version: 0, fee_payer: wallet, must_sign: localAccount?[wallet,localAccount]:[wallet], already_signed_by_fresh_keys: signers.map((s) => s.publicKey.toBase58()),
       programs, instructions: msg.compiledInstructions.length, last_valid_block_height: bh.lastValidBlockHeight, expires: "about a minute: rebuild if it lapses",
       simulation: { error: sim?.err ?? null, compute_units: sim?.unitsConsumed ?? null, wallet_sol_change: before != null && after != null ? sol(BigInt(after) - BigInt(before)) : null, logs_tail: (sim?.logs || []).slice(-6) },
       check_before_signing: CHECKLIST };
@@ -549,10 +609,10 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
 
   tool("about", "What Lean Launch is, how a Fair Launch works, what is proven and what you should check yourself. Start here.", { cluster: P.cluster }, [], async (a) => {
     const c = cl(a), pin = pinOf(c);
-    return { what: `Announce fixes the Fair Launch terms. Everyone pays one price. ${feeRule} Successful USDC sales use the same percentage in USDC. The remaining funds go to the pool and any disclosed protocol allocation. Buyers can request a refund of their receipt balance if the minimum is missed or the sale expires without finalization. Issuer fees, hooks and freezes can reduce or block payouts.`,
+    return { what: `Announce fixes the Fair Launch terms. Everyone pays one price. ${feeRule} Successful USDC sales use the same percentage in USDC. The remaining funds go to the announced venue and any disclosed protocol allocation. Buyers can request a refund of their receipt balance if the minimum is missed or the sale expires without finalization. Issuer fees, hooks and freezes can reduce or block payouts.`,
       default_venue:defaultVenue(pin),
       review: "Before contributing, call review_fair_launch on mainnet. Compare independent creator and mint addresses. Reproduce eligible proofs locally.",
-      wallet_caps: "Custom token split and DLMM releases support optional wallet limits. Other capped sales use a separate program. Check wallet_cap_available and preview_only in plan_presale. Use check_programs to verify the frozen build before signing.",
+      wallet_caps: "Custom token split, Pump.fun and DLMM releases support optional wallet limits. Other capped sales use a separate program. Check wallet_cap_available and preview_only in plan_presale. Use check_programs to verify the frozen build before signing.",
       ...(c === "mainnet-beta" ? { creation: "Set opens_immediately to true for contributions at announcement, or schedule a date. Allow 1 to 30 days for contributions. USDC and scheduled first-come terms require a matching program for the venue and wallet limit. Check preview_only in plan_presale. Older first-come sales can finalize early when full." } : {}),
       ...(LV.creationVenues(pin).includes(LV.AMM_V2) ? {
         lean_amm: { new_launches:"lean_amm_v2", pool_program:LV.NATIVE_AMM, quotes:["SOL","USDC"],
@@ -569,11 +629,13 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
           }),
           settlement:v2Settlement, upgrade_risk:v2Risk }
       } : {}),
+      ...(pumpProgram(pin) ? {pump_fun:{venue_id:PUMP,launch_program:pumpProgram(pin),program:PUMP_ID,quotes:["SOL"],
+        settlement:pumpSettlement,limits:pumpRisk,creation:"Use prepare_pump_announcement with the public key of a new local sale account, or use the Fair Launch page."}} : {}),
       ...(LV.scheduledProgram(pin,LV.DLMM) ? {meteora_dlmm:{
         launch_program:LV.scheduledProgram(pin,LV.DLMM).program,pool_program:String(L.DLMM_PROGRAM),
         quotes:["SOL","USDC"],bin_steps_bps:L.DLMM_STEPS,bin_count:19,default_wallet_cap_bps:200,
         guide:dlmmSource.guide,limits:"Metadata-only or SPL tokens. The external DLMM program is upgradeable. Upgrades before settlement block this release."}} : {}),
-      site: SITE, docs: "https://leanclient.app/agents/presales", programs: pin.programs.map((p) => ({ venue: VENUE_NAME[p.venue], program: p.program, build_sha256: p.build, size: p.size, ...(p.extendedQuote ? {extended_quote:true} : {}), ...(p.customQuote ? {spl_quotes:true} : {}), ...(p.instant ? {instant_opening:true} : {}), ...(p.customSplit ? {custom_split:true} : {}), wallet_caps: !!p.customSplit || p.venue===LV.DLMM || !!p.walletCaps, ...(p.scheduled ? { scheduled:true } : {}) })), lookup_table: pin.alt,
+      site: SITE, docs: "https://leanclient.app/agents/presales", programs: pin.programs.map((p) => ({ venue: VENUE_NAME[p.venue], program: p.program, build_sha256: p.build, size: p.size, ...(p.extendedQuote ? {extended_quote:true} : {}), ...(p.customQuote ? {spl_quotes:true} : {}), ...(p.instant ? {instant_opening:true} : {}), ...(p.customSplit ? {custom_split:true} : {}), wallet_caps: !!p.customSplit || p.venue===LV.DLMM || p.venue===PUMP || !!p.walletCaps, ...(p.scheduled ? { scheduled:true } : {}) })), lookup_table: pin.alt,
       server_rules: "This server holds no wallet key, signs only with fresh one-use account keys it made for that transaction, and sends nothing. You sign as the wallet after your own checks.",
       check_before_signing: CHECKLIST, not_covered: NOT_COVERED };
   });
@@ -595,7 +657,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     const c = cl(a), pin = pinOf(c), read = readerOf(c, a.rpc);
     const addrs=await saleAddresses(c,pin,a.rpc,publicView);
     const got = addrs.length ? await LV.readLaunches({ read, pin, addresses: addrs }) : [];
-    const ok = got.filter((r) => !r.error); for (const r of ok) r.name = LV.selfName(r.mintData); await LM.addMetaplexNames(read, ok).catch(() => {});
+    const ok = got.filter((r) => !r.error); await loadNames(read,ok);
     return { cluster: c, records: ok, items: ok.map(r => facts(r, c)), unreadable: got.length - ok.length };
   }
   // Public, read-only homepage preview. The caller cannot choose the network,
@@ -619,6 +681,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       .slice(0, 100)
       .map(({ presale, launcher, token, program, phase, window, raise, starting_fdv, opening_pool_fdv, pool, split }) => ({
         program, creatorStats:stats.get(launcher),
+        ...(token.mint_pending==null ? {} : {venue:VENUE_NAME[PUMP],venue_id:PUMP,mint_pending:token.mint_pending,starting_fdv_basis:pumpBasis}),
         presale, launcher, mint: token.mint, name: token.name, symbol: token.symbol, phase,
         opens: window.opens, opens_immediately:window.opens_immediately, closes: window.closes, raised: raise.raised, maximum: raise.maximum,
         currency: raise.currency, ...(raise.extended_quote?{extended_quote:true,quote_controls:raise.quote_controls}:{}), ...(raise.quote_mint?{quote_mint:raise.quote_mint,quote_token_program:raise.quote_token_program,quote_decimals:raise.quote_decimals}:{}), full: raise.full, starting_fdv, opening_pool_fdv, custom_split:split.custom_split,
@@ -643,6 +706,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     const out = items.filter((f) => !a.phase || f.phase === a.phase)
       .map((f) => ({ presale: f.presale, launcher: f.launcher, token: f.token.name ? `${f.token.name} (${f.token.symbol})` : f.token.mint, phase: f.phase, raised: `${f.raise.raised} / min ${f.raise.minimum} / max ${f.raise.maximum} ${f.raise.currency}`,
         ...(f.raise.extended_quote?{extended_quote:true,quote_controls:f.raise.quote_controls}:{}), ...(f.raise.quote_mint?{quote_mint:f.raise.quote_mint,quote_token_program:f.raise.quote_token_program,quote_decimals:f.raise.quote_decimals,wallet_cap_quote:f.raise.wallet_cap_quote}:{}), wallet_cap_sol: f.raise.wallet_cap_sol, wallet_cap_usdc: f.raise.wallet_cap_usdc, wallet_cap_enforced: f.raise.wallet_cap_enforced, wallet_cap_bps:f.raise.wallet_cap_bps,
+        ...(f.pump ? {venue_id:PUMP,mint:f.token.mint,mint_pending:f.token.mint_pending} : {}),
         opens: f.window.opens, closes: f.window.closes, venue: f.venue, trading_fee:f.pool.trading_fee, lp: f.pool.lp, flags: f.flags.length, page: f.page }));
     return { cluster: c, count: out.length, presales: out, unreadable };
   });
@@ -675,6 +739,18 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
 
   // The frozen launch program and its upgradeable AMM are different checks.
   // Failure to read the dependency must not hide an existing launch or refund.
+  async function pumpCheck(read,pin,terms) {
+    const dependency={program:PUMP_ID,expected_deployment_slot:String(PUMP_SLOT),
+      scope:"Pump.fun deployment slot, current curve settings, initial fee tier and fee account. No executable hash comparison.",
+      note:pumpRisk};
+    try {
+      const live=await readPump({read,pin});
+      need(!terms || samePump(terms,live),"The current Pump.fun terms differ from the announcement.");
+      return {...dependency,verified:true};
+    } catch(err) {
+      return {...dependency,verified:false,problem:clean(err)};
+    }
+  }
   async function nativeCheck(read, pin, prog, b) {
     if (prog.venue !== LV.AMM_V2) return {};
     const amm_v2_evidence = nativeSourceFor(pin.cluster, prog, b);
@@ -697,7 +773,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       const tier=await tierOf(c,read,r.l);
       const f=facts(r,c,{tier});
       const native=await nativeCheck(read,pin,prog,b);
-      const evidence=prog.extendedQuote ? extendedQuoteSourceFor(c,prog,b) : prog.customQuote ? quoteSourceFor(c,prog,b) : prog.instant ? instantSourceFor(c,prog,b) : prog.customSplit ? splitSourceFor(c,prog,b) : prog.venue===LV.AMM_V2 ? native.creator_evidence || native.amm_v2_evidence :
+      const evidence=prog.venue===PUMP ? pumpSourceFor(pin,prog.program,b) : prog.extendedQuote ? extendedQuoteSourceFor(c,prog,b) : prog.customQuote ? quoteSourceFor(c,prog,b) : prog.instant ? instantSourceFor(c,prog,b) : prog.customSplit ? splitSourceFor(c,prog,b) : prog.venue===LV.AMM_V2 ? native.creator_evidence || native.amm_v2_evidence :
         prog.venue===LV.DLMM ? dlmmSourceFor(c,prog,b) : prog.scheduled ? scheduledSourceFor(c,prog,b) :
         prog.walletCaps ? capSourceFor(c,prog,b) : v5SourceFor(c,prog,b);
       const protocol=f.protocol ? await verifiedProtocol(read,f.protocol,r.l.mintMode).catch(()=>null) : null;
@@ -712,6 +788,26 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     const checks = [
       { check: "launch program frozen (no upgrade authority)", ok: !!b.frozen },
       { check: "launch program bytes are the published build", ok: b.match === true, build_sha256: prog.build },
+    ];
+    if(prog.venue===PUMP){
+      const {l,mint,vault}=r;
+      const settlement_dependency=await pumpCheck(read,pin,l.pump);
+      const owed=l.raised-l.used-l.paidBack;
+      checks.push({check:"SOL escrow covers outstanding deposits or excess above the initial account balance",ok:owed>=0n && r.lamports>=l.base+owed});
+      if(mint.pending){
+        checks.push({check:"Mint and vault inspection awaits creation",ok:null});
+        if(f.phase!=="refund")checks.push({check:"Pump.fun deployment slot and current terms match the launch",ok:settlement_dependency.verified});
+      }else{
+        checks.push({check:"mint has no mint authority",ok:!mint.mintAuthority},
+          {check:"mint has no freeze authority",ok:!mint.freezeAuthority},
+          {check:"the vault covers remaining purchased tokens",ok:l.claimed<=l.tPresale && vault.amount>=l.tPresale-l.claimed});
+      }
+      const pump_evidence=pumpSourceFor(pin,prog.program,b);
+      return {...f,checks,settlement_dependency,source_evidence:null,pump_evidence,
+        proofs:pump_evidence ? "Use review_fair_launch for the pinned local replay command and proof limits." :
+          "No matching verified Pump.fun launch release for local proof replay."};
+    }
+    checks.push(
       { check: "mint has no mint authority", ok: !r.mint.mintAuthority, note: r.l.mintMode === 1 ? "Mint authority is escrowed for the pinned protocol until Finalize." : r.l.mintMode === 2 ? "The creator chose to retain mint authority." : undefined },
       { check: "mint has no freeze authority", ok: !r.mint.freezeAuthority },
       { check: "the vault covers all announced allocations before Finalize", ok: r.l.state === L.FINALIZED || BigInt(r.vault.amount) >= r.l.tPresale + r.l.tPool + r.l.tTeam + r.l.tProtocol },
@@ -719,7 +815,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       { check: "no protocol program receives part of it", ok: !r.l.protocol },
       r.l.instant ? {check:"Opening at or after announcement and a 24-hour to 30-day window",ok:L.validInstantWindow(r.l.announced,r.l.start,r.l.end)} :
         {check:"Opening satisfies the original program notice",ok:r.l.start - r.l.announced >= LV.netOf(c).notice},
-    ];
+    );
     if (f.protocol) {
       const verified = await verifiedProtocol(read,f.protocol,r.l.mintMode).catch(()=>null);
       const pinned = !!verified && verified.destBump===f.protocol.bump;
@@ -762,14 +858,15 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     const c = cl(a), read = readerOf(c, a.rpc), pin = pinOf(c);
     return { cluster: c, programs: await Promise.all(pin.programs.map(async p => {
       const b = await LV.checkBuild({ read, prog:p });
-      return { venue:VENUE_NAME[p.venue], program:p.program, ...(p.extendedQuote ? {extended_quote:true} : {}), ...(p.customQuote ? {spl_quotes:true} : {}), ...(p.instant ? {instant_opening:true} : {}), ...(p.customSplit ? {custom_split:true} : {}), wallet_caps:!!p.customSplit || p.venue===LV.DLMM || !!p.walletCaps,
+      return { venue:VENUE_NAME[p.venue], program:p.program, ...(p.extendedQuote ? {extended_quote:true} : {}), ...(p.customQuote ? {spl_quotes:true} : {}), ...(p.instant ? {instant_opening:true} : {}), ...(p.customSplit ? {custom_split:true} : {}), wallet_caps:!!p.customSplit || p.venue===LV.DLMM || p.venue===PUMP || !!p.walletCaps,
         frozen:!!b.frozen, upgrade_authority:b.authority || null, published_build_sha256:p.build,
         ...(p.venue === LV.AMM_V2 ? {configurable_fees:!!p.configurableFees,custom_tokens:!!p.configurableFees} : {}),
         size:p.size, bytes_match_build:b.match, ...(p.scheduled ? { scheduled:true } : {}),
         source_evidence:p.scheduled ? null : v5SourceFor(c,p,b),
         wallet_cap_evidence:p.scheduled ? null : capSourceFor(c,p,b),
         scheduled_evidence:scheduledSourceFor(c,p,b),
-        ...(p.extendedQuote ? {extended_quote_evidence:extendedQuoteSourceFor(c,p,b)} : p.customQuote ? {quote_evidence:quoteSourceFor(c,p,b)} : p.instant ? {instant_evidence:instantSourceFor(c,p,b)} : p.customSplit ? {split_evidence:splitSourceFor(c,p,b)} : {}),
+        ...(p.venue===PUMP ? {pump_evidence:pumpSourceFor(pin,p.program,b),settlement_dependency:await pumpCheck(read,pin)} :
+          p.extendedQuote ? {extended_quote_evidence:extendedQuoteSourceFor(c,p,b)} : p.customQuote ? {quote_evidence:quoteSourceFor(c,p,b)} : p.instant ? {instant_evidence:instantSourceFor(c,p,b)} : p.customSplit ? {split_evidence:splitSourceFor(c,p,b)} : {}),
         ...(p.venue===LV.DLMM ? {dlmm_evidence:dlmmSourceFor(c,p,b)} : {}),
         ...await nativeCheck(read,pin,p,b),
         proofs_page:`${PROOFS}/p/${p.program}${c === "devnet" ? "/devnet" : ""}` };
@@ -855,6 +952,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
         const amt = owned.reduce((n, x) => n + x.amount, 0n), limit = walletLimit(r.l, amt);
         const canAdd = !r.l.walletCap || amt < r.l.walletCap;
         out.push({ presale: p, token: f.token.name || f.token.mint, phase: f.phase,
+          ...(f.pump ? {venue:f.venue,mint:f.token.mint,mint_pending:f.token.mint_pending} : {}),
           put_in_sol: r.l.quote === LV.SOL ? sol(amt) : null, deposited: tok(amt, r.l.quoteDecimals), currency: f.raise.currency,...(r.l.customQuote?{quote_mint:r.l.quoteMint}:{}), ...limit,
           receipts:owned.map(x=>({address:x.address,credited:tok(x.amount,r.l.quoteDecimals)})),
           next: { claim: "build_claim", refund: "build_refund", reclaimed: "build_refund", finalize: "build_finalize (anyone), then build_claim",
@@ -892,13 +990,13 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     }
     need(LV.phase(r0.l, r0.now) !== "filled", "This sale is full. Deposits have stopped. Finalization opens at the scheduled close.");
     const existing = r0.receipts[0]?.address || null, rc = existing || r0.l.walletCap ? null : Keypair.generate();
-    const t = await LV.contributeTx({ read, pin, address: a.presale, wallet: w, amount, receipt: rc?.publicKey.toBase58(), existing });
+    const t = await LV.contributeTx({ read, pin, address: a.presale, wallet: w, amount, receipt: rc?.publicKey.toBase58(), existing, shown:r0.l.pump ? r0.l : null });
     const l = t.read.l, take = t.amount, receipt = t.receipt;
     need(t.read.program === r0.program && l.quote === quote && l.quoteDecimals === places && l.quoteMint===r0.l.quoteMint &&
       l.walletCapBps === r0.l.walletCapBps && (l.walletCapBps || l.walletCap === r0.l.walletCap), "The sale terms changed. Read the Fair Launch again.");
     const prior = t.read.receipts[0]?.r.amount ?? 0n;
     if (l.walletCap) {
-      need(pin.programs.some(p => p.program === r0.program && (p.customSplit || p.walletCaps || p.venue === LV.DLMM)) &&
+      need(pin.programs.some(p => p.program === r0.program && (p.customSplit || p.walletCaps || p.venue === LV.DLMM || p.venue === PUMP)) &&
         receipt === LV.walletReceipt(a.presale, w, r0.program), "Could not verify the wallet cap and receipt.");
       need(prior + take <= l.walletCap, "This contribution exceeds the remaining wallet cap.");
     }
@@ -937,10 +1035,15 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
   };
   tool("build_claim", "Unsigned transactions (one per receipt) for the wallet to claim its tokens from a completed Fair Launch.", { receipt:P.receipt,accept_withheld_excess:{type:"boolean",description:"Only after owner consent. Claim sale tokens even when the issuer fee consumes all excess quote on a receipt. Closes the receipt."}, presale: P.presale, wallet: P.wallet, cluster: P.cluster, rpc: P.rpc }, ["presale", "wallet"], perReceipt("claim"));
   tool("build_refund", "Unsigned transactions (one per receipt) for the wallet to refund a receipt when refunds are open. Raise token transfer fees may reduce the amount received.", { receipt:P.receipt,presale: P.presale, wallet: P.wallet, cluster: P.cluster, rpc: P.rpc }, ["presale", "wallet"], perReceipt("refund"));
-  tool("build_finalize", "Unsigned transaction(s) for anyone to finalize a closed Fair Launch that reached its minimum: opens the pool and settles the LP. Raydium and Meteora Fair Launches require the wallet to lend 1 SOL during the transaction. A Lean AMM Fair Launch is finalized from its page.", { presale: P.presale, wallet: P.wallet, cluster: P.cluster, rpc: P.rpc }, ["presale", "wallet"], async (a) => {
+  tool("build_finalize", "Unsigned transaction(s) for anyone to finalize a closed Fair Launch that reached its minimum. Pump.fun creates the mint and makes the collective purchase. The finalizer pays account creation costs. Raydium and Meteora Fair Launches require the wallet to lend 1 SOL during the transaction. A Lean AMM Fair Launch is finalized from its page.", { presale: P.presale, wallet: P.wallet, cluster: P.cluster, rpc: P.rpc }, ["presale", "wallet"], async (a) => {
     const c = cl(a), w = W(a), read = readerOf(c, a.rpc), pin = pinOf(c), address = key(a.presale, "presale");
     const [sale] = await LV.readLaunches({read, pin, addresses:[address]});
     need(!sale.error, sale.error);
+    if(sale.venue===PUMP){
+      const t=await pumpFinalize({read,pin,address,wallet:w,shown:sale.l});
+      const packet=await assemble(c,a,w,t.ixs,[],null,"Create the Pump.fun mint and buy for contributors. Your wallet pays account creation costs.");
+      return {transactions:[packet],venue:VENUE_NAME[PUMP],mint:t.read.l.mint,quote:pumpPurchase(t.quote,t.read.l.raised)};
+    }
     const page = c === "devnet" ? `proofs.leanclient.app/launch/${address}/devnet` : `leanclient.app/presales/${address}`;
     need(sale.venue !== LV.AMM_V2, `${v2Settlement} ${page}`);
     need(sale.venue !== LV.AMM, `Finalize a Lean AMM sale in two steps from its page. ${page}`);
@@ -1015,6 +1118,63 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       wallet_cap_rule:p.wallet_cap_rule, minimum_deposit_sol:p.minimum_deposit_sol, minimum_deposit_usdc:p.minimum_deposit_usdc,
       split: p.split, wallet_cap_sol: p.wallet_cap_sol, wallet_cap_usdc: p.wallet_cap_usdc, wallet_cap_available: p.wallet_cap_available, wallet_cap_reason: p.wallet_cap_reason,
       page: `${c === "devnet" ? PROOFS + "/launch" : SITE}/${launch.publicKey.toBase58()}${c === "devnet" ? "/devnet" : ""}` };
+  });
+
+  // Both required signers stay with the caller. The first call returns
+  // reviewable terms only. Hash the instructions with a neutral blockhash
+  // so a fresh blockhash does not invalidate the second call.
+  if(pumpBuild && pins?.["mainnet-beta"]?.pump===true)tool("prepare_pump_announcement","Mainnet SOL only. Review the terms, public metadata and estimated purchase before repeating with review_sha256. The returned transaction requires your wallet and a fresh sale account generated on your device. Provide public addresses only.",{
+    wallet:P.wallet, rpc:P.rpc,
+    launch:{type:"string",description:"Public key of a fresh, unused signing account generated locally. Never send secret keys."},
+    name:{type:"string",description:"Printable ASCII, at most 32 characters."},
+    symbol:{type:"string",description:"Up to 10 non-space printable ASCII characters."},
+    uri:{type:"string",description:"Public HTTPS or IPFS metadata URI, up to 179 ASCII characters. Check availability and content yourself."},
+    min_sol:planProps.min_sol,max_sol:planProps.max_sol,wallet_cap_sol:planProps.wallet_cap_sol,
+    wallet_cap_bps:{type:"integer",minimum:0,maximum:10000,description:"Default 200 (2%). Use zero for no limit or supply wallet_cap_sol instead."},
+    stop_at_max:planProps.stop_at_max,opens_immediately:planProps.opens_immediately,
+    opens_at:{type:["string","number"],description:"Unix seconds or ISO date with time zone. Required unless opens_immediately is true."},
+    duration_days:planProps.duration_days,
+    review_sha256:{type:"string",description:"Omit to preview first. Repeat with the digest only after the launcher approves all terms."}
+  },["wallet","launch","name","symbol","uri","min_sol","max_sol"],async a=>{
+    const c="mainnet-beta",pin=pinOf(c),read=readerOf(c,a.rpc),launcher=W(a),launch=key(a.launch,"launch");
+    need(pumpProgram(pin),"No verified Pump.fun release available.");
+    need(launcher!==launch && PublicKey.isOnCurve(launcher) && PublicKey.isOnCurve(launch),
+      "Use two distinct signer addresses for your wallet and new sale account.");
+    const immediate=a.opens_immediately===true;
+    need(immediate===(a.opens_at===undefined),"Choose opens_immediately or a scheduled opens_at.");
+    const start=immediate ? 0 : /^\d+$/.test(String(a.opens_at)) ? Number(a.opens_at) :
+      typeof a.opens_at==="string" && /T.*(Z|[+-]\d\d:\d\d)$/.test(a.opens_at) ? Math.floor(Date.parse(a.opens_at)/1000) : NaN;
+    need(immediate || (Number.isSafeInteger(start) && start>0),"Use Unix seconds or an ISO timestamp with time zone.");
+    const days=a.duration_days??3;
+    need(days>=1 && days<=30,"Use a sale duration of 1 to 30 days.");
+    const duration=Math.round(days*86400),end=start+duration;
+    const soft=units(a.min_sol,9),hard=units(a.max_sol,9);
+    need(a.wallet_cap_sol===undefined || a.wallet_cap_bps===undefined,"Choose one wallet cap mode.");
+    const walletCap=a.wallet_cap_sol===undefined?0n:walletCapLamports(a.wallet_cap_sol,hard);
+    const walletBps=a.wallet_cap_bps??(walletCap?0:200);
+    const params=await readPump({read,pin});
+    need(soft>=L.MIN_SOL && soft<=hard && hard<=params.maxGross,
+      "Use minimum and maximum amounts between 0.01 and "+tok(params.maxGross,9)+" SOL in ascending order.");
+    const t=await pumpAnnounce({read,pin,launcher,launch,params,name:a.name,symbol:a.symbol,uri:a.uri,
+      start,end,soft,hard,walletCap,walletBps,fill:a.stop_at_max?1:0});
+    const message=new TransactionMessage({payerKey:new PublicKey(launcher),recentBlockhash:M.SYSTEM,
+      instructions:t.ixs.map(toIx)}).compileToV0Message();
+    const digest=M.hex(M.sha256(message.serialize()));
+    const preview={cluster:c,venue:VENUE_NAME[PUMP],launch_program:t.program,presale:launch,launcher,
+      token:{mint:String(t.mint),mint_pending:true,name:a.name,symbol:a.symbol,uri:a.uri,decimals:6,supply:tok(params.supply,6)},
+      opens_immediately:immediate,opens:iso(start),closes:immediate?null:iso(end),duration_seconds:duration,
+      refund_deadline_seconds_after_close:172800,stop_at_max:!!a.stop_at_max,
+      min_sol:tok(soft,9),max_sol:tok(hard,9),wallet_cap_sol:walletCap?tok(walletCap,9):null,
+      wallet_cap_bps:walletBps,wallet_cap_rule:walletBps?variableCapRule:walletCap?capRule:null,
+      rent_sol:tok(Buffer.from(t.ixs[0].data).readBigUInt64LE(4),9),
+      purchase_protocol_bps_including_block_zero_tax:Number(params.protocolBps),purchase_creator_bps:Number(params.creatorBps),
+      estimate_at_minimum:pumpPurchase(pumpQuote(params,soft),soft),estimate_at_maximum:pumpPurchase(t.quote,hard),
+      warnings:[feeRule,pumpSettlement,pumpRisk,"Announcement fixes the terms and cannot be cancelled. This tool does not fetch or validate metadata content."],
+      review_sha256:digest};
+    if(a.review_sha256===undefined)return {...preview,preview_only:true};
+    need(a.review_sha256===digest,"The announcement differs from the review. Request a new preview and check every term.");
+    const packet=await assemble(c,a,launcher,t.ixs,[],null,"Announce the Pump.fun sale and fund its account rent.",launch);
+    return {...preview,preview_only:false,...packet,page:SITE+"/"+launch};
   });
 
   const byName = new Map(T.map((t) => [t.name, t]));

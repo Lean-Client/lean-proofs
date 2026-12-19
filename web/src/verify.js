@@ -26,15 +26,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** One node's accounts at `addresses`, asked ten at a time (publicnode refuses getMultipleAccounts of more than about
  * fifteen with a 403: found 2026-12-11, reading Raydium's 26 fee tiers). */
-async function ask(url, addresses, fetchFn, commitment) {
+async function ask(url, addresses, fetchFn, commitment, header) {
   const out = [];
-  for (let i = 0; i < addresses.length; i += ASK_MAX) out.push(...(await askSome(url, addresses.slice(i, i + ASK_MAX), fetchFn, commitment)));
+  for (let i = 0; i < addresses.length; i += ASK_MAX) out.push(...(await askSome(url, addresses.slice(i, i + ASK_MAX), fetchFn, commitment, header)));
   return out;
 }
 const ASK_MAX = 10;
-async function askSome(url, addresses, fetchFn, commitment) {
+async function askSome(url, addresses, fetchFn, commitment, header) {
   const r = await fetchFn(url, { method: 'POST', signal: AbortSignal.timeout(5000), headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getMultipleAccounts', params: [addresses, { encoding: 'base64', commitment }] }) });
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getMultipleAccounts', params: [addresses, { encoding: 'base64', commitment, ...(header ? {dataSlice:{offset:0,length:45}} : {}) }] }) });
   if (r.ok === false) throw new Error(`the node answered ${r.status}`);
   const j = await r.json();
   if (j.error || !Array.isArray(j.result?.value) || j.result.value.length !== addresses.length) throw new Error("the node returned an incomplete account read");
@@ -55,12 +55,12 @@ const agree = (x, y, addresses = []) => x.every((a, i) => (a === null) === (y[i]
 export function rpcReader(urls, fetchFn = fetch, { min = 2, retryMs = 1500 } = {}) {
   const list = [...new Set(urls || [])];
   if (!(Number.isInteger(min) && min >= 1)) min = 2; // (a setting that is not a count is the safe one)
-  const query = async (addresses, commitment) => {
+  const query = async (addresses, commitment, header=false) => {
     if (!list.length) fail('no node is configured for this page\'s own check of the chain');
     let why = '';
     for (let attempt = 0; attempt < 4; attempt++) { // public nodes limit bursts (429): wait longer each time
       if (attempt) await sleep(retryMs * attempt);
-      const got = await Promise.allSettled(list.map((u) => ask(u, addresses, fetchFn, commitment)));
+      const got = await Promise.allSettled(list.map((u) => ask(u, addresses, fetchFn, commitment, header)));
       const ok = got.map((g, i) => ({ g, u: list[i] })).filter((x) => x.g.status === 'fulfilled');
       read.last = { asked: list.length, answered: ok.map((x) => x.u) };
       if (ok.length < min) {
@@ -76,6 +76,8 @@ export function rpcReader(urls, fetchFn = fetch, { min = 2, retryMs = 1500 } = {
   };
   const read = addresses => query(addresses, 'confirmed');
   read.finalized = addresses => query(addresses, 'finalized');
+  // Read a finalized loader header without transferring a multi-megabyte executable.
+  read.programHeader = addresses => query(addresses, 'finalized', true);
   read.genesisHash = async () => {
     const results = await Promise.allSettled(list.map(async url => {
       const result = await fetchFn(url, { method:'POST', headers:{ 'content-type':'application/json' },

@@ -6,6 +6,8 @@ import handler from "../api/mcp.js";
 import previewHandler from "../api/presales.js";
 import { tools as hostedTools } from "../src/hostedLaunch.js";
 import { launchTools } from "../src/mcp.js";
+import { PUMP } from "../src/pump.js";
+import { pumpBuild } from "../src/pumpBuild.js";
 import { v5SourceFor } from "../src/launchpage.js";
 import { CAP_SOURCE, capBuilds, capBuildMatches, capSourceFor } from "../src/walletCapEvidence.js";
 import { scheduledSource, scheduledBuilds, scheduledBuildFor, scheduledSourceFor } from "../src/scheduledEvidence.js";
@@ -95,10 +97,10 @@ const win={};
 new Function("window", readFileSync(new URL("../config.js",import.meta.url),"utf8"))(win);
 const mainnet="mainnet-beta";
 const hostedMain=LV.pinnedLaunches(win.LPM.launches,mainnet);
-const venueNames={1:"lean_amm",2:"raydium",3:"meteora",4:"lean_amm_v2",5:"meteora_dlmm"};
+const venueNames={1:"lean_amm",2:"raydium",3:"meteora",4:"lean_amm_v2",5:"meteora_dlmm",[PUMP]:"pump_fun"};
 const about=JSON.parse((await call("about")).content[0].text);
 assert.deepEqual(about.programs,hostedMain.programs.map(p=>({
-  program:p.program,venue:venueNames[p.venue],size:p.size,build_sha256:p.build,...(p.extendedQuote?{extended_quote:true}:{}),...(p.customQuote?{spl_quotes:true}:{}),...(p.instant?{instant_opening:true}:{}),...(p.customSplit?{custom_split:true}:{}),wallet_caps:!!p.customSplit||p.venue===LV.DLMM||!!p.walletCaps,...(p.scheduled ? {scheduled:true} : {})
+  program:p.program,venue:venueNames[p.venue],size:p.size,build_sha256:p.build,...(p.extendedQuote?{extended_quote:true}:{}),...(p.customQuote?{spl_quotes:true}:{}),...(p.instant?{instant_opening:true}:{}),...(p.customSplit?{custom_split:true}:{}),wallet_caps:!!p.customSplit||p.venue===LV.DLMM||p.venue===PUMP||!!p.walletCaps,...(p.scheduled ? {scheduled:true} : {})
 })));
 assert.deepEqual(steps[1].published.map(p=>p.program),hostedMain.programs.filter(p=>!p.walletCaps && !p.scheduled).map(p=>p.program));
 const hostedCaps=hostedMain.programs.filter(p=>p.walletCaps && !p.scheduled);
@@ -129,7 +131,9 @@ const nativeQuery={family:"amm-v2"};
 assert.deepEqual(scope["amm-v2"],nativeSource);
 const configuredNative=hostedMain.programs.filter(p=>p.venue===LV.AMM_V2 && !p.configurableFees);
 const configuredCreators=hostedMain.programs.filter(p=>!p.customSplit && p.venue===LV.AMM_V2 && p.configurableFees);
-assert.equal(hostedMain.programs.length,30);
+const pumpAvailable=!!pumpBuild && win.LPM.launches[mainnet].pump===true;
+assert.equal(hostedMain.programs.length,30+Number(pumpAvailable));
+assert.equal(list.some(t=>t.name==="prepare_pump_announcement"),pumpAvailable);
 const splitReplay=JSON.parse((await call("replay_proofs",{family:"split"})).content[0].text);
 assert.deepEqual(splitReplay.steps[1].published.map(p=>p.program),hostedMain.programs.filter(p=>p.customSplit && !p.instant).map(p=>p.program));
 assert.equal(splitReplay.steps[1].published.length,4);
@@ -145,7 +149,7 @@ assert.equal(quoteReplay.steps[1].published.length,4);
 assert.equal(quoteReplay.steps[1].run[0],"make -j1 check-quote-built");
 assert.equal(quoteReplay.steps.at(-2).run[0],"make -j1 quote-proofs");
 const instantReplay=JSON.parse((await call("replay_proofs",{family:"instant"})).content[0].text);
-assert.deepEqual(instantReplay.steps[1].published.map(p=>p.program),hostedMain.programs.filter(p=>p.instant && !p.customQuote).map(p=>p.program));
+assert.deepEqual(instantReplay.steps[1].published.map(p=>p.program),hostedMain.programs.filter(p=>p.instant && !p.customQuote && p.venue!==PUMP).map(p=>p.program));
 assert.equal(instantReplay.steps[1].published.length,4);
 assert.equal(instantReplay.steps[1].run[0],"make -j1 check-instant-built");
 assert.equal(instantReplay.steps.at(-2).run[0],"make -j1 instant-proofs");
@@ -203,7 +207,7 @@ assert.equal(nativeSource.revision,"f861cc04a1f964f4ea0cededbb5a560f5305b136");
 const previewPins=structuredClone(win.LPM.launches);
 for (const pin of Object.values(previewPins)) { delete pin.capped; delete pin.scheduled; }
 for (const cluster of ["mainnet-beta","devnet"]) {
-  const original=LV.pinnedLaunches(previewPins,cluster).programs.filter(p=>!p.walletCaps);
+  const original=LV.pinnedLaunches(previewPins,cluster).programs.filter(p=>!p.walletCaps && !p.scheduled);
   assert.equal(original.length,3);
   const ok={frozen:true,match:true};
   for (const prog of original) {

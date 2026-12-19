@@ -8,6 +8,7 @@ import * as M from "./market.js";
 import {V2_GENESIS} from "./ammV2.js";
 import {inspectCreatorMint} from "./creatorToken.js";
 import {poolWarnings} from "./creatorMcp.js";
+import {PUMP,PUMP_ID,GLOBAL,CONFIG,parsePumpAccounts,samePump} from "./pump.js";
 
 const cluster="mainnet-beta";
 const assert=ok=>{if(!ok) throw Error("Unavailable or inconsistent mainnet evidence.");};
@@ -44,6 +45,7 @@ async function snapshot(query,address,pin){
   const keys=new Set([LV.CLOCK,address,l.mint,l.vault,l.quoteVault||M.SYSTEM,prog.program,pd(prog.program)]);
   if(l.protocol){keys.add(l.protocol.program);keys.add(pd(l.protocol.program));}
   if(l.venue===LV.AMM_V2){keys.add(LV.NATIVE_AMM);keys.add(pd(LV.NATIVE_AMM));}
+  if(l.venue===PUMP){keys.add(GLOBAL);keys.add(CONFIG);}
   if(l.venue===LV.CPMM && l.terms.config) keys.add(l.terms.config);
   if(prog.customQuote){
     const {value:[v]}=await query("getMultipleAccounts",[[l.quoteVault],{...opts,minContextSlot:first.context.slot}]);
@@ -76,6 +78,16 @@ async function snapshot(query,address,pin){
   read.finalized=read;
   read.genesisHash=async()=>hash;
   const r=await LV.readLaunch({read,pin,address});
+  if(prog.venue===PUMP){
+    // The settlement program can change. Keep this check restricted to
+    // the two settings accounts from the same finalized bank as the sale.
+    try{r.pumpTermsMatch=samePump(r.l.pump,parsePumpAccounts(accounts.get(GLOBAL),accounts.get(CONFIG)));}
+    catch{r.pumpTermsMatch=null;}
+    if(r.mint.pending)r.pumpConflict=[l.mint,l.vault].some(k=>{
+      const account=accounts.get(k);
+      return account && (account.owner!==M.SYSTEM || account.executable || account.data.length);
+    });
+  }
   if(prog.customQuote){
     const mint=accounts.get(r.l.quoteMint);
     assert(mint?.owner===r.l.quoteTokenProgram && L.quoteMintDecimals(r.l.quoteMint,mint,r.l)===r.l.quoteDecimals);
@@ -98,7 +110,7 @@ async function snapshot(query,address,pin){
     while(end>45 && d[end-1]===0)end--;
     return digest(d.subarray(45,end));
   };
-  return {r,prog,b,read,slot,directoryHash,epoch:ck.data.readBigUInt64LE(16),liveHash,saleHash:digest(sale.data),mintHash:digest(r.mintData)};
+  return {r,prog,b,read,slot,directoryHash,epoch:ck.data.readBigUInt64LE(16),liveHash,saleHash:digest(sale.data),mintHash:r.mint.pending?null:digest(r.mintData)};
 }
 
 export async function reviewSnapshot(nodes,fetchFn,address,pin) {
@@ -151,7 +163,7 @@ const earlyPins={
 };
 export function replayPlan(prog,evidence,token,presale,percentage,quoteMint){
   if(!evidence)return null;
-  const family=prog.extendedQuote?"extended-quote":prog.customQuote?"quote":prog.instant?"instant":prog.customSplit?"split":prog.venue===LV.DLMM?"dlmm":prog.configurableFees?"creator":prog.venue===LV.AMM_V2?"amm-v2":prog.scheduled?"scheduled":prog.walletCaps?"wallet_caps":"v5";
+  const family=prog.venue===PUMP?"pump":prog.extendedQuote?"extended-quote":prog.customQuote?"quote":prog.instant?"instant":prog.customSplit?"split":prog.venue===LV.DLMM?"dlmm":prog.configurableFees?"creator":prog.venue===LV.AMM_V2?"amm-v2":prog.scheduled?"scheduled":prog.walletCaps?"wallet_caps":"v5";
   if(!prog.scheduled) {
     const row=earlyPins[prog.program];
     if(!row || row[0]!==family || row[1]!==prog.build || row[2]!==prog.size)return null;
@@ -163,10 +175,10 @@ export function replayPlan(prog,evidence,token,presale,percentage,quoteMint){
       "Only the cumulative allowance guard applies to this fixed cap. Percentage-growth and 2% wallet-count results do not apply." :
       applicable?evidence.status:"This uncapped creator release has a reproducible build and runtime tests. The wallet-limit theorems do not apply.",
     assumptions:applicable?evidence.assumptions:null,limits:evidence.limits,
-    instructions:{tool:"replay_proofs",arguments:{family,cluster}},
+    instructions:family==="pump"?null:{tool:"replay_proofs",arguments:{family,cluster}},
     local:{repository:"https://github.com/Lean-Client/lean-launch",runner_revision:family==="instant"||family==="split"?evidence.runner:family==="dlmm"?"d54a2f26ebf8f2936d602c8dfce3c6c95e9826d7":"d00a71017449bee752fa5fe7c59142220e95872c",
       command:"node scripts/replay-fair-launch.mjs "+presale+" "+prog.program+" "+token.mint+(prog.customQuote?" "+quoteMint:""),
-      guide:family==="extended-quote"||family==="quote"||family==="instant"||family==="split"||family==="dlmm"?evidence.guide:"https://github.com/Lean-Client/lean-launch/blob/d00a71017449bee752fa5fe7c59142220e95872c/REVIEW.md",
+      guide:family==="pump"||family==="extended-quote"||family==="quote"||family==="instant"||family==="split"||family==="dlmm"?evidence.guide:"https://github.com/Lean-Client/lean-launch/blob/d00a71017449bee752fa5fe7c59142220e95872c/REVIEW.md",
       rule:"Review the pinned runner and use an isolated local checkout. Compare the result with this sale, mint, program, revision and hash. Only report completed proofs after a successful run and inspection of the axiom output."}};
 }
 
@@ -177,9 +189,9 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   const flag=(id,severity,detail)=>findings.push({id,severity,detail});
   const requirePolicy=(id,ok)=>policy.push({id,status:ok==null?unknown:ok?"met":"unmet"});
   const open=f.phase==="open",funding=["notice","open","filled","finalize"].includes(f.phase);
-  const native=l.venue===LV.AMM_V2;
-  const locked=l.terms.lpLock===0 || l.terms.lpLock===2;
-  const fee=native?f.pool.trade_fee_ppb:l.venue===LV.AMM?10000000:
+  const native=l.venue===LV.AMM_V2,pump=l.venue===PUMP,pending=pump && !!r.mint.pending;
+  const locked=!pump && (l.terms.lpLock===0 || l.terms.lpLock===2);
+  const fee=pump?null:native?f.pool.trade_fee_ppb:l.venue===LV.AMM?10000000:
     l.venue===LV.DLMM?l.terms.baseFeeBps*100000:l.venue===LV.CPMM?(tier?Number(tier.fee)*1000:null):Number(l.terms.cliff);
   const knownFee=Number.isSafeInteger(fee) && fee>=0 && fee<=1e9;
   const matched=b.frozen===true && b.match===true && !b.authority && !b.problem && liveHash===prog.build;
@@ -188,21 +200,29 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   if(!matched)flag("deployment","stop","The launch program is not confirmed frozen at the published executable hash.");
   if(!replay)flag("source",unknown,"No matching pinned release for local replay.");
   else if(!replay.applicable_source_proofs)flag("proof_scope","review",replay.scope);
-  if(native){
+  if(pump){
+    dependency={program:PUMP_ID,terms_match:r.pumpTermsMatch,verified:null,
+      scope:"Current curve settings and initial fee tier only. The executable and deployment slot were not checked in this snapshot."};
+    flag("venue","review","Pump.fun can change its program or settings and block settlement. The collective purchase does not create LP rights.");
+    if(pending)flag("pending_mint",unknown,"The mint and buyer vault are created during settlement. Supply and authorities cannot be inspected yet.");
+    if(r.pumpConflict)flag("creation","stop","A pending mint or vault address already contains account data or has a different owner.");
+    if(funding && r.pumpTermsMatch==null)flag("pump_terms",unknown,"Could not verify the current Pump.fun settings.");
+    if(funding && r.pumpTermsMatch===false)flag("pump_terms","stop","The current Pump.fun settings differ from the announcement.");
+  }else if(native){
     if(!dependency?.verified)flag("settlement",unknown,"The current AMM executable or authority could not be verified. Settlement may be blocked.");
     else if(!dependency.frozen)flag("amm_upgrade","review","Lean AMM v2 can be upgraded. An upgrade could block settlement or change how the pool works.");
   } else flag("venue","review","This review does not verify the settlement venue's executable or future behavior.");
   if(tier && !tier.open)flag("venue_paused","stop","The selected pool configuration currently disables creation.");
-  if(!knownFee)flag("swap_fee",unknown,"Could not establish the base trading fee.");
-  if(!locked)flag("liquidity","risk","The announced LP recipient can withdraw the initial liquidity.");
+  if(!pump && !knownFee)flag("swap_fee",unknown,"Could not establish the base trading fee.");
+  if(!pump && !locked)flag("liquidity","risk","The announced LP recipient can withdraw the initial liquidity.");
   if(l.venue===LV.CPMM && l.state===L.FINALIZED && !l.raw.lpDone && l.terms.lpLock===0)
     flag("pending_lock","risk","The Raydium LP lock step is still pending.");
   if(f.protocol){
     if(!protocolOK)flag("handover",unknown,"The destination, frozen program or reviewed protocol hash could not be confirmed.");
     flag("protocol","risk","The designated program receives assets or rights. Its behavior is outside the launch proofs.");
   }
-  const t=inspectCreatorMint(Uint8Array.from(r.mintData));
-  assert(t.decimals===r.mint.decimals && t.mintAuthority===(f.token.mint_authority||null) && t.freezeAuthority===(f.token.freeze_authority||null));
+  const t=pending?{extensions:[]}:inspectCreatorMint(Uint8Array.from(r.mintData));
+  if(!pending)assert(t.decimals===r.mint.decimals && t.mintAuthority===(f.token.mint_authority||null) && t.freezeAuthority===(f.token.freeze_authority||null));
   const unreviewed=t.extensions.filter(x=>![1,12,14,18,19].includes(x));
   if(unreviewed.length)flag("other_extensions",unknown,"Additional Token-2022 extensions need separate review.");
   if(t.mintAuthority || f.protocol?.mint_authority)flag("issuance","risk",f.protocol?.mint_authority?
@@ -235,8 +255,8 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   const required=l.tPresale+l.tPool+l.tTeam+l.tProtocol;
   const quote=r.usdc?r.quoteVault.amount:r.lamports;
   if(funding){
-    if(r.vault.amount<required)flag("allocation_shortfall","stop","The spendable sale vault is below the announced allocations.");
-    if(quote<l.raised)flag("quote_shortfall","stop","The quote balance is below the total credited to receipts.");
+    if(!pending && r.vault.amount<required)flag("allocation_shortfall","stop","The spendable sale vault is below the announced allocations.");
+    if(quote<l.raised+(pump?l.base:0n))flag("quote_shortfall","stop","The available quote balance is below the total credited to receipts.");
     if([r.vault,r.quoteVault].some(v=>v && (v.state!==1 || v.delegate || v.closeAuthority)))
       flag("custody","stop","A vault is frozen, inactive, delegated or has a separate close authority.");
   }
@@ -244,7 +264,7 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   if(a.expected_launcher)requirePolicy("expected_launcher",l.launcher===a.expected_launcher);
   if(a.require_locked_lp)requirePolicy("require_locked_lp",locked);
   if(a.require_wallet_cap)requirePolicy("require_wallet_cap",!!l.walletCap);
-  if(a.require_revoked_authorities)requirePolicy("require_revoked_authorities",
+  if(a.require_revoked_authorities)requirePolicy("require_revoked_authorities",pending?null:
     t.mintAuthority || t.freezeAuthority || f.protocol?.mint_authority || t.permanentDelegate || t.transferHook ||
     t.transferHookAuthority || t.transferFee?.authority || t.transferFee?.withdrawAuthority ? false : unreviewed.length?null:true);
   if(a.max_opening_fee_bps!==undefined)requirePolicy("max_opening_fee_bps",knownFee?fee<=a.max_opening_fee_bps*100000:null);
@@ -266,12 +286,13 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
     launcher:l.launcher,mint:l.mint,findings,requirements:Object.fromEntries(Object.entries(a).filter(([key])=>key!=="presale")),
     release:{program:prog.program,frozen:b.frozen,upgrade_authority:b.authority??null,expected_sha256:prog.build,
       observed_sha256:liveHash,matched,settlement_dependency:dependency??null},
-    replay,token:{...f.token,controls:t,unreviewed_extensions:unreviewed,epoch:String(r.epoch??s.epoch)},
-    funding_balances:funding?{token_base_units:r.vault.amount,announced_base_units:required,quote_base_units:quote,
+    replay,token:{...f.token,controls:pending?null:t,unreviewed_extensions:pending?null:unreviewed,epoch:String(r.epoch??s.epoch)},
+    funding_balances:funding?{token_base_units:pending?null:r.vault.amount,announced_base_units:pending?null:required,quote_base_units:quote,
       recorded_deposits_base_units:l.raised,quote_includes_rent:!r.usdc}:null,
     protocol:f.protocol?{...f.protocol,verified_handover:protocolOK}:null,window:f.window,raise:f.raise,split:f.split,
     ...(l.customSplit?{sale_fdv:f.starting_fdv,opening_pool_fdv:f.opening_pool_fdv}:{}),
-    pool:{...f.pool,base_opening_fee_bps:knownFee?fee/100000:null,announced_lock_or_burn:locked},
+    ...(pump?{pump:f.pump,venue:f.venue,venue_id:PUMP,sale_fdv:f.starting_fdv,sale_fdv_basis:f.starting_fdv_basis,opening_pool_fdv:null}:{}),
+    pool:{...f.pool,base_opening_fee_bps:knownFee?fee/100000:null,announced_lock_or_burn:pump?null:locked},
     directory_targets:readers,follow_up_on_lean_mcp:next,
     directory_hash_basis:"The Directory strips trailing zeroes from ProgramData code. Release hashes cover the exact executable file.",
     limits:["A single finalized observation can change. Repeat immediately before signing. Compare the creator and mint with independently obtained addresses.",

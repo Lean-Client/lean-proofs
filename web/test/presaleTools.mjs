@@ -100,6 +100,14 @@ test("wizard saves editable fields only, isolates wallets and always reopens an 
   assert.deepEqual([restored.venue,restored.lp,restored.quote,restored.walletCap],[4,0,1,"1"]);
   assert.throws(()=>saveDraft({...native,cluster:"devnet"},wallet,1800000002));
   assert.throws(()=>saveDraft({...native,lp:2},wallet,1800000002));
+  const pump={...w,venue:6,lp:null,pumpParams:{maxGross:123n},immediate:true,instantHours:"48"};
+  saveDraft(pump,wallet,1800000001);
+  const sale=loadDraft(cluster,wallet,local).form;
+  assert.equal(sale.venue,6);
+  assert.equal(sale.instantHours,"48");
+  assert(!("pumpParams" in sale));
+  for (const extra of [{mint:addr("existing")},{quote:1},{handover:true},{teamPct:"1"},{lp:1},{cluster:"devnet"}])
+    assert.throws(()=>saveDraft({...pump,...extra},wallet,1800000002));
   w.tm.made = w.mint = addr("already made");
   saveDraft(w,wallet,1800000001);
   assert.equal(loadDraft(cluster,wallet,local).form.tm.mode,"old");

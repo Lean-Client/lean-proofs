@@ -1,6 +1,7 @@
 // Offline. Optional native ELF run uses the local replay artifacts from
 // LEAN_LAUNCH_NATIVE/{build,tests/fixtures}. No RPC, mainnet signer or funds.
 import assert from "node:assert/strict";
+import {pumpBuild} from "../src/pumpBuild.js";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -29,7 +30,7 @@ const identity = {program:LV.scheduledProgram(pin,4)?.program,launch:addr("fixtu
 test("native pins replace creation, retain v1 sales and never downgrade partial releases",async()=>{
   assert.ok(identity.program);
   assert.deepEqual(LV.creationVenues(pin),[4,2,3,5]);
-  assert.equal(pin.programs.length,30);
+  assert.equal(pin.programs.length,30+Number(Boolean(pumpBuild)));
   assert.equal(pin.programs.filter(p=>p.configurableFees).length,6);
   for (const venue of [2,3,4,5]) {
     const flexible = LV.scheduledProgram(pin,venue,false,false,true);

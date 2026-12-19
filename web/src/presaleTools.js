@@ -1,5 +1,6 @@
 // Read-only tools for presale discovery and planning. The transaction path always
 // reads its mint, wallet, receipt, program and current terms independently.
+import { PUMP } from "./pump.js";
 import { contribution, shares } from "./launch.js";
 import { quoteNet } from "./raiseToken.js";
 import { netAmount } from "./creatorToken.js";
@@ -27,8 +28,9 @@ export function personalOutcomes(l, receipts, request) {
     if (demand < raised) return { label, demand, passed: true };
     if (demand < l.soft) return { label, demand, tokens: 0n, back: amounts.reduce((sum,a)=>sum+quoteNet(l,a),0n), failed: true };
     let tokens = 0n, back = 0n;
+    // Let the venue quote each scenario, including any SOL left by rounding.
     for (const amount of amounts) {
-      const part = shares({ ...l, raised: demand }, amount, min(demand, l.hard));
+      const part = shares({ ...l, raised:demand }, amount);
       tokens += netAmount(part.tokens,l.transferFee,l.epoch);
       back += quoteNet(l,part.back);
     }
@@ -152,7 +154,7 @@ const tokenOptions = f => ({
   freeze:bool(f.freeze), delegate:bool(f.delegate), tax:bool(f.tax), hook:bool(f.hook),
 });
 function fields(w, cluster) {
-  const native = w.venue === 4 || w.venue === 5;
+  const native = w.venue === 4 || w.venue === 5 || w.venue === PUMP;
   if (native && cluster !== "mainnet-beta") throw Error("Invalid network for this venue.");
   const tm = { ...strings(w.tm, { name: 128, symbol: 64, uri: 512, decimals: 8, supply: 48 }),
     lock: bool(w.tm.lock), mode: pick(w.tm.mode, ["new", "old"]), program: pick(w.tm.program, ["spl", "2022"]) };
@@ -161,6 +163,9 @@ function fields(w, cluster) {
     if (!validAddress(w.mint) || w.mint !== w.tm.made) throw Error("Invalid mint.");
     tm.mode = "old";
   }
+  if (w.venue===PUMP && (w.mint || tm.mode!=="new" || w.quote!==0 || w.customQuote || w.handover ||
+      w.mintMode!==0 || w.customToken || w.contributorPct!=null || w.teamPct!=="0" || w.lp!=null || w.nativeFees!=null))
+    throw Error("Incompatible Pump.fun draft.");
   if (w.tier !== null && !validAddress(w.tier)) throw Error("Invalid fee tier.");
   const customQuote=w.customQuote===true;
   if(customQuote && (cluster!=="mainnet-beta" || w.quote!==1 || !validAddress(w.quoteMint)))throw Error("Invalid raise token.");
@@ -170,7 +175,7 @@ function fields(w, cluster) {
     ...(w.walletCapPct == null ? {} : strings(w,{walletCapPct:6})), ...(w.nativeFees == null ? {} : {nativeFees:nativeFees(w.nativeFees)}), quote: pick(w.quote, [0, 1]), fill: pick(w.fill, [0, 1]),
     ...(w.venue === 5 ? {dlmmStep:pick(w.dlmmStep ?? 100,[25,50,100,200]),
       ...strings({dlmmFee:w.dlmmFee ?? "1"},{dlmmFee:40})} : {}),
-    venue: pick(w.venue, [1, 2, 3, 4, 5]), lp: pick(w.lp, native ? [null, 0, 1] : [null, 0, 1, 2]), lpTo: pick(w.lpTo, ["me", "other", "proto"]),
+    venue: pick(w.venue, [1, 2, 3, 4, 5, PUMP]), lp: pick(w.lp, native ? [null, 0, 1] : [null, 0, 1, 2]), lpTo: pick(w.lpTo, ["me", "other", "proto"]),
     tier: w.tier, anti: bool(w.anti), dyn: bool(w.dyn), qOnly: bool(w.qOnly), handover: bool(w.handover),
     ...(w.tokenOptions == null ? {} : {tokenOptions:tokenOptions(w.tokenOptions)}),
     ...(w.customToken == null ? {} : {customToken:bool(w.customToken)}),

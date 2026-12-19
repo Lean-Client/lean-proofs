@@ -9,6 +9,9 @@ import { Buffer } from 'buffer';
 import * as M from './market.js';
 import * as F from './farm.js';
 import * as L from './launch.js';
+import { PUMP, samePump, pumpAddresses } from './pump.js';
+import { pumpProgram, readPump } from './pumpRead.js';
+import { pumpBuild } from './pumpBuild.js';
 import * as LM from './launchmint.js';
 import { VENUE_V2, V2_AMM, verifyV2, announceV2, isV2FeeBuild } from './ammV2.js';
 import { requireQuoteCollection } from './ammV2Fees.js';
@@ -30,7 +33,7 @@ const VENUE_KEYS = { dlmm: 5, amm: L.VENUE.amm, cpmm: L.VENUE.cpmm, damm: L.VENU
 // ---------------------------------------------------------------- what the pages add to the program's module
 
 export const SOL = 0, USDC = 1, AMM = 1, CPMM = 2, DAMM = 3, DLMM = 5, AMM_V2 = VENUE_V2, PRESALE = 1, POOL = 2, TEAM = 3, PROTOCOL = 4;
-export const VENUES = { 1: 'Lean AMM', 2: 'Raydium CPMM', 3: 'Meteora DAMM v2', 5: 'Meteora DLMM', 4: 'Lean AMM v2' };
+export const VENUES = { 1: 'Lean AMM', 2: 'Raydium CPMM', 3: 'Meteora DAMM v2', 5: 'Meteora DLMM', 4: 'Lean AMM v2', 6: 'Pump.fun' };
 export const NATIVE_AMM = V2_AMM.mainnet;
 export const SOL_MARGIN = 10_000_000n; // leave room for receipt rent and the transaction fee
 export const MIN = { 0: L.MIN_SOL, 1: L.MIN_USDC };
@@ -156,6 +159,12 @@ export function pinnedLaunches(pins, cluster) {
       programs.push({ program:a.program, venue, scheduled:true, customSplit:true, size:a.size, build:a.build,
         ...(extendedQuote ? {extendedQuote:true} : {}), ...(customQuote ? {customQuote:true} : {}), ...(instant ? {instant:true} : {}), ...(venue === AMM_V2 ? {configurableFees:true} : {}) });
     }
+  }
+  if(cluster==='mainnet-beta' && pumpBuild && p.pump===true) {
+    if(!M.isKey(pumpBuild.program) || !/^[a-f0-9]{64}$/.test(pumpBuild.build) ||
+       !Number.isSafeInteger(pumpBuild.size) || pumpBuild.size<=0 || programs.some(p=>p.program===pumpBuild.program))
+      fail('Invalid Pump.fun release.');
+    programs.push({...pumpBuild,venue:PUMP,scheduled:true,instant:true});
   }
   // Keep the native selection even when the RPC filters out a missing
   // deployment. A partial configuration cannot authorize a v1 fallback.
@@ -341,7 +350,7 @@ export async function readLaunches({ read, pin, addresses }) {
         // The record carries amounts, not the creator's choice of Auto vs Custom.
         l.raw.customSplit = l.customSplit = !prog.instant || l.tPool !== l.tPresale * l.poolBps / 10000n;
       }
-      if ((!prog.customSplit && prog.venue !== DLMM && Boolean(l.walletCap) !== (prog.walletCaps === true)) ||
+      if ((!prog.customSplit && prog.venue !== DLMM && prog.venue !== PUMP && Boolean(l.walletCap) !== (prog.walletCaps === true)) ||
           (!l.walletCapBps && l.walletCap && (l.walletCap < (prog.customQuote ? 1n : MIN[l.quote]) || l.walletCap > l.hard))) {
         fail('The wallet limit does not match the pinned Fair Launch program.');
       }
@@ -349,6 +358,14 @@ export async function readLaunches({ read, pin, addresses }) {
         nativeRelease(pin, prog.program);
         L.checkV2Sale(l.raw, prog.configurableFees === true);
         if (l.soft < (prog.customQuote ? 1n : MIN[l.quote]) || ![0,1].includes(l.terms.lpLock) || !l.terms.lpDest || L.checkPoolTerms(AMM_V2, l.terms)) fail('Invalid native Fair Launch terms.');
+      } else if (prog.venue === PUMP) {
+        if(pumpProgram(pin)!==prog.program || !l.pump || l.quote!==SOL ||
+           !L.validInstantWindow(l.announced,l.start,l.end) || l.deadline!==l.end+172800)
+          fail('Unrecognized Pump.fun sale.');
+        const a=pumpAddresses(address,prog.program);
+        if(String(a.mint)!==l.mint || String(a.vault)!==l.vault || a.bump!==l.bump ||
+          String(a.auth)!==l.pump.auth || a.mintBump!==l.pump.mintBump ||
+          (l.state===L.FINALIZED && String(a.curve)!==l.pool))fail('Invalid Pump.fun sale addresses.');
       } else if (prog.venue === DLMM) {
         if (!validScheduled(prog) || L.checkPoolTerms(DLMM,l.terms)) fail('Invalid DLMM terms.');
       } else if (![AMM, CPMM, DAMM].includes(prog.venue)) fail('Unsupported settlement venue. No transaction can be prepared.');
@@ -360,6 +377,15 @@ export async function readLaunches({ read, pin, addresses }) {
   const ok = base.filter((b) => !b.error), more = await readMany(read, ok.flatMap((b) => [b.l.mint, b.l.vault, b.l.quoteVault || M.SYSTEM]));
   ok.forEach((b, i) => {
     const [ma, va, qa] = more.slice(3 * i, 3 * i + 3), mint = mintOf(b.l.mint, ma), vault = mint.program && tokenOf(va, mint.tokenProgram);
+    if (b.l.pump && b.l.state===L.ANNOUNCED) {
+      // Pump creates the mint and contributor vault at settlement. A sale
+      // can still be refunded if creation or the external program fails.
+      b.mint={address:b.l.mint,tokenProgram:M.TOKEN_2022,program:'2022',decimals:6,pending:true,supply:0n};
+      b.vault=null;
+      b.quoteVault=null;
+      b.name={name:b.l.pump.name,symbol:b.l.pump.symbol,uri:b.l.pump.uri};
+      return;
+    }
     if (!mint.program) b.error = 'the launch\'s mint is not a token mint';
     else if (!vault || vault.owner !== b.auth || vault.mint !== b.l.mint) b.error = 'the launch\'s vault is not a token account of the launch\'s authority for its mint';
     else if (b.l.customQuote) {
@@ -398,12 +424,16 @@ export async function readLaunches({ read, pin, addresses }) {
 }
 
 /** The terms the page showed, against the read: a difference builds nothing. */
-function compare(r, shown) {
+export function compare(r, shown) {
   if (!shown) return;
   const d = [];
   for (const k of ['mint', 'quote', 'quoteMint', 'quoteDecimals', 'quoteTokenProgram', 'quoteFingerprint', 'venue', 'start', 'end', 'deadline', 'soft', 'hard', 'walletCapBps', 'projectRef', 'tPresale', 'tPool', 'tTeam', 'poolBps', 'team', 'launcher']) if (shown[k] !== undefined && String(shown[k]) !== String(r.l[k])) d.push(k==="quoteFingerprint" ? "The raise token controls changed. Refresh to review the fee and hook." : `${k}: the page showed ${shown[k]}, the chain has ${r.l[k]}`);
   // Compare the policy on percentage sales, not a stale snapshot of the
   // growing allowance. The submitted amount is checked on fresh balances.
+  if (r.l.pump && shown.terms && shown.terms.fill!==r.l.terms.fill)
+    d.push('The Pump.fun fill policy changed.');
+  if (r.l.pump && shown.pump && (!samePump(r.l.pump,shown.pump) ||
+      ['uri','name','symbol'].some(k=>r.l.pump[k]!==shown.pump[k])))d.push('The Pump.fun launch terms changed.');
   if (shown.walletCap !== undefined && (!r.l.walletCapBps || shown.walletCapBps === undefined) &&
       String(shown.walletCap) !== String(r.l.walletCap)) d.push('the wallet limit differs');
   if (shown.protocol !== undefined && (shown.protocol?.program ?? null) !== (r.l.protocol?.program ?? null)) d.push('the protocol differs');
@@ -438,6 +468,8 @@ export async function contributeTx({ read, pin, address, wallet, amount, receipt
       fail("The recorded raise mint or decimals changed. Nothing was sent.");
     await checkQuoteFees(read,r.l,true);
   }
+  if (r.l.venue===PUMP && !samePump(r.l.pump,await readPump({read,pin})))
+    fail('The Pump.fun settings changed. No contribution was prepared.');
   if (r.l.venue === DLMM) await checkDlmmRelease(read);
   if (L.full(r.l.raw)) fail('This Fair Launch has reached its maximum and takes no more.');
   if (phase(r.l, r.now) !== 'open') fail('The Fair Launch window is not open on chain.');
@@ -619,6 +651,7 @@ export async function rentOf(read, len) {
 }
 export async function finalizeTx({ read, pin, address, wallet, alt, prep = null, shown = null }) {
   const r = await readLaunch({ read, pin, address, wallet });
+  if (r.l.venue===PUMP) fail('Use pumpFinalize to settle a Pump.fun launch.');
   await gate({ read, pin, program: r.program, quote:r.l.quote });
   compare(r, shown);
   const l = r.l, raw = l.raw, net = l.scheduled ? scheduledNet(l.quoteMint) : netKey(pin), tp = r.mint.tokenProgram;
@@ -711,6 +744,7 @@ export async function feeRights({ read, pin, r, wallet = null }) {
  * fee key), DAMM v2 from the position (it holds the NFT). → { ixs, kind, read }. */
 export async function feesTx({ read, pin, address, wallet, remove = false }) {
   const r = await readLaunch({ read, pin, address, wallet });
+  if (r.l.venue===PUMP) fail('Pump.fun launches have no LP position. Review creator fees on Pump.fun.');
   const f = await feeRights({ read, pin, r, wallet }), net = r.l.customQuote ? scheduledNet(r.usdc) : netKey(pin);
   if (f.kind === 'dlmm') {
     if (!f.held || (remove && r.l.terms.lpLock !== 1)) fail('This wallet cannot perform that DLMM position action.');
