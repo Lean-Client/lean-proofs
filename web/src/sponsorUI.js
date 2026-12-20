@@ -1,3 +1,5 @@
+import { sourceFields, mountSource } from "./sourceUI.js";
+import { citationText, packageCitation } from "./programSource.js";
 import { directoryHome } from "./routes.js";
 import * as M from "./market.js";
 import { LIMITS, checkPackage } from "./pkg.js";
@@ -28,13 +30,14 @@ const markup = `
           <button type="button" id="sbUpload" aria-pressed="false">Upload package</button>
         </div>
         <div id="sbInline">
+          ${sourceFields("sb")}
           <div class="field"><label for="sbTitle">Bounty title</label>
             <input id="sbTitle" maxlength="120" autocomplete="off" placeholder="e.g. Prove withdrawals respect the daily limit"></div>
           <div class="field"><label for="sbDescription">Context and assumptions <small>Optional</small></label>
             <textarea rows="3" id="sbDescription" maxlength="12000" placeholder="Where is this rule implemented? What conditions matter?"></textarea></div>
           <div class="field"><label for="sbSource">Bounty.lean</label>
             <textarea id="sbSource" rows="6" spellcheck="false" autocapitalize="off" maxlength="1000000" autocomplete="off" placeholder="-- Define your model here&#10;def Bounty.Target : Prop :=&#10;  -- Write the proposition to prove"></textarea></div>
-          <p class="sb-note">Your browser packages this as one source file with a README and a mainnet manifest. Leave the proof itself to the solver.</p>
+          <p class="sb-note">Your browser packages the claim, public details and any selected build. Leave the proof itself to the solver.</p>
           <div class="sb-helper">
             <button id="sbDownload" type="button" class="sb-link">Download package ↓</button>
             <button id="sbPrompt" type="button" class="sb-link">Copy writing prompt</button>
@@ -196,7 +199,8 @@ export function mountSponsor(root,release,ctx) {
     $("Files").hidden = !isFile;
     edit();
   }
-  const create = () => makePackage(field("Program"),field("Title"),field("Description"),$("Source").value);
+  const context=mountSource($);
+  const create = async () => makePackage(field("Program"),field("Title"),field("Description"),$("Source").value,release,await context());
   $("Upload").onclick = () => format(true);
   $("Write").onclick = () => format(false);
   $("Edit").onclick = edit;
@@ -224,7 +228,7 @@ export function mountSponsor(root,release,ctx) {
       $("Contents").textContent = [
         "Program",pkg.meta.program,"Statement SHA-256",pkg.statementHash,
         "",...pkg.files.map(f=>f.path+" · "+f.data.length+" bytes"),
-        "","Bounty.lean",new TextDecoder().decode(target.subarray(0,limit)),
+        citationText(packageCitation(pkg)),"","Bounty.lean",new TextDecoder().decode(target.subarray(0,limit)),
         ...(target.length > limit ? ["Preview truncated. Review the full file locally."] : [])
       ].join("\n");
       status.textContent = pkg.files.length+" files ready to review. Nothing uploaded.";
@@ -240,7 +244,7 @@ export function mountSponsor(root,release,ctx) {
   $("Prompt").onclick = async () => {
     const program = field("Program");
     try {
-      await navigator.clipboard.writeText(`Help me define one meaningful proof bounty for Solana mainnet program ${validAddress(program) ? program : "[program ID]"}. Ask for the exact code and behavior first. Draft a standalone Bounty.lean defining def Bounty.Target : Prop for ${FIRST.environment}. State all assumptions, include edge cases, and explain any gap between the model and the deployed bytes. Avoid trivial, vacuous or impossible goals. No proof, code execution, wallets or uploads.`);
+      await navigator.clipboard.writeText(`Help me define one meaningful proof bounty for Solana mainnet program ${validAddress(program) ? program : "[program ID]"}. ${$("Hint").textContent} Ask for the exact code and behavior first. Draft a standalone Bounty.lean defining def Bounty.Target : Prop for ${FIRST.environment}. State all assumptions, include edge cases, and explain any gap between the model and the deployed bytes. Avoid trivial, vacuous or impossible goals. No proof, code execution, wallets or uploads.`);
       notice("Prompt copied. Paste it into your agent and share the code you want to model.");
     } catch { notice("Copy is unavailable in this browser.",true); }
   };
@@ -327,11 +331,11 @@ export function mountSponsor(root,release,ctx) {
               ? "The checker recognized a source property. It does not verify the compiled executable."
               : "This is a model claim. Proving it does not verify the deployed program.";
           $("CheckSummary").textContent = [scope,
-            build && "The attached program bytes matched on mainnet.",
+            build && "The attached bytes matched mainnet at preflight.",
             flags.includes("NO_SANITY") && "No separate sanity checks were supplied.",
             !record.kernel_print && "Review the full proposition in Bounty.lean before funding."
           ].filter(Boolean).join(" ");
-          $("Details").textContent = [record.kernel_print || "",...flags,"Statement SHA-256",hash,
+          $("Details").textContent = [record.kernel_print || "",...flags,citationText(packageCitation(s.pkg)),"Statement SHA-256",hash,
             "Stored archive SHA-256",result.packageHash,"Preflight SHA-256",result.hash,
             ...(build ? ["Build SHA-256",build] : [])].join("\n");
           $("Check").querySelector("details").open = true;

@@ -78,6 +78,19 @@ const accounts = [
   {owner:"Sysvar1111111111111111111111111111111111111",data:clock},
   {owner:loader,executable:true,data:pointer}, null
 ];
+// Match an inline public ELF exactly, ignoring only zero padding. No code runs.
+const binary=new Uint8Array(storage.subarray(45,45+FIRST.marketBytes));
+const withBuild=await S.inspectPackage(release,subject,await S.makePackage(subject,"ELF","",source,release,
+  {citation:{language:"Lean"},binary}),read);
+assert.equal(withBuild.statement.buildHash,FIRST.marketSha256);
+const withProgram=bytes=>async()=>[...accounts.slice(0,4),
+  {owner:"BPFLoader2111111111111111111111111111111111",executable:true,data:bytes},null];
+await S.proofAccounts(release,withProgram(Buffer.concat([binary,Buffer.alloc(5)])),withBuild);
+const changed=binary.slice();
+changed[62]^=1;
+for (const data of [changed,binary.slice(0,-1),Buffer.concat([binary,Buffer.from([1])])])
+  await assert.rejects(S.proofAccounts(release,withProgram(data),withBuild),/differs/);
+await assert.rejects(S.makePackage(subject,"test","",source,release,{binary:new Uint8Array(80)}),/compiled Solana/);
 const chain = await S.sponsorAccounts(release,async keys=>{
   assert.deepEqual(keys,[config,market,programData,"SysvarC1ock11111111111111111111111111111111",subject,selection.vault]);
   return accounts;

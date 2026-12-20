@@ -1,3 +1,4 @@
+import {sourceFields, mountSource} from "./sourceUI.js";
 import {statementArchive} from "./sponsor.js";
 import {isKey,SYSTEM} from "./market.js";
 import {DEV,devnetDeployment} from "./devnet.js";
@@ -29,11 +30,11 @@ export function checkDevnetConfig(c,action) {
 export function devnetWallet(account) {
   if (!account?.chains?.includes("solana:devnet")) throw Error("Select a Solana devnet account in your wallet.");
 }
-export async function devnetStatement(program,title,description,source) {
+export async function devnetStatement(program,title,description,source,context) {
   if (!isKey(program) || program===SYSTEM) throw Error("Enter your devnet program address.");
   if (!title.trim() || title.length>120) throw Error("Give this bounty a short title.");
   if (!source.trim()) throw Error("Paste a Lean statement defining Bounty.Target.");
-  return statementArchive({version:1,env:DEV.environment,cluster:DEV.cluster,program},title,description,source);
+  return statementArchive({version:1,env:DEV.environment,cluster:DEV.cluster,program},title,description,source,context);
 }
 export function devnetChrome($,selectPackage,resetPackage) {
   document.documentElement.classList.add("devnet-page");
@@ -85,17 +86,19 @@ export function devnetChrome($,selectPackage,resetPackage) {
   editor.innerHTML=`<summary>Write a model statement</summary>
     <p class="note">A model proof covers the theorem you write. To pin compiled program bytes, upload a package with program.so instead.</p>
     <label class="field">Devnet program address<input id="dnProgram" autocomplete="off" spellcheck="false"></label>
+    ${sourceFields("dn",false)}
     <label class="field">Title<input id="dnTitle" maxlength="120" placeholder="Withdrawals preserve the reserve"></label>
     <label class="field">What does this establish?<textarea id="dnNotes" rows="2"></textarea></label>
     <label class="field">Bounty.lean<textarea id="dnSource" rows="5" spellcheck="false" placeholder="def Bounty.Target : Prop := …"></textarea></label>
     <button type="button" class="smallbtn" id="dnBuild">Use this statement</button>
     <p class="note" id="dnError" role="status"></p>`;
   $("pkgDrop").before(editor,hint);
+  const context=mountSource(name=>editor.querySelector("#dn"+name));
   editor.oninput=()=>{resetPackage();$("dnError").textContent="";};
   $("dnBuild").onclick=async()=>{
     $("dnBuild").disabled=true;
     try {
-      const blob=await devnetStatement($("dnProgram").value.trim(),$("dnTitle").value,$("dnNotes").value,$("dnSource").value);
+      const blob=await devnetStatement($("dnProgram").value.trim(),$("dnTitle").value,$("dnNotes").value,$("dnSource").value,await context());
       if (await selectPackage(blob)) editor.open=false;
     } catch(e) { $("dnError").textContent=e.message; }
     finally { $("dnBuild").disabled=false; }

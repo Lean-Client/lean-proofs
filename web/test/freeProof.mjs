@@ -38,7 +38,9 @@ assert.throws(()=>assertEnabled(release,{...cfg,checker:prover}));
 const claim = "-- fixture: def Bounty.Target : Prop\n";
 const proof = "-- fixture: Solution.target : Bounty.Target\n";
 const title = "<img onerror=alert(1)> Independent claim";
-const statement = Buffer.from(await (await makePackage(program,title,"",claim)).arrayBuffer());
+const localSource=Buffer.from("Example source, never executed");
+const citation={language:"Rattle",path:"quota.rt",sha256:sha(localSource),repo:"https://github.com/owner/project",commit:"a".repeat(40)};
+const statement = Buffer.from(await (await makePackage(program,title,"",claim,release,{citation})).arrayBuffer());
 const solution = Buffer.from(await (await makeSolution(proof)).arrayBuffer());
 const pkg = await checkPackage(readTar(gunzipSync(statement)));
 const archive = readTar(gunzipSync(solution));
@@ -73,7 +75,7 @@ function sign(data,key=signer) {
 }
 const common = {v:1,cluster,program,statement_hash:statementHash,env_hash:envHash,build_hash:""};
 const preflight = sign({...common,kind:"preflight",result:"ok",flags:["MODEL_LEVEL"],kernel_print:"<script>untrusted</script>"});
-const status = {preflight,statement_hash:statementHash,signed_by:[prover],build_hash:null,package_sha256:sha(statement)};
+const status = {files:pkg.files.map(({path,data,sha256})=>({path,text:new TextDecoder().decode(data),sha256})),preflight,statement_hash:statementHash,signed_by:[prover],build_hash:null,package_sha256:sha(statement)};
 function makeRow(hash=archiveHash,state="accepted") {
   const record = {...common,kind:"proof",market,config,prover,archive_sha256:hash,preflight_hash:preflight.hash,
     export_sha256:state==="accepted"?sha("export"):"",log_sha256:sha("log"),
@@ -235,6 +237,12 @@ if (process.env.BROWSER==="1" || process.argv.includes("--browser")) {
         await page.click('#program [href^="/directory/submit?program="]');
         assert.equal(await page.inputValue("#fpProgram"),program);
         if (width>600) {
+          await page.selectOption("#fpLanguage","Rattle");
+          await page.click("#fpRef summary");
+          await page.fill("#fpRepo",citation.repo);
+          await page.fill("#fpCommit",citation.commit);
+          await page.setInputFiles("#fpLocal",{name:citation.path,mimeType:"text/plain",buffer:localSource});
+          await waitText("#fpDigest",citation.sha256);
           await page.fill("#fpTitle",title);
           await page.fill("#fpStatement",claim);
           await page.fill("#fpSolution",proof);
@@ -300,6 +308,12 @@ if (process.env.BROWSER==="1" || process.argv.includes("--browser")) {
         await page.click(".fp-status button");
         await waitText(".fp-status","Both signatures verified");
         assert.equal(await page.locator(".fp-status img").count(),0);
+        assert.equal(await page.getAttribute(".proof-citation a","href"),citation.repo+"/blob/"+citation.commit+"/quota.rt");
+        const compare=buffer=>page.setInputFiles(".proof-citation input",{name:"quota.rt",mimeType:"text/plain",buffer});
+        await compare(Buffer.from("different"));
+        await waitText(".proof-citation output","differs");
+        await compare(localSource);
+        await waitText(".proof-citation output","matches");
         assert.equal(await page.getAttribute('.fp-status [href$="/archive"]',"href"),api+"/api/proofs/"+accepted.id+"/archive");
         await page.click(".fp-body button");
         await waitText(".fp-body","Files unverified");

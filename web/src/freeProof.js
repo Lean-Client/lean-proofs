@@ -1,3 +1,6 @@
+import { sourceFields, mountSource, sourcePanel } from "./sourceUI.js";
+import { citationText, packageCitation } from "./programSource.js";
+import { proofExamples } from "./proofExamples.js";
 import { proofNetwork } from "./devnetPage.js";
 import { DEV_FREE, devnetDeployment } from "./devnet.js";
 import { directoryHome } from "./routes.js";
@@ -5,7 +8,7 @@ import { directoryHome } from "./routes.js";
 // uploader and exact compressed solution bound together across redirects.
 import { ed25519 } from "@noble/curves/ed25519";
 import * as M from "./market.js";
-import { checkRecord } from "./verify.js";
+import { checkRecord, checkStatementFiles } from "./verify.js";
 import { LIMITS, checkPackage, checkArchive } from "./pkg.js";
 import { FIRST } from "./firstVault.js";
 import { directoryConfig } from "./vaultRelease.js";
@@ -185,7 +188,7 @@ function inspectFiles(release,readFile,p,status,signal) {
       checkArchive(solution.entries);
       if (!wrap.isConnected) return;
       result.replaceChildren(el("p","sb-note","The statement manifest and solution archive match the signed hashes. Preview only. No code ran."),
-        details("Bounty.lean",preview(pkg.files,"Bounty.lean")),details("Solution.lean",preview(solution.entries,"Solution.lean")));
+        details("README.md",preview(pkg.files,"README.md")), details("Bounty.lean",preview(pkg.files,"Bounty.lean")),details("Solution.lean",preview(solution.entries,"Solution.lean")));
     } catch(e) {
       result.replaceChildren(el("p","sb-note bad","Files unverified. "+explain(e)));
     } finally { button.disabled = false; }
@@ -243,6 +246,11 @@ function mountReceipt(root,release,ctx,id) {
       body.append(el("h2",accepted ? "good" : "bad",accepted ? "Proof accepted" : "Proof rejected"),
         el("h3","","Submitted title · "+title(p)),describe(p));
       if (accepted) {
+        if(p.build_hash && preflight.chain_match==="match") body.append(details("Program bytes matched at preflight",
+          "SHA-256 of the public program.so\n"+p.build_hash+"\nCheck the deployment again after any upgrade."));
+        const files=checkStatementFiles(status.files,statementOf(p));
+        const citation=files.ok && packageCitation({files:status.files,meta:files.meta});
+        if(citation) body.append(sourcePanel(citation));
         const actions = el("div","sb-helper");
         actions.append(...downloads(release,p),link(programPath(release,p.program),"View program →"));
         body.append(el("p","sb-note",scope),actions,inspectFiles(release,ctx.readFile,p,status,signal));
@@ -270,7 +278,13 @@ function editor(key,name,description,placeholder) {
     <button type="button" id="fp${key}Upload" aria-pressed="false">Upload archive</button>
   </div>
   <div id="fp${key}Inline">
-    ${statement ? `<div class="field"><label for="fpTitle">Proof title</label>
+    ${statement ? `${sourceFields("fp")}
+      <div class="fp-examples">
+        <strong>Start with a working example</strong>
+        <p class="sb-note">Load a Lean model and its proof. Adapt both to the program you’re reviewing.</p>
+        <div class="sb-helper">${proofExamples.map(x=>`<button type="button" data-example="${x.id}">${x.label}</button>`).join("")}</div>
+      </div>
+      <div class="field"><label for="fpTitle">Proof title</label>
             <input id="fpTitle" maxlength="120" placeholder="e.g. Daily withdrawal limit"></div>
       <div class="field"><label for="fpDescription">Context and assumptions <small>Optional</small></label>
         <textarea id="fpDescription" rows="2" maxlength="12000" placeholder="Which code does the model represent? Where can it differ?"></textarea></div>` : ""}
@@ -292,7 +306,7 @@ function editor(key,name,description,placeholder) {
 const markup = release => `<div class="proof-heading"><a class="back" href="${home(release)}">← Directory</a>
     ${proofNetwork(release===DEV_FREE,"submit")}</div>
   <div class="vhead"><div><h1>Submit a proof</h1>
-    <p>Prove a property of any ${release===DEV_FREE?"devnet":"mainnet"} program in Lean. Publish it for free, with no bounty, SOL or transaction.</p></div>
+    <p>Prove a claim about any ${release===DEV_FREE?"devnet":"mainnet"} program in Lean 4. Rattle, Lean, Rust and other program languages are welcome. No bounty or SOL required.</p></div>
   </div>
   <div class="sb-layout fp-layout">
     <div class="card">
@@ -344,6 +358,7 @@ export function mountFreeProof(root,release,ctx,id) {
   root.innerHTML = markup(release);
   const $ = name=>root.querySelector("#fp"+name);
   const field = name=>$(name).value.trim();
+  const context=mountSource($);
   const address = new URLSearchParams(location.search).get("program");
   if (isAddress(address)) $("Program").value = address;
   let owner = ctx.wallet(), active, selected, checked, uploaded = false;
@@ -402,7 +417,7 @@ export function mountFreeProof(root,release,ctx,id) {
     }
     $(key+"Write").onclick = ()=>format(false);
     $(key+"Upload").onclick = ()=>format(true);
-    const create = ()=>statement ? makePackage(field("Program"),field("Title"),field("Description"),$(key).value,release) : makeSolution($(key).value);
+    const create = async()=>statement ? makePackage(field("Program"),field("Title"),field("Description"),$(key).value,release,await context()) : makeSolution($(key).value);
     inputs[key] = ()=>{
       if (!$(key+"Inline").hidden) return create();
       requireThat(file.files[0],"Choose a "+key.toLowerCase()+" archive.");
@@ -434,12 +449,27 @@ export function mountFreeProof(root,release,ctx,id) {
           display();
         }
         status.textContent = "Files ready for review. Nothing uploaded.";
-        previewBox.querySelector("pre").textContent = (statement ? "Program "+pkg.meta.program+"\n" : "")+preview(entries,name);
+        previewBox.querySelector("pre").textContent = (statement ? "Program "+pkg.meta.program+"\n"+citationText(packageCitation(pkg))+"\n" : "")+preview(entries,name);
         previewBox.hidden = false;
         previewBox.open = true;
       } catch(e) { if (current()) status.textContent = "Could not read this archive. "+clean(e.message); }
     };
   }
+
+  for (const btn of root.querySelectorAll("[data-example]")) btn.onclick=()=>{
+    const example=proofExamples.find(e=>e.id===btn.dataset.example);
+    if(!example || selected || active) return;
+    if (!$("SolutionFiles").hidden || $("SolutionFile").files.length) {
+      notice("Clear any selected solution archive and choose Write in Lean before using an example.",true);
+      return;
+    }
+    if (["Title","Description","Statement","Solution"].some(k=>$(k).value.trim()) &&
+        !window.confirm("Replace the title, context, statement and proof with this example?")) return;
+    edit();
+    for (const k of ["Title","Description","Statement","Solution"]) $(k).value=example[k.toLowerCase()];
+    $("Title").focus();
+    notice("Example loaded. Adapt the statement and proof before publishing.");
+  };
 
   async function proceed(signal) {
     const prover = owner, api = reader(release,signal);
@@ -517,6 +547,7 @@ export function mountFreeProof(root,release,ctx,id) {
           });
           const record = result.record;
           $("Details").textContent = ["Program",program,record.kernel_print || "Review the proposition in Bounty.lean.",...record.flags,
+            citationText(packageCitation(s.pkg)),...(s.pkg.buildHash?["Build matched at preflight · SHA-256",s.pkg.buildHash]:[]),
             "Statement SHA-256",hash,"Preflight SHA-256",result.hash,"Solution archive SHA-256",s.solution.sha256].join("\n");
           $("Check").querySelector("details").open = true;
           notice("Review the checked statement before signing the solution.");

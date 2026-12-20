@@ -75,6 +75,10 @@ assert.ok((await bountyTools(context).call("prepare_free_proof",proof)).isError)
 Object.assign(live.devnet,{free_version:1,free_enabled:true});
 assertEnabled(DEV_FREE,live);
 assert.throws(()=>assertEnabled(DEV_FREE,{...live,cluster:"mainnet-beta"}));
+const plan=await bountyTools(context).call("plan_program_proof",{program:DEV.market,language:"Lean"});
+assert.equal(plan.structuredContent.cluster,"devnet");
+assert.equal(plan.structuredContent.submit_url,"https://proofs.leanclient.app/devnet/directory/submit?program="+DEV.market+"&language=Lean");
+assert.equal(JSON.parse(plan.structuredContent.statement["bounty.json"]).cluster,"devnet");
 const response=await bountyTools(context).call("prepare_free_proof",proof);
 const info=response.structuredContent;
 assert.equal(info.transaction,false);

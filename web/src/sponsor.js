@@ -1,5 +1,6 @@
 // Sponsor-side checks. A server suggests status and signed records. Only the
 // package in the user's browser determines the vault and transaction bytes.
+import { citationBlock } from "./programSource.js";
 import { Buffer } from "buffer";
 import { ed25519 } from "@noble/curves/ed25519";
 import { ComputeBudgetProgram, Connection, PublicKey, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
@@ -37,20 +38,32 @@ export function sol(n) {
 
 // Reproducible, regular files only. There are no user-controlled paths.
 // The archive is read back through the same parser as uploaded packages.
-export async function makePackage(program,title,description,source,release=null) {
+export async function makePackage(program,title,description,source,release=null,context={}) {
   requireThat(validAddress(program) && program !== M.SYSTEM, "Enter the program address.");
   requireThat(title.trim() && title.length <= 120, "Give the proof a short title.");
   requireThat(source.trim(), "Paste your Lean statement, including def Bounty.Target : Prop.");
   const meta = {version:1,env:FIRST.environment,cluster:release===DEV_FREE ? DEV_FREE.cluster : "mainnet-beta",program};
-  return statementArchive(meta,title,description,source);
+  return statementArchive(meta,title,description,source,context);
 }
 
-export function statementArchive(meta,title,description,source) {
-  return gzipSources([
-    ["Bounty.lean",source],
-    ["README.md",`# ${title.trim()}\n\n${description.trim()}\n`],
-    ["bounty.json",JSON.stringify(meta,null,2)+"\n"]
-  ]);
+export async function statementArchive(meta,title,description,source,{citation,binary}={}) {
+  let readme=`# ${title.trim()}\n\n${description.trim()}\n`;
+  if (citation) {
+    try { readme+="\n"+citationBlock(citation); }
+    catch (e) { throw new SponsorError(e.message); }
+    if (citation.repo) meta={...meta,verify:{repo:citation.repo,commit:citation.commit}};
+  }
+  const files=[["Bounty.lean",source],["README.md",readme],["bounty.json",JSON.stringify(meta,null,2)+"\n"]];
+  if (binary) {
+    requireThat(binary instanceof Uint8Array && binary.length>=64 && binary.length<=(10<<20) &&
+      binary[0]===127 && binary[1]===69 && binary[2]===76 && binary[3]===70 && binary[4]===2 &&
+      binary[5]===1 && binary[18]===247 && binary[19]===0,
+      "Choose the compiled Solana program (.so, up to 10 MiB).");
+    files.push(["program.so",binary]);
+  }
+  const blob=await gzipSources(files);
+  requireThat(blob.size<=LIMITS.package.gz,"The compressed statement exceeds 5 MiB. Use a source reference or a smaller build.");
+  return blob;
 }
 
 export function makeSolution(source) {
@@ -61,7 +74,7 @@ export function makeSolution(source) {
 async function gzipSources(files) {
   const chunks = [];
   for (const [name,text] of files) {
-    const content = encode(text), h = new Uint8Array(512);
+    const content = typeof text==="string" ? encode(text) : text, h = new Uint8Array(512);
     const oct = (n,d) => n.toString(8).padStart(d-1,"0")+"\0";
     h.set(encode(name));
     h.set(encode("0000644\0"+"0000000\0"+"0000000\0"+oct(content.length,12)+oct(0,12)+"        0"),100);

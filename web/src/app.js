@@ -1,3 +1,4 @@
+import {options as languageOptions, listingLanguage, listingDescription} from "./programSource.js";
 import { confirmPriority } from "./walletReview.js";
 import { mountPolicy, releaseInfo, scheduledLaunchInfo } from "./policyUI.js";
 import { rankPrograms } from "./directoryCoverage.js";
@@ -471,7 +472,7 @@ function renderBounty() {
   const signed = !!cur.chain?.record?.ok, pf = signed ? cur.chain.record.record : pfRaw;
   const filesOk = !!cur.chain?.files?.ok, meta = filesOk ? cur.chain.files.meta : null;
   const by = (ok, yes, no) => `<small class="note" style="display:block">${ok ? yes : no}</small>`;
-  const subject = (signed ? pf.subject || (pf.standard && pf.level === "source" ? "source" : pf.flags?.includes("MODEL_LEVEL") ? "model" : cur.chain.onchain.buildHash ? "bytecode" : "model") : null) || st?.subject || subjectOf(b), me = user?.toBase58();
+  const subject = (signed ? pf.subject || (pf.standard && pf.level === "source" ? "source" : pf.flags?.includes("MODEL_LEVEL") ? "model" : pf.standard && pf.level==="bytecode" && cur.chain.onchain.buildHash ? "bytecode" : "model") : null) || st?.subject || subjectOf(b), me = user?.toBase58();
   const state = b.state === "closed" ? b.closed?.how || "closed" : b.state;
   const files = st?.files || [];
   // the files first (their text hashes to the statement hash on chain: the page checked), the statement itself in front; the kernel's print last
@@ -482,7 +483,7 @@ function renderBounty() {
        ${chainMatch === "match" ? "At preflight the program on chain was this build, followed by zeros." : chainMatch === "differs" ? '<span class="bad">At preflight the program on chain was not this build.</span>' : "The program on chain was not compared at preflight."} An upgrade later does not change what the statement is about.</p></div></div>`
     : subject === "source" ? `<div class="kindband model"><span class="chip source">source level</span><div><b>A statement about the program’s Lean source.</b><p>The proof leaves the behavior of the deployed bytes unproven.
        ${b.build_hash ? `The package pins build <code>${shortHash(b.build_hash)}</code> beside it, so that the directory can say whether the program on chain is that build${chainMatch === "match" ? " (at preflight it was)" : chainMatch === "differs" ? ' (<span class="bad">at preflight it was not</span>)' : ""}.` : ""}</p></div></div>`
-    : `<div class="kindband model"><span class="chip model">model-level</span><div><b>A statement about a Lean model, not the deployed bytes.</b><p>A proof shows the model has the property. Whether the model matches the program on chain is the sponsor's argument (see the README${st?.meta?.verify ? " and the verified build it links" : ""}); the checker does not check it.</p></div></div>`;
+    : `<div class="kindband model"><span class="chip model">model-level</span><div><b>A statement about a Lean model.</b><p>The checker verifies the stated property of the model. Review the author’s assumptions and any source references in the README to assess how the model relates to the deployed program.</p></div></div>`;
   const aw = b.award_time ? b.award_time + (b.delay || 0) : null;
   const clocks = b.state === "closed" ? `<div class="clock"><span>Closed</span><b>${date(b.closed?.time)} ${txLink(b.closed?.sig)}</b></div>` : [
     ["Submissions close", b.expiry], ["Awards possible until", b.grace != null ? b.expiry + b.grace : null],
@@ -1084,6 +1085,7 @@ function dirRow(p,ranking) {
   const labels = [
     isRefFarm(p) && "reference farm · under review",
     isOldFarm(p) && "reference farm · superseded program",
+    listingLanguage(p.description) && listingLanguage(p.description)+" · self-reported",
     launchVenue(p) && `launch program · ${launchVenue(p)}`
   ].filter(Boolean);
   return `<a class="drow" href="${progHref(p)}">
@@ -1171,9 +1173,12 @@ $("dCluster").onclick = (e) => {
   for (const x of $("dCluster").children) x.setAttribute("aria-pressed", String(x === b));
   renderDir();
 };
+$("lpLanguage").insertAdjacentHTML("beforeend",languageOptions);
 $("lpGo").onclick = (e) => runButton(e.target, async () => {
   const body = { address: $("lpAddr").value.trim(), cluster: $("lpCluster").value, name: $("lpName").value || null, url: $("lpUrl").value.trim() || null, description: $("lpDesc").value || null };
   const say = (cls, text) => { $("lpMsg").innerHTML = `<div class="msg ${cls}">${esc(text)}</div>`; };
+  try { body.description=listingDescription($("lpLanguage").value,body.description || "") || null; }
+  catch(e) { return say("bad",e.message); }
   if (!M.isKey(body.address)) return say("bad", "That is not a program address (base58, 32 bytes).");
   say("", `Reading the program on ${clusterName(body.cluster)}…`);
   if (devSite && body.cluster!==DEV.cluster) return say("bad","Choose a devnet program.");
@@ -1217,7 +1222,11 @@ async function loadProgram(arg) {
   return true;
 }
 const readAt = (f) => (f ? `Read ${rel(f.read_at)}${f.read_slot ? `, at slot ${Number(f.read_slot).toLocaleString("en-US")}` : ""} · ${date(f.read_at)}` : "Not read yet");
-function programActions(address,facts) {
+function sourceQuery(p) {
+  const language=listingLanguage(p.description);
+  return language ? "&amp;language="+encodeURIComponent(language) : "";
+}
+function programActions(address,facts,source="") {
   const locked = facts?.frozen === "frozen" && facts?.loader === "upgradeable";
   return `<div class="card sb-run">
     <div><h2>Build on this program</h2>
@@ -1225,9 +1234,9 @@ function programActions(address,facts) {
         "Launch checks the deployed bytes again before handover." :
         "Protocol handover requires a frozen program under the upgradeable loader."}</p>
     </div>
-    <a class="smallbtn prog-submit" href="/directory/submit?program=${address}">Submit a proof</a>
+    <a class="smallbtn prog-submit" href="/directory/submit?program=${address}${source}">Submit a proof</a>
     <a class="smallbtn" href="/invariants?program=${address}">Invariants</a>
-    <a class="go" href="/bounties/post?program=${address}">Open a bounty</a>
+    <a class="go" href="/bounties/post?program=${address}${source}">Open a bounty</a>
     <a class="sb-link" href="${presalesHome}/new?program=${address}">Start a Fair Launch ↗</a>
   </div>`;
 }
@@ -1377,7 +1386,7 @@ function renderProgram() {
         <p>${scope} <a href="${directoryHome}#assumptions">Assumptions and limits</a></p>
         <div class="readat">From the directory’s checker log${excluded.length ? ` · ${excluded.length} excluded` : ""}${previous.length ? ` · ${previous.length} superseded` : ""}</div></div>
     </div>
-    ${mainnetDirectory ? "</details>"+programActions(p.address,f) : devSite ? `<div class="hero-links"><a class="primary" href="/devnet/directory/submit?program=${esc(p.address)}">Submit a free proof</a><a href="/devnet/bounties/post?program=${esc(p.address)}">Open a devnet bounty</a></div>` : ""}
+    ${mainnetDirectory ? "</details>"+programActions(p.address,f,sourceQuery(p)) : devSite ? `<div class="hero-links"><a class="primary" href="/devnet/directory/submit?program=${esc(p.address)}${sourceQuery(p)}">Submit a free proof</a><a href="/devnet/bounties/post?program=${esc(p.address)}${sourceQuery(p)}">Open a devnet bounty</a></div>` : ""}
     <div class="program-context">
       ${isOldFarm(p) ? `<div class="msg warn"><b>Superseded reference farm.</b> This frozen program still handles claims and exits for existing positions.</div>` : ""}
       ${scheduledLaunch ? `<div class="msg warn"><b>Fair Launch · ${esc(scheduledLaunch.name)}</b>

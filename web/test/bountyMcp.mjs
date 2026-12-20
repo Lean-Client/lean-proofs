@@ -171,7 +171,16 @@ oldTx.meta.logMessages=[];
 assert(!matchSubmit(oldTx,pin,oldRow,bounty));
 assert(!matchSubmit(oldTx,pin,oldRow,bounty,b.expiry));
 
-assert.equal(tools.list().length,8);
+assert.equal(tools.list().length,9);
+const plan=await pass("plan_program_proof",{program:market,language:"Rattle",example:"vault"});
+assert.equal(plan.cluster,cluster);
+assert.equal(plan.example,"vault");
+assert.equal(JSON.parse(plan.statement["bounty.json"]).program,market);
+assert(plan.statement["README.md"].includes('"language": "Rattle"'));
+assert.match(plan.solution["Solution.lean"],/Solution.target/);
+assert.match(plan.submit_url,/directory\/submit\?program=/);
+await blocked("plan_program_proof",{program:market,language:"AnTT"});
+await blocked("plan_program_proof",{program:market,language:"Rattle",file:"not accepted"});
 assert.equal((await handleBountyMcp(tools,{id:1,method:"initialize"})).result.serverInfo.name,"lean-proofs");
 assert.equal(await handleBountyMcp(tools,{method:"notifications/initialized"}),null);
 assert.equal((await handleBountyMcp(tools,{id:2,method:"no"})).error.code,-32601);
@@ -655,7 +664,7 @@ const http = async (body,headers={},method="POST") => {
   return res;
 };
 const msg = {jsonrpc:"2.0",id:1,method:"tools/list"};
-assert.equal((await http(msg)).body.result.tools.length,8);
+assert.equal((await http(msg)).body.result.tools.length,9);
 assert.equal((await http(msg,{origin:"https://launch.leanclient.app"})).s,403);
 assert.equal((await http(msg,{},"GET")).s,405);
 assert.equal((await http(msg,{"content-type":"text/plain"})).s,415);

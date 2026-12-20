@@ -1,5 +1,7 @@
 // Lean Proofs' agent surface. All endpoints and program identities come from site
 // configuration. No signing, wallet seeds, execution of Lean, or general HTTP relay.
+import {languages,languageHint,citationBlock,packageCitation} from "./programSource.js";
+import {proofExamples} from "./proofExamples.js";
 import { Buffer } from "node:buffer";
 import { gunzipSync } from "node:zlib";
 import { ed25519 } from "@noble/curves/ed25519";
@@ -418,7 +420,9 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
         (!open || matchesTerms(ctx.vault,current.b)), "The program, build, preflight or funding terms changed.");
       title = await checkAssets(ctx,b,submitSlot,open && !submitSlot);
     }
-    const facts = { ...summary(b,ctx.c), subject_cluster:targetCluster, statement_verified:true, accounts_verified:open, practice_only:!open,
+    const citation=packageCitation({files:s.files,meta:files.meta});
+    const facts = { ...summary(b,ctx.c), ...(citation && {program_source_untrusted:citation}),
+      subject_cluster:targetCluster, statement_verified:true, accounts_verified:open, practice_only:!open,
       ...(ctx.community && {title_untrusted:title,subject:chk.record.standard && chk.record.level === "bytecode" &&
         bound.buildHash && !chk.record.flags.includes("MODEL_LEVEL") ? "bytecode" :
         chk.record.standard && chk.record.level === "source" ? "source" : "model"}),
@@ -479,6 +483,25 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
           ...(p.state==="accepted" && {solution:api+"/api/proofs/"+id+"/archive"})};
       });
   }
+  tool("plan_program_proof","Plan a free Lean 4 proof for a Solana program in any language. Returns editable model files. No repository fetch, wallet, submission or check of the named deployment.",
+    {program:key,language:{type:"string",enum:languages},example:{type:"string",enum:proofExamples.map(x=>x.id)}},
+    ["program","language"],async ({program,language,example})=>{
+      requireThat(program!==M.SYSTEM,"Provide the address of a deployed program.");
+      const starter=proofExamples.find(x=>x.id===(example || "quota"));
+      const dev=cluster==="devnet", env=dev?DEV.environment:FIRST.environment;
+      return {program,cluster,language,checker:{language:"Lean 4",environment:env},
+        submit_url:(dev?DEV_SITE:SITE)+"/directory/submit?program="+program+"&language="+encodeURIComponent(language),
+        guidance:languageHint(language),
+        scope:"This solved example is independent of the supplied address. Adapt the claim and solution to the actual code. Never fund the published example. A model proof does not establish deployed behavior.",
+        example:starter.id,available_examples:proofExamples.map(x=>({id:x.id,label:x.label})),
+        statement:{"bounty.json":JSON.stringify({version:1,env,cluster,program},null,2)+"\n",
+          "README.md":"# "+starter.title+"\n\n"+starter.description+"\n\n"+citationBlock({language}),
+          "Bounty.lean":starter.statement},
+        solution:{"Solution.lean":starter.solution},
+        review:["Identify the exact function and revision. Explain assumptions and omitted behavior in README.md.",
+          "Use the form to pin a public repository and full commit, hash a source file locally or include public program.so for a byte comparison at preflight.",
+          "Prepare statement.tar.gz and solution.tar.gz separately. Review the public files and sign the two messages locally. No payment or reward."]};
+    });
   tool("check_eligibility","Check a public wallet and the live checker policy before starting any work.", { wallet:key },["wallet"],
     async a => (await context(a.wallet)).status);
   tool("list_bounties",sandbox ? "Find active devnet bounties for test funds. Check get_bounty with your public wallet before submitting." : "Find funded, active bounties. Read directory_status for mainnet service availability. Top-level submission_enabled requires a public wallet. Verify the selected vault with get_bounty.",{

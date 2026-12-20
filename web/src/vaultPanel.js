@@ -1,5 +1,7 @@
 // A release-scoped panel. The parent provides the pinned same-origin MCP
 // client and the wallet's transaction decoder. No wallet provider is imported.
+import { packageCitation } from "./programSource.js";
+import { sourcePanel } from "./sourceUI.js";
 import { WalletPolicyError } from "./walletEdits.js";
 import { receiptMatches } from "./vaultClient.js";
 import * as M from "./market.js";
@@ -500,6 +502,9 @@ export function mountVault(root, {release,wallet,connect,signAndSend,call}) {
     targetCode.textContent = "Checking the statement…";
     try {
       const {pkg} = await readStatement();
+      const citation=packageCitation(pkg);
+      targetCode.parentElement.querySelector(".proof-citation")?.remove();
+      if(citation) targetCode.before(sourcePanel(citation));
       const main = pkg.files.find(f => f.path === "Bounty.lean").data;
       targetCode.textContent = main.length <= 262144
         ? new TextDecoder().decode(main).replace(/[\u202a-\u202e\u2066-\u2069]/g,"\ufffd")

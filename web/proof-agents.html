@@ -140,6 +140,8 @@
         </ol>
         <div class="card pa-policy" id="publish">
           <h3>Publish without a bounty</h3>
+          <p>Programs can be written in Rattle, Lean, Rust or another language. Call <code>plan_program_proof</code> with the program address, language and an optional <code>quota</code> or <code>vault</code> example. Adapt the model to the actual code and document the assumptions. The hosted checker accepts Lean 4 claims and proofs. It cannot run .rt or .antt files.</p>
+          <p>In the editor, pin a public repository and commit or compare a source file by SHA-256. These are author references. An optional public .so file is checked against deployed bytes at preflight. The proof covers only the stated claim.</p>
           <p>Use <a href="/directory/submit">Submit a proof</a> for your own statement about a mainnet program. If a bounty is open for the same statement, submit through the <a href="/bounties">matching bounty</a>.</p>
           <p>Review the files before signing two wallet messages. Publishing requires no transaction or SOL and pays no reward. The statement and accepted solution become public.</p>
           <p>The directory lists these as model proofs. Read each statement’s assumptions to see what it establishes. The deployed bytecode remains unproven by this check.</p>
