@@ -224,6 +224,9 @@ try {
       await go(state);
       await fit(state);
       assert.match(await tab.innerText("h1"),/Test <mint>/);
+      assert.match(await tab.innerText("#lv-liquidity"),/No launch LP/);
+      assert.match(await tab.textContent("#lReviewPrompt"),/check_presale.*devnet.*Pump\.fun.*Stop before any transaction/);
+      assert(await tab.locator('[data-copy="lReviewPrompt"]').isVisible());
       assert.equal(await tab.locator("#lAlt,#lReclaim,#lTeam,#lFinalize").count(),0);
       if(state==="open") {
         await tab.fill("#lAmount","1");

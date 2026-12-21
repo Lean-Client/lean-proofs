@@ -24,23 +24,33 @@ export function personalOutcomes(l, receipts, request) {
   if (tx.error) return tx;
   const total = previous + tx.accepted, raised = l.raised + tx.accepted;
   amounts[0] = (amounts[0] ?? 0n) + tx.accepted;
-  const row = (label, demand) => {
-    if (demand < raised) return { label, demand, passed: true };
-    if (demand < l.soft) return { label, demand, tokens: 0n, back: amounts.reduce((sum,a)=>sum+quoteNet(l,a),0n), failed: true };
-    let tokens = 0n, back = 0n;
+  const failureRefund = amounts.reduce((sum,a)=>sum+quoteNet(l,a),0n);
+  // The range starts after the proposed credit. Later contributions cannot
+  // change how much the wallet was allowed to contribute at this point.
+  const strict = l.terms.fill === 1;
+  const upper = strict ? l.hard : min(U64, max(raised, l.hard) * 2n);
+  const atDemand = demand => {
+    if (typeof demand !== "bigint" || demand < raised || demand > (strict ? l.hard : U64)) return null;
+    if (demand < l.soft) return { demand, tokens:0n, used:0n, back:failureRefund,
+      refundFee:total-failureRefund, tokenFee:0n, failed:true };
+    let tokens = 0n, back = 0n, used = 0n, tokenFee = 0n;
     // Let the venue quote each scenario, including any SOL left by rounding.
     for (const amount of amounts) {
       const part = shares({ ...l, raised:demand }, amount);
-      tokens += netAmount(part.tokens,l.transferFee,l.epoch);
+      const received = netAmount(part.tokens,l.transferFee,l.epoch);
+      tokens += received;
+      tokenFee += part.tokens - received;
       back += quoteNet(l,part.back);
+      used += part.used;
     }
-    return { label, demand, tokens, back };
+    return { demand, tokens, back, used, tokenFee, refundFee:total-used-back };
   };
-  const rows = [row("Minimum", l.soft), row("With you", raised), row("Maximum", l.hard)];
+  const row = (label,demand) => demand < raised ? {label,demand,passed:true} : {label,...atDemand(demand)};
+  const rows = [row("Soft cap", l.soft), row("With you", raised), row("Hard cap", l.hard)];
   const more = min(U64, l.hard * 5n / 4n);
   if (!l.terms.fill && more > max(raised, l.hard)) rows.push(row("25% over", more));
   if (more !== l.hard * 5n / 4n && rows.length === 4) rows[3].label = "Over cap";
-  return { ...tx, rows, previous, total, raised, retained: net - tx.accepted, ...(l.extendedQuote?{transferFee:request-net}:{}) };
+  return { ...tx, rows, previous, total, raised, upper, atDemand, failureRefund, retained: net - tx.accepted, ...(l.extendedQuote?{transferFee:request-net}:{}) };
 }
 
 // Compare only the recorded on-chain token labels. Project descriptions,

@@ -421,6 +421,39 @@ ol.wsteps2 { scroll-margin-top: 92px; list-style: none; margin: 0 0 20px; paddin
 .my-scenario .field { margin: 0; }
 .my-scenario small, .my-status { font-size: 13px; line-height: 1.5; color: var(--ink-2); }
 #lOutcomes { display: grid; gap: 5px; min-width: 0; container-type: inline-size; }
+.my-fields, .my-results { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,210px),1fr)); gap: 12px; }
+.my-fields .field { min-width: 0; }
+.my-fields .lamt span { font-size: 14px; padding-left: 0; }
+.my-fields .lamt input { font-size: 20px !important; font-variant-numeric: tabular-nums !important; height: 46px !important; }
+.my-fields .lamt input:focus { box-shadow: none; }
+.my-fields .lamt:has([aria-invalid="true"]) { border-color: var(--warn-ink); }
+#lPreviewHint { margin-top: -7px; }
+#lForecast, #lCredit, #lPayout { display: grid; gap: 10px; min-width: 0; }
+.my-scenario [hidden] { display: none !important; }
+#lCredit { padding-top: 10px; gap: 3px; border-top: 1px solid var(--paper-3); }
+#lDemandError, #lAmountError { color: var(--warn-ink); }
+.my-adjust { display: grid; gap: 4px; min-width: 0; }
+.my-adjust label { font-size: 14px; font-weight: 550; }
+#lDemand { min-height: 0; width: 100%; margin: 0; padding: 0; height: 30px; cursor: ew-resize; accent-color: var(--accent); touch-action: pan-y; }
+#lDemand:disabled { cursor: default; }
+#lLevels { display: flex; flex-wrap: wrap; gap: 6px; }
+#lLevels button { flex: 1 1 88px; min-height: 36px; border: 1px solid var(--paper-3); border-radius: 9px;
+  font: 550 13px/1.35 var(--sans); color: var(--ink-2); background: var(--paper); cursor: pointer; padding: 6px 8px; }
+#lLevels button:hover, #lLevels button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+#lLevels button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 8%,var(--paper)); }
+#lPayout { padding: 16px; border-radius: 12px; background: var(--paper-2); font-variant-numeric: tabular-nums; }
+.my-status-line { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; align-items: baseline;
+  font-size: 13px; line-height: 1.4; color: var(--ink-2); }
+.my-status-line b { color: var(--ink); font-weight: 600; }
+.my-results > div { min-width: 0; }
+.my-results span { font-size: 14px; color: var(--ink-2); }
+.my-results strong { display: block; margin-top: 3px; font: 610 clamp(19px, 4.3cqi, 26px)/1.2 var(--display); letter-spacing: -.025em; }
+.my-results div:first-child strong { color: var(--accent); }
+.my-split { height: 7px; border-radius: 4px; background: color-mix(in srgb,var(--ink-3) 34%,var(--paper)); overflow: hidden; }
+.my-split i { display: block; height: 100%; background: var(--accent); }
+#lModelPrice { justify-self: start; padding-block: 6px; }
+.my-compare { padding-top: 10px; border-top: 1px solid var(--paper-3); }
+.my-compare summary { cursor: pointer; font-size: 14px; font-weight: 550; padding: 4px 0; }
 .my-total { margin-top: 2px; font-weight: 550; }
 .my-total b { color: var(--accent); font-size: 19px; }
 #lOutcomes p { margin: 5px 0 0; font-size: 14px; line-height: 1.5; }

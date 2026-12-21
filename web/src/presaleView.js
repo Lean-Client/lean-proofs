@@ -141,14 +141,15 @@ export function presaleView(input,{key="draft",example=false,prospective=false,f
       el("ecQuote").innerHTML=item("Tokens out",tokens(p.tokensOut))+item("Price after buy",price(p.price))+
         item("Market cap after¹",value(fdv))+item("Average price",p.averagePrice?price(p.averagePrice):"—");
     }
-    function paint() {
-      const demand=s.choice==="soft"?low:s.choice==="hard"?high:s.choice==="actual"?m.current.raised:
-        s.value===1000?upper:upper*BigInt(s.value)/1000n;
+    let scale = upper;
+    function paint(personalDemand) {
+      const demand=personalDemand ?? (s.choice==="soft"?low:s.choice==="hard"?high:s.choice==="actual"?m.current.raised:
+        s.value===1000?scale:scale*BigInt(s.value)/1000n);
       const p=presaleEconomics(input,{raise:demand,now}).selected;
-      const end=demand>upper?demand:upper;
+      const end=demand>scale?demand:scale;
       const amount=whole(demand,m.quoteUnit)+" "+q;
       el("ecRaise").textContent=amount;
-      range.value=s.choice?Number((demand*1000n+end/2n)/end):s.value;
+      range.value=s.choice || personalDemand!=null?Number((demand*1000n+end/2n)/end):s.value;
       range.setAttribute("aria-valuetext",amount);
       if (editable) {
         for (const [name,id,allowed] of [["soft","ecSoft",demand>0n && demand<=high && demand!==low],
@@ -164,7 +165,7 @@ export function presaleView(input,{key="draft",example=false,prospective=false,f
         }
       }
       root.querySelector(".ec-ticks span:last-child").textContent=money(end);
-      for (const b of root.querySelectorAll("[data-ec-choose]")) b.setAttribute("aria-pressed",String(b.dataset.ecChoose===s.choice));
+      for (const b of root.querySelectorAll("[data-ec-choose]")) b.setAttribute("aria-pressed",String(personalDemand==null && b.dataset.ecChoose===s.choice));
       const x=a=>600*ratio(a.demand,end),y=a=>116-108*ratio(a.used,high);
       const guide=`<rect x="0" y="8" width="${x(m.soft)}" height="108" fill="var(--warn)" opacity=".075"/>
         <path d="M0 116H${x(m.soft)}V${y(m.soft)}" fill="none" stroke="var(--warn-ink)" stroke-width="1.5" stroke-dasharray="4 3"/>
@@ -205,6 +206,16 @@ export function presaleView(input,{key="draft",example=false,prospective=false,f
     }
     buy.oninput=()=>{s.pool=Number(buy.value);paintPool();};
     paint();
+    // Only an explicit click on a sale estimate drives the price preview.
+    // Exact base units bypass the 1,000 slider steps and draft cap editor.
+    if (input.state != null && !editable) return demand => {
+      if (!root.isConnected || demand == null || demand < 0n || demand > (m.fill ? high : MAX)) return;
+      scale = demand > upper ? demand : upper;
+      paint(demand);
+      root.tabIndex = -1;
+      root.focus({preventScroll:true});
+      root.scrollIntoView({block:"start"});
+    };
   }
   return {body,bind};
 }

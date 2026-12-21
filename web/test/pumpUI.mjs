@@ -49,7 +49,13 @@ test("missing quote or release, invalid caps, schedule, wallet, metadata and poo
 test("each demand level requotes the entire buy before splitting each receipt",()=>{
   const sale={state:1,venue:PUMP,pump:params,quote:0,terms:{fill:0},soft:5n*SOL,hard:10n*SOL,
     raised:2n*SOL,walletCap:0n,tPresale:pumpQuote(params,10n*SOL).tokens};
-  const {rows}=personalOutcomes(sale,[],SOL);
+  const {rows,atDemand}=personalOutcomes(sale,[],SOL);
+  const total=7n*SOL+37n;
+  const simulated=atDemand(total);
+  const buy=pumpQuote(params,total);
+  assert.equal(simulated.tokens,buy.tokens*SOL/total);
+  assert.equal(simulated.back,(total-buy.accepted)*SOL/total);
+  assert.equal(simulated.back+simulated.used,SOL);
   assert.equal(rows[0].tokens,pumpQuote(params,5n*SOL).tokens/5n);
   assert.equal(rows[1].tokens,0n);
   assert.equal(rows[1].back,SOL);

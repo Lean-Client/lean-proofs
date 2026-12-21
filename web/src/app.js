@@ -206,7 +206,28 @@ function walletLabel() {
   c.title = user ? "Disconnect" : "Connect wallet";
   c.setAttribute("aria-label", user ? `Disconnect wallet ${short(user.toBase58())}` : "Connect wallet");
 }
+// Same-origin, read-only alerts. Never delay the wallet or signing flow.
+let updateAlertAccount, stopAccountListener;
+if (clientSite && !devSite) {
+  const center = "/s/updates.js";
+  import(center).then(({startAlerts}) => {
+    updateAlertAccount = startAlerts(() => user?.toBase58() || null);
+  }).catch(() => {});
+}
 function onWallet() {
+  stopAccountListener?.();
+  stopAccountListener = undefined;
+  if (clientSite && !devSite && wallet?.features["standard:events"]) {
+    const current = wallet;
+    stopAccountListener = wallet.features["standard:events"].on("change", e => {
+      if (wallet !== current || !e.accounts || e.accounts.some(a => a.address === account?.address)) return;
+      wallet = account = user = null;
+      store.set(walletPreference, "");
+      onWallet();
+      toast("Wallet account changed", "Reconnect to load the new account.");
+    });
+  }
+  updateAlertAccount?.();
   walletLabel();
   if (devSite && $("submitDialog").open) {
     if (user && !$("payee").value) $("payee").value = user.toBase58();

@@ -120,3 +120,55 @@ test("wizard saves editable fields only, isolates wallets and always reopens an 
   data.set(key,JSON.stringify(invalid));
   assert.throws(()=>loadDraft(cluster,wallet,local));
 });
+
+test("the personalized range starts with your deposit and quotes exact totals above the slider", () => {
+  const model = personalOutcomes(sale, [], SOL);
+  assert.equal(model.upper,20n*SOL);
+  for (const invalid of [null, "6", 6, 0n, 2n*SOL-1n, 1n<<64n]) assert.equal(model.atDemand(invalid), null);
+  assert.equal(model.atDemand(2n*SOL).failed, true);
+  assert.equal(model.atDemand(5n*SOL).tokens,2n*SOL);
+  const partial=model.atDemand(17n*SOL+1n);
+  assert.equal(partial.back,SOL * (7n*SOL+1n)/(17n*SOL+1n));
+  assert.equal(partial.used,SOL-partial.back);
+  assert.equal(partial.tokens,SOL * sale.tPresale/(17n*SOL+1n));
+  assert.equal(model.atDemand((1n<<64n)-1n).back,SOL-1n);
+  const large=personalOutcomes({...sale,raised:30n*SOL}, [], SOL);
+  assert.equal(large.upper,62n*SOL);
+  assert.equal(large.atDemand(30n*SOL),null);
+  assert.equal(large.atDemand(50n*SOL).used,SOL/5n);
+});
+
+test("dynamic wallet allowance is evaluated at deposit, strict fill cannot be oversubscribed", () => {
+  const dynamic={...sale,walletCapBps:200,walletCap:SOL/10n};
+  assert.equal(personalOutcomes(dynamic,[],SOL/10n+1n).error,23);
+  const current=personalOutcomes(dynamic,[rc(SOL/10n)],0n);
+  assert.equal(current.atDemand(50n*SOL).back,8n*SOL/100n);
+  assert.equal(current.remainingAfter,0n);
+  const full=personalOutcomes({...sale,raised:9n*SOL,terms:{fill:1}},[],3n*SOL);
+  assert.equal(full.upper,full.raised);
+  assert.equal(full.retained,2n*SOL);
+  assert.equal(full.atDemand(full.raised+1n),null);
+  assert.equal(full.atDemand(full.raised).used,SOL);
+  assert.equal(full.atDemand(full.raised).back,0n);
+});
+
+test("quote deposits, launch tokens and refunds use separate transfer fees per receipt", () => {
+  const token={...sale,quote:1,customQuote:true,quoteMint:addr("test quote"),extendedQuote:true,
+    quoteInfo:{epoch:1n,transferFee:{bps:100,maxFee:1000n}},transferFee:{bps:200,maxFee:1000n},
+    soft:1_000n,hard:2_000n,raised:200n,tPresale:10_000n};
+  const model=personalOutcomes(token,[rc(100n),rc(100n)],100n);
+  assert.equal(model.transferFee,1n);
+  assert.equal(model.total,299n);
+  assert.equal(model.failureRefund,296n);
+  assert.equal(model.atDemand(model.raised).back,296n);
+  const high=model.atDemand(4_000n);
+  // Two receipts of 199 and 100. Excess 99 + 50 less one fee unit each.
+  assert.equal(high.used,150n);
+  assert.equal(high.back,147n);
+  assert.equal(high.refundFee,2n);
+  // 497 + 250 launch tokens, net of 10 + 5.
+  assert.equal(high.tokens,732n);
+  assert.equal(high.tokenFee,15n);
+  assert.equal(high.used+high.refundFee+high.back,model.total);
+  assert.equal(personalOutcomes({...token,terms:{fill:1},raised:1_950n},[],100n).error,21);
+});
