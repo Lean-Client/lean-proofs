@@ -75,6 +75,13 @@ try {
     assert.equal(await text("#avCheckTitle"),elf?"Build matches mainnet":"Different program bytes");
     assert.equal(await page.locator(".av-property").count(),e.claims.length);
     await shot(page,"proofs-amm-"+width);
+    await page.click("#avReviewJump");
+    assert.equal(await page.evaluate(()=>document.activeElement.id),"source-promises");
+    assert.match(await text("#source-promises"),/swapStep/);
+    const links=await page.locator("#source-promises a").evaluateAll(els=>els.map(a=>a.href));
+    const prefix="https://github.com/Lean-Client/lean-amm/blob/984b27586fc41a50720f5bdf83f87ee2b0bf09ef/verification/v2/";
+    assert.deepEqual(links,["PROMISES.md","Promises.lean","Curve.lean","README.md#replay"].map(file=>prefix+file));
+    await fits();
     await page.click(".av-build summary");await fits();
     assert((await text(".av-build")).includes(e.sha256));
     await page.click("#avCopyProgram");
@@ -107,6 +114,8 @@ try {
     await page.evaluate(()=>{document.documentElement.dataset.theme="night";});
     await shot(page,"proofs-replay-"+width);
   }
+  await page.goto(base+"/amm-v2#source-promises");await ready();
+  assert.equal(await page.evaluate(()=>document.activeElement.id),"source-promises");
   if(elf)for(const [m,label] of [["frozen","Frozen build matches mainnet"],["changed","Upgrade status changed"]]){
     mode=m;await page.click("#avCheckAgain");await ready();
     assert.equal(await text("#avCheckTitle"),label);

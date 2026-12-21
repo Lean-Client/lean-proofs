@@ -46,7 +46,10 @@ if(elf) {
     const test=await inspectRelease([p,{...d,data:code.subarray(0,length)}]);
     assert.equal(test.status,"match");assert.equal(test.hash,e.sha256);assert.equal(test.slot,"25");
   }
-  const changed=Buffer.from(code);changed[12]=0;
+  const revoked=Buffer.from(code);revoked[12]=0;
+  const frozen=await inspectRelease([p,{...d,data:revoked}]);
+  assert.equal(frozen.status,"frozen");assert.equal(frozen.authority,null);
+  const changed=Buffer.from(code);changed[13]^=1;
   assert.equal((await inspectRelease([p,{...d,data:changed}])).status,"authority");
 }
 console.log("AMM evidence routing and two-reader verification passed",elf?"with exact local ELF":"with synthetic accounts");

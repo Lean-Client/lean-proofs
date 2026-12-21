@@ -2,6 +2,9 @@ import { directoryHome } from "./routes.js";
 import { ammEvidence as e } from "./ammEvidence.js";
 import { checkRelease, dataAddress, expectedAuthority } from "./ammCheck.js";
 
+// Separate review layer on the pinned release. These are not new entries
+// in the archive, Directory coverage or bounty inventory.
+const reviewBase="https://github.com/Lean-Client/lean-amm/blob/984b27586fc41a50720f5bdf83f87ee2b0bf09ef/verification/v2/";
 const $=id=>document.getElementById(id);
 const escape=value=>String(value).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const labels={source:"Source proof",compiled:"Compiled proof",replay:"Replay example"};
@@ -68,7 +71,10 @@ function template(){
   </div>
   <div class="av-heading av-topics"><div><h2>Explore the evidence</h2>
     <p>Choose an instruction or open any statement to see its assumptions and limits.</p></div>
-    <button type="button" id="avJump">How to replay ↓</button>
+    <div class="av-links">
+      <button type="button" id="avReviewJump">Review 8 claims ↓</button>
+      <button type="button" id="avJump">How to replay ↓</button>
+    </div>
   </div>
   <div class="av-layout">
     <nav id="avSide" class="av-nav" aria-label="Filter proofs by instruction">
@@ -92,6 +98,19 @@ function template(){
       <div id="avList"></div>
     </div>
   </div>
+  <section class="av-panel av-replay" id="source-promises" tabindex="-1" aria-labelledby="avReviewTitle">
+    <h2 id="avReviewTitle">Eight claims about the AMM source</h2>
+    <p>Read the rules for fees, swaps, deposits, withdrawals, locks, vesting and pool adjustments. Lean checks each rule for every case meeting its conditions. It also checks that a concrete example actually meets those conditions.</p>
+    <h3>Can a swap reduce the reserve product?</h3>
+    <p>When the source function <code>swapStep</code> succeeds, the product of the two effective reserves stays the same or increases. Each effective reserve is the real balance in the pricing formula plus its virtual offset. The proof covers fees taken on either side.</p>
+    <p>Both swap examples include virtual reserves, LP fees and protocol fees, with half the LP fee set to compound. These checks cover individual functions. Execution of the compiled program and external token transfers have separate assumptions.</p>
+    <div class="av-links">
+      <a href="${reviewBase}PROMISES.md" target="_blank" rel="noopener">Read all 8 claims ↗</a>
+      <a href="${reviewBase}Promises.lean" target="_blank" rel="noopener">Lean statements ↗</a>
+      <a href="${reviewBase}Curve.lean" target="_blank" rel="noopener">Product proof ↗</a>
+      <a href="${reviewBase}README.md#replay" target="_blank" rel="noopener">Replay these claims ↗</a>
+    </div>
+  </section>
   <section class="av-panel av-replay" id="avReplay" tabindex="-1">
     <h2>Replay the proofs</h2>
     <p>Run the checked source snapshot in a fresh directory. The script rebuilds the program, verifies its hash and runs Lean and the interpreter examples. The network is used to fetch the archive and its pinned dependencies. No wallet is needed.</p>
@@ -188,7 +207,9 @@ export function showEvidence(urls,force=false) {
     root.innerHTML=template();
     $("avCopyProgram").onclick=()=>copy($("avCopyProgram"),e.program);
     $("avCmd").onclick=()=>copy($("avCmd"),e.replay);
-    $("avJump").onclick=()=>{ $("avReplay").focus({preventScroll:true});$("avReplay").scrollIntoView(); };
+    const jump=id=>{ $(id).focus({preventScroll:true});$(id).scrollIntoView(); };
+    $("avJump").onclick=()=>jump("avReplay");
+    $("avReviewJump").onclick=()=>jump("source-promises");
     $("avCheckAgain").onclick=()=>refresh(urls);
     $("avList").onclick=event=>{
       const btn=event.target.closest("[data-copy-id]");
@@ -213,6 +234,7 @@ export function showEvidence(urls,force=false) {
       el.querySelector("summary").focus({preventScroll:true});
     }
     if(location.hash==="#replay") $("avJump").click();
+    if(location.hash==="#source-promises") $("avReviewJump").click();
   }
   return refresh(urls);
 }
