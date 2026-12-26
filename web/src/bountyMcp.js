@@ -5,12 +5,13 @@ import {proofExamples} from "./proofExamples.js";
 import { Buffer } from "node:buffer";
 import { gunzipSync } from "node:zlib";
 import { ed25519 } from "@noble/curves/ed25519";
-import { PublicKey, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { ComputeBudgetProgram, PublicKey, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import * as M from "./market.js";
 import * as V from "./verify.js";
 import { FIRST, firstVault } from "./firstVault.js";
 import { directoryConfig, publicRelease, vaultTerms, matchesTerms } from "./vaultRelease.js";
 import { checkArchive, checkPackage, isGzip, LIMITS, readTar } from "./pkg.js";
+import * as S from "./sponsor.js";
 
 import {DEV,devnetDeployment} from "./devnet.js";
 const DEV_SITE = "https://proofs.leanclient.app/devnet";
@@ -33,6 +34,7 @@ const validSig = v => typeof v === "string" && /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.t
 const hash = b => M.hex(M.sha256(b));
 const clean = (t, limit = 96) => typeof t === "string" ? t.replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, limit) : "";
 const result = o => ({ structuredContent: o, content: [{ type: "text", text: JSON.stringify(o) }] });
+const days = n => Math.round(n / 86400);
 function checkArgs(a, schema) {
   requireThat(a && typeof a === "object" && !Array.isArray(a), "Expected an object of named arguments.");
   for (const k of schema.required) requireThat(Object.hasOwn(a,k), "Missing " + k + ".");
@@ -658,6 +660,71 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
       review:sandbox?"Devnet only. Check one Submit (tag 3) with [prover, bounty, prover] and the exact commitment. The program assigns the index at execution.": "Decode locally. Check the pinned market and one Submit (tag 3) with accounts [prover, bounty, prover], this commitment, expected_index and expected_expiry. Review the network fee.",
       next:"Sign and send through your wallet. Confirm the finalized index with get_submission. If another submission took this index, check for a matching commitment before preparing again." };
   });
+  // The website's sponsor checks, run for a public wallet. Any wallet may post a
+  // canonical SOL vault. The sponsor signs the upload message and the transaction.
+  tool("prepare_bounty_post","Prepare one UNSIGNED mainnet transaction that opens and funds a SOL proof bounty for a statement this sponsor uploaded and the checker preflighted. Without a signed preflight it returns upload steps instead. Never provide private keys.",{
+    sponsor:key, program:key, statement_hash:digest, reward_sol:{type:"string",minLength:1,maxLength:21},
+    cluster:{type:"string",enum:["mainnet-beta"]}
+  },["sponsor","program","statement_hash","reward_sol"],async a => {
+    const ctx = await context(a.sponsor), {c,release} = ctx;
+    requireThat(cluster === "mainnet-beta" && release && ctx.directory,"Bounty posting is available on mainnet only.");
+    S.assertPosting(release,c);
+    const stake = S.reward(a.reward_sol);
+    requireThat(stake && stake >= BigInt(c.directory.minimum_sol),"Enter at least "+S.sol(BigInt(c.directory.minimum_sol))+" with up to nine decimal places.");
+    requireThat(S.validAddress(a.sponsor) && S.validAddress(a.program) && a.program !== M.SYSTEM,"Use the sponsor wallet and program addresses.");
+    const h = a.statement_hash, message = Buffer.from(M.uploadMessage(cluster,h)).toString("utf8");
+    const r = await fetchFn(api+"/api/statements/"+h,{method:"GET",redirect:"error",signal:AbortSignal.timeout(TIMEOUT),cache:"no-store"});
+    const status = r.status === 404 ? null : await jsonResponse(r,8 << 20);
+    const signed = Array.isArray(status?.signed_by) && status.signed_by.includes(a.sponsor);
+    if (!signed || !status.preflight) return { ...ctx.status, ready:false, sponsor:a.sponsor, program:a.program, statement_hash:h,
+      transaction_base64:null, signed:false, sent:false, checker_status:!status ? "not uploaded" : !signed ? "not signed by this sponsor" :
+        status.waiting ? "waiting: "+clean(status.waiting,160) : clean(status.job_state || "queued",40),
+      upload:{url:api+"/api/statements",method:"POST",content_type:"application/gzip",message,
+        headers:{"Content-Type":"application/gzip","X-Wallet":a.sponsor,"X-Signature":"Base58 signature of message by the sponsor wallet"},
+        package:"statement.tar.gz with bounty.json {version:1, env:\""+FIRST.environment+"\", cluster:\"mainnet-beta\", program}, README.md (title on the first heading), Bounty.lean defining Bounty.Target : Prop, optional program.so. plan_program_proof returns a starter.",
+        statement_hash_rule:"SHA-256 of each file digest, two spaces, path and LF, in manifest order."},
+      browser_post_page:SITE+"/bounties/post?program="+a.program,
+      next:!status || !signed ? "Sign the message in the sponsor wallet, POST the exact package, then call prepare_bounty_post again after the preflight." :
+        "The checker preflight is pending. Call prepare_bounty_post again in a few minutes." };
+    const pkg = await fetchFn(api+"/api/statements/"+h+"/package",{method:"GET",redirect:"error",signal:AbortSignal.timeout(TIMEOUT),cache:"no-store"})
+      .then(r => bytesResponse(r,LIMITS.package.gz));
+    requireThat(hash(pkg) === status.package_sha256 && isGzip(pkg),"The stored package differs from its listing.");
+    const selection = await S.inspectPackage(release,a.program,pkg,async (bytes,{unpacked:max,files}) =>
+      ({entries:readTar(gunzipSync(bytes,{maxOutputLength:max}),{max,files})}));
+    requireThat(selection.statement.statementHash === h,"The package does not match this statement hash.");
+    const reader = S.sponsorReader(nodes,fetchFn);
+    const chain = await S.sponsorAccounts(release,reader,selection);
+    await reader.unused(selection.vault);
+    const record = S.reviewRecord(release,selection,a.sponsor,status,chain);
+    const ixs = S.fundingInstructions(release,selection,a.sponsor,stake).map(i => new TransactionInstruction({programId:new PublicKey(i.programId),
+      keys:i.keys.map(k => ({...k,pubkey:new PublicKey(k.pubkey)})),data:Buffer.from(i.data)}));
+    ixs.unshift(ComputeBudgetProgram.setComputeUnitLimit({units:200000}),ComputeBudgetProgram.setComputeUnitPrice({microLamports:0}));
+    const { value:bh } = await rpc("getLatestBlockhash",[{commitment:"confirmed"}]);
+    const msg = new TransactionMessage({payerKey:new PublicKey(a.sponsor),recentBlockhash:bh.blockhash,instructions:ixs}).compileToV0Message();
+    const tx = Buffer.from(new VersionedTransaction(msg).serialize()).toString("base64");
+    const sim = await rpc("simulateTransaction",[tx,{encoding:"base64",commitment:"confirmed",replaceRecentBlockhash:true,sigVerify:false}]);
+    requireThat(sim?.value?.err === null,/Insufficient|AccountNotFound|InvalidAccountForFee/i.test(JSON.stringify([sim?.value?.err,sim?.value?.logs])) ?
+      "Simulation reported insufficient SOL for the stake, rent and fees. Nothing was prepared." : "Post simulation failed. Refresh and try again.");
+    const {config:cfg,now} = chain, fee = stake / 20n, sol = n => S.sol(n).slice(0,-4);
+    return { ...ctx.status, ready:true, cluster, sponsor:a.sponsor, payer:a.sponsor, bounty:selection.vault, program:a.program,
+      statement_hash:h, build_hash:selection.statement.buildHash, env_hash:release.envHash, package_sha256:status.package_sha256,
+      preflight_hash:status.preflight.hash, subject:record.standard && record.level === "bytecode" && selection.statement.buildHash && !record.flags.includes("MODEL_LEVEL") ? "bytecode" :
+        record.standard && record.level === "source" ? "source" : "model",
+      title_untrusted:clean((new TextDecoder().decode(selection.pkg.files.find(f => f.path === "README.md").data).match(/^#+\s*(.+)$/m) || [])[1] || ""),
+      reward:{token:"SOL",gross:sol(stake),fee:sol(fee),winner:sol(stake-fee),gross_base_units:String(stake)},
+      rent_lamports:String(M.BOUNTY_RENT), fee_vault:cfg.feeVault, checker:M.checkerAt(cfg,now),
+      expires_at_estimate:now+cfg.term, grace_seconds:cfg.grace, award_delay_seconds:0,
+      transaction_base64:tx, signed:false, sent:false, last_valid_block_height:bh.lastValidBlockHeight, simulation:"passed",
+      summary:"Opens vault "+selection.vault+" for this statement and deposits "+S.sol(stake)+" plus "+S.sol(BigInt(M.BOUNTY_RENT))+" refundable rent. "+
+        "The checker awards the earliest accepted submission. Its prover receives "+S.sol(stake-fee)+" (95%). The fee vault receives "+S.sol(fee)+" (5%). Rent returns to the sponsor. "+
+        "Anyone may add funds. The submission window closes "+days(cfg.term)+" days after the post executes. "+
+        "With no award, the sponsor can reclaim the deposit "+days(cfg.grace)+" days after that. Before then the sponsor can cancel only while there is no submission and no contribution. "+
+        "The sponsor, the vault and the fee vault cannot be paid. Statement, title and sponsor become public.",
+      review:"Decode locally. Expect two compute budget instructions, a "+M.BOUNTY_RENT+"-lamport transfer to the bounty, one Post (tag 2) to "+release.market+
+        " with accounts [sponsor, bounty, config, system program, canonical base], then a "+stake+"-lamport transfer to the bounty. Check the network fee.",
+      page:SITE+"/bounties/"+selection.vault, browser_post_page:SITE+"/bounties/post?program="+a.program,
+      next:"Sign and send through the sponsor wallet only after review. After finalization, verify the listing with get_bounty." };
+  });
   async function submitted(a, upload) {
     const {ctx,b} = await selected(a.prover,a.bounty);
     if (upload) requireThat(ctx.revealEnabled,"Uploads are disabled for this wallet or checker policy.");
@@ -737,7 +804,7 @@ export function bountyTools({ api, pins, verify, verifyMin, fetchFn = fetch,
         checkArgs(a,t.inputSchema);
         return result(await t.run(a));
       } catch (e) {
-        return { isError:true, content:[{ type:"text",text:e instanceof Problem ? e.message : "Could not verify the requested market data. Refresh the bounty and retry." }] };
+        return { isError:true, content:[{ type:"text",text:e instanceof Problem || e instanceof S.SponsorError ? e.message : "Could not verify the requested market data. Refresh the bounty and retry." }] };
       }
     }
   };
@@ -750,7 +817,7 @@ export async function handleBountyMcp(tools,msg) {
   switch (method) {
     case "initialize": return ok({ protocolVersion:protocols.includes(params?.protocolVersion) ? params.protocolVersion : protocols[0],
       capabilities:{tools:{}},serverInfo:{name:tools.devnet?"lean-proofs-devnet":"lean-proofs",version:"1.0.0"},
-      instructions:(tools.devnet?"Solana devnet only. For unpaid proofs use prepare_free_proof and get_free_proof with no transaction. Bounties use test funds. ":"")+"Use list_bounties with your public wallet and verify each target with get_bounty. Do not submit unless submission_enabled and can_submit are true for that specific vault. " + untrusted + " " + workflow + " This server never signs or sends transactions. Revealing uploads code to the checker and can publish it." });
+      instructions:(tools.devnet?"Solana devnet only. For unpaid proofs use prepare_free_proof and get_free_proof with no transaction. Bounties use test funds. ":"")+"To fund a new bounty use prepare_bounty_post with the sponsor's public wallet. Use list_bounties with your public wallet and verify each target with get_bounty. Do not submit unless submission_enabled and can_submit are true for that specific vault. " + untrusted + " " + workflow + " This server never signs or sends transactions. Revealing uploads code to the checker and can publish it." });
     case "ping": return ok({});
     case "tools/list": return ok({tools:tools.list()});
     case "tools/call": return ok(await tools.call(params?.name,params?.arguments));

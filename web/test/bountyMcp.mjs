@@ -121,7 +121,7 @@ const pass = async (name,params,t=tools) => {
   assert.deepEqual(JSON.parse(r.content[0].text),JSON.parse(JSON.stringify(r.structuredContent)));
   return r.structuredContent;
 };
-const blocked = async (name,a,t=tools) => assert((await t.call(name,a)).isError,name+" should be refused");
+const blocked = async (name,a,t=tools) => assert((await t.call(name,a)).isError,name+" should be refused "+JSON.stringify(a));
 
 // The devnet archive stays read-only even if its backend advertises a
 // future instant profile and marks a wallet eligible.
@@ -171,7 +171,7 @@ oldTx.meta.logMessages=[];
 assert(!matchSubmit(oldTx,pin,oldRow,bounty));
 assert(!matchSubmit(oldTx,pin,oldRow,bounty,b.expiry));
 
-assert.equal(tools.list().length,9);
+assert.equal(tools.list().length,10);
 const plan=await pass("plan_program_proof",{program:market,language:"Rattle",example:"vault"});
 assert.equal(plan.cluster,cluster);
 assert.equal(plan.example,"vault");
@@ -652,6 +652,112 @@ for (const includeBuild of [false,true]) {
 }
 console.log("Directory solver passed independent v0 and legacy funding, build and model statements, closed first-vault gates, wallet review and held uploads.");
 
+// A public sponsor opens a canonical SOL vault. Local transport only: the
+// transaction is decoded against Post (tag 2) and never signed or sent.
+{
+  const poster = keyOf("public-sponsor").publicKey, programId = addr("post-program"), clockKey = "SysvarC1ock11111111111111111111111111111111";
+  const statements = {};
+  const addStatement = async (meta,program=programId) => {
+    const source = pkgTar({"README.md":"# Percolator round","bounty.json":JSON.stringify({version:1,cluster,program,env:envName,...meta}),
+      "Bounty.lean":"def Bounty.Target : Prop := 0 = 0\n"});
+    const target = (await checkPackage(readTar(gunzipSync(source)))).statementHash;
+    const pre = JSON.stringify({...preflight,program,statement_hash:target,build_hash:"",flags:["MODEL_LEVEL"]});
+    statements[target] = {source,meta:{statement_hash:target,package_sha256:hex(source),signed_by:[poster],preflight:{record:pre,hash:hex(pre),signature:sign(checker,pre)}}};
+    return target;
+  };
+  const target = await addStatement({}), devnetTarget = await addStatement({cluster:"devnet"});
+  const vault = M.canonicalBounty({market,config,kind:M.SOL,programId,buildHash:null,statementHash:target,envHash}).address;
+  const postConfig = encodeConfig({admin:addr("admin"),checker:c.checker,feeVault,leanMint:mint,canonBase:base[0],canonBump:base[1],
+    delay:172800,grace:604800,term:2592000,minSol:10000000});
+  const settings = {...c,instant:{...instant,submission_enabled:false,reveal_enabled:false},
+    directory:{version:1,minimum_sol:"100000000",posting_enabled:true,submission_enabled:true,reveal_enabled:true,free_version:1,free_enabled:true}};
+  const t = Math.floor(Date.now()/1000), clockData = Buffer.alloc(40);
+  clockData.writeBigUInt64LE(500n); clockData.writeBigInt64LE(BigInt(t),32);
+  const acct = (owner,data,executable=false,lamports=1) => ({owner,executable,lamports,data:[Buffer.from(data).toString("base64"),"base64"]});
+  let history = [], vaultAccount = null, simErr = null, simulated = [];
+  const postFetch = async (url,opts={}) => {
+    if (url === node || url === node+"2") {
+      const {method,params} = JSON.parse(opts.body), ok = result => Response.json({jsonrpc:"2.0",id:1,result});
+      if (method === "getGenesisHash") return ok("5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d");
+      if (method === "getMultipleAccounts") {
+        assert.equal(params[1].commitment,"finalized");
+        return ok({value:params[0].map(k => k === config ? acct(market,postConfig,false,10000) : k === market ? acct(loader,program,true) :
+          k === programData ? acct(loader,programStorage) : k === clockKey ? acct("Sysvar1111111111111111111111111111111111111",clockData) :
+          k === programId ? acct(loader,Buffer.alloc(36),true) : k === vault ? vaultAccount : null)});
+      }
+      if (method === "getSignaturesForAddress") return ok(history);
+      if (method === "getLatestBlockhash") return ok({value:{blockhash:addr("post-hash"),lastValidBlockHeight:777}});
+      if (method === "simulateTransaction") { simulated.push(params); return ok({value:{err:simErr}}); }
+      throw Error("Unknown RPC");
+    }
+    const path = url.slice((api+"/api/").length), st = statements[path.split("/")[1]];
+    if (path === "config") return Response.json(settings);
+    if (path === "allowed?wallet="+poster) return Response.json({wallet:poster,allowed:true,checking:c.checking});
+    if (path.startsWith("statements/") && !path.endsWith("/package")) return st?.meta ? Response.json(st.meta) : Response.json({error:"no such statement"},{status:404});
+    if (path.endsWith("/package")) return new Response(st.source);
+    throw Error("Unknown API");
+  };
+  const postTools = routeTools(devArchive,release,bountyTools({...options,remote,fetchFn:postFetch}));
+  const name = "prepare_bounty_post", ask = {sponsor:poster,program:programId,statement_hash:target,reward_sol:"1.5"};
+  const r = await pass(name,{...ask,cluster},postTools);
+  assert(r.ready && r.signed === false && r.sent === false && r.simulation === "passed" && r.bounty === vault && r.sponsor === poster);
+  assert.deepEqual(r.reward,{token:"SOL",gross:"1.5",fee:"0.075",winner:"1.425",gross_base_units:"1500000000"});
+  assert.equal(r.expires_at_estimate,t+2592000);
+  assert.equal(r.title_untrusted,"Percolator round");
+  assert.match(r.summary,/95%.*5%.*30 days.*7 days/);
+  assert.equal(r.page,"https://leanclient.app/bounties/"+vault);
+  assert.equal(simulated.length,2); // one per configured reader
+  assert.deepEqual(simulated[0][1],{encoding:"base64",commitment:"confirmed",replaceRecentBlockhash:true,sigVerify:false});
+  const v = VersionedTransaction.deserialize(Buffer.from(r.transaction_base64,"base64")), m = v.message, keys = m.staticAccountKeys.map(String);
+  assert(v.signatures.length === 1 && v.signatures[0].every(x => x === 0) && keys[0] === poster && m.header.numRequiredSignatures === 1);
+  const calls = m.compiledInstructions.map(ix => ({program:keys[ix.programIdIndex],accounts:ix.accountKeyIndexes.map(i => keys[i]),data:Buffer.from(ix.data)}));
+  assert.deepEqual(calls.map(x => x.program),["ComputeBudget111111111111111111111111111111","ComputeBudget111111111111111111111111111111",M.SYSTEM,market,M.SYSTEM]);
+  const transfer = x => (assert.equal(x.data.readUInt32LE(0),2), x.data.readBigUInt64LE(4));
+  assert.deepEqual(calls[2].accounts,[poster,vault]); assert.equal(transfer(calls[2]),BigInt(M.BOUNTY_RENT));
+  assert.deepEqual(calls[4].accounts,[poster,vault]); assert.equal(transfer(calls[4]),1500000000n);
+  const d = calls[3].data;
+  assert.deepEqual(calls[3].accounts,[poster,vault,config,M.SYSTEM,base[0]]);
+  assert(d.length === 139 && d[0] === 2 && d[1] === 0 && d.readBigUInt64LE(3) === 0n);
+  assert.equal(M.b58encode(d.subarray(11,43)),programId);
+  assert(d.subarray(43,75).every(x => x === 0));
+  assert.equal(M.hex(d.subarray(75,107)),target);
+  assert.equal(M.hex(d.subarray(107,139)),envHash);
+  assert(m.isAccountSigner(0) && !m.isAccountSigner(keys.indexOf(vault)) && m.isAccountWritable(keys.indexOf(vault)));
+  // Bad inputs, a moved market and unfinished statements never produce a transaction.
+  for (const bad of [{reward_sol:"0.05"},{reward_sol:"0.0999999999"},{reward_sol:"1e3"},{reward_sol:"-1"},{cluster:"devnet"},
+    {statement_hash:"zz"},{statement_hash:devnetTarget},{program:addr("other-program")},{sponsor:"0OIl"},{privateKey:"x"}])
+    await blocked(name,{...ask,...bad},postTools);
+  await blocked(name,ask,devArchive);
+  for (const [obj,patch] of [[settings.directory,{posting_enabled:false}],[settings.directory,{minimum_sol:"1"}],
+    [statements[target].meta,{package_sha256:sha}],[statements[target].meta.preflight,{signature:sign(checker,"tampered")}]]) {
+    const original = {...obj}; Object.assign(obj,patch);
+    await blocked(name,ask,postTools);
+    Object.assign(obj,original);
+  }
+  const flagged = JSON.stringify({...JSON.parse(statements[target].meta.preflight.record),flags:["TRIVIAL"]}), good = statements[target].meta.preflight;
+  statements[target].meta.preflight = {record:flagged,hash:hex(flagged),signature:sign(checker,flagged)};
+  await blocked(name,ask,postTools);
+  statements[target].meta.preflight = good;
+  vaultAccount = acct(market,Buffer.alloc(8)); await blocked(name,ask,postTools); vaultAccount = null;
+  history = Array.from({length:100},(_,i) => ({signature:M.b58encode(Buffer.alloc(64,i+1)),err:null})); await blocked(name,ask,postTools); history = [];
+  simErr = {InstructionError:[3,{Custom:1}]}; await blocked(name,ask,postTools);
+  simErr = {InsufficientFundsForRent:{account_index:0}};
+  assert.match((await postTools.call(name,ask)).content[0].text,/insufficient SOL/);
+  simErr = null;
+  for (const [patch,state] of [[{signed_by:[payee]},/not signed/],[{preflight:null,job_state:"building"},/building/],[null,/not uploaded/]]) {
+    const original = statements[target].meta;
+    statements[target].meta = patch && {...original,...patch};
+    const wait = await pass(name,ask,postTools);
+    assert(!wait.ready && wait.transaction_base64 === null && !wait.signed && !wait.sent);
+    assert.match(wait.checker_status,state);
+    assert.equal(wait.upload.message,Buffer.from(M.uploadMessage(cluster,target)).toString("utf8"));
+    assert.equal(wait.upload.headers["X-Wallet"],poster);
+    statements[target].meta = original;
+  }
+  assert.equal(simulated.length,6);
+}
+console.log("Bounty posting passed a decoded unsigned Post, 95/5 terms, refusals and upload steps.");
+
 const routes = JSON.parse(readFileSync(new URL("../vercel.json",import.meta.url))).rewrites;
 const route = host => routes.find(r => r.source === "/mcp" && (r.has||[]).every(x=>x.value===host))?.destination;
 assert.equal(route("proofs.leanclient.app"),"/api/bounty-mcp");
@@ -664,7 +770,7 @@ const http = async (body,headers={},method="POST") => {
   return res;
 };
 const msg = {jsonrpc:"2.0",id:1,method:"tools/list"};
-assert.equal((await http(msg)).body.result.tools.length,9);
+assert.equal((await http(msg)).body.result.tools.length,10);
 assert.equal((await http(msg,{origin:"https://launch.leanclient.app"})).s,403);
 assert.equal((await http(msg,{},"GET")).s,405);
 assert.equal((await http(msg,{"content-type":"text/plain"})).s,415);

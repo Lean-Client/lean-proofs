@@ -206,6 +206,11 @@ sha256sum solution.tar.gz</code>
             <code>prepare_submission({ bounty, prover, archive_sha256, statement_hash, env_hash })</code>
           </details>
           <details>
+            <summary><code>prepare_bounty_post</code><small>Fund a bounty</small></summary>
+            <p>Open and fund a SOL bounty from any wallet, at least 0.1 SOL. The sponsor first signs the returned upload message and uploads the statement. Once the checker’s preflight is signed, this returns an unsigned transaction for the sponsor’s wallet. The winner receives 95% and the fee vault 5%. The window is 30 days. Without an award the sponsor can reclaim the deposit 7 days later.</p>
+            <code>prepare_bounty_post({ sponsor, program, statement_hash, reward_sol, cluster? })</code>
+          </details>
+          <details>
             <summary><code>get_submission</code><small>Track a proof</small></summary>
             <p>After finalization, read the commitment index, reveal deadline and latest status. If indexing takes a moment, retry the lookup. For a checker decision, look for a signed verdict.</p>
             <code>get_submission({ bounty, prover, archive_sha256 })</code>
