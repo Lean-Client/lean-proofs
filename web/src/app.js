@@ -1732,7 +1732,7 @@ async function refreshView(force = false) {
   const [v, arg] = viewOf(), generation = pageGeneration;
   try {
     if (v === "amm") await showEvidence(cfg.verify?.["mainnet-beta"] || [],force);
-    if (!devSite && ["outside", "browse", "dir"].includes(v)) showOutside(v, outsideNodes, outsideRead ??= V.rpcReader(outsideNodes, fetch, { min: 2 }));
+    if (!devSite && ["outside", "browse", "dir"].includes(v)) showOutside(v, arg, outsideNodes, outsideRead ??= V.rpcReader(outsideNodes, fetch, { min: 2 }), (path) => getJson(path, directoryApi));
     if (v === "dir") { await loadDir(force); $("dStatus")?.remove(); renderDir(); }
     if (v === "program") {
       if ((!curProg || curProg.key !== arg || force) && !await loadProgram(arg)) return;
