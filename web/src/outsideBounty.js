@@ -184,7 +184,7 @@ export function pageHtml(s, ps, errs = {}) {
     <p class="note">These rows are the insurance receipts owned by ${short(R17.depositor)}, found on chain${s?.searched ? ` (search answered by ${esc(s.searched.join(", "))}; each receipt then read from two nodes)` : ""}. They appear here by themselves once the deposits are made.</p></div></div>
 
   ${R17.leanEscrow ? `<div class="sec"><h2>Lean Client's $LEAN side prize</h2><div class="card panel">
-    <p>Separate from Toly's prize: Lean Client promises ${lean(R17.leanPledge * 1_000_000n)} $LEAN to whoever wins round 17 under Toly's rules, that is, gets prize money out through a bug. It is a Lean Client promise, paid by hand from the escrow wallet ${acct(R17.leanEscrow)} after we check the transactions. No program pays it.</p>
+    <p>Separate from Toly's prize: Lean Client promises ${lean(R17.leanPledge * 1_000_000n)} $LEAN to whoever wins round 17 under Toly's rules, that is, gets prize money out through a bug. It is a Lean Client promise, paid by hand from the escrow wallet ${acct(R17.leanEscrow)} after we check the transactions. No program pays it. To claim it, email <a href="mailto:team@leanclient.app">team@leanclient.app</a> with your transactions and the wallet to pay.</p>
     <p class="msg">${esc(leanLine(s))}${s?.lean ? ` · token account ${acct(s.lean.account)}` : ""}</p></div></div>` : ""}
 
   <div class="sec" id="programs"><h2>The programs</h2><div class="card panel">
