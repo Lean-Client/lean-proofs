@@ -9,10 +9,11 @@
 //           GET  /api/allowed?wallet=
 //           GET  /api/programs  /api/programs/:address?cluster=   POST /api/programs (JSON: a listing)   (§9)
 //           POST /api/programs/:address/mints (JSON: { cluster, mint })
+//           GET  /api/rounds  /api/rounds/:id   POST /api/rounds (JSON: { round, registrant, signature? })   (rounds.mjs)
 //           GET  /api/farms   /api/farms/positions?owner=   /api/faucet?wallet=   POST /api/faucet (JSON: { wallet })                 (§9.10)
 // Mainnet uses role credentials and GET /internal/role. Legacy devnet uses CHECKER_TOKEN.
 // Internal: GET /internal/jobs?role=build|sign&limit=  GET /internal/files/:sha256
-//           POST /internal/jobs/:id/export   POST /internal/jobs/:id/result   PUT /internal/allow   PUT /internal/programs
+//           POST /internal/jobs/:id/export   POST /internal/jobs/:id/result   PUT /internal/allow   PUT /internal/programs   PUT /internal/rounds
 //           GET /internal/faucet   POST /internal/faucet
 //
 // The allow-list (DESIGN.md §3.11): every upload is stored, but a job for the checker is made, and handed out, only
@@ -54,6 +55,8 @@ import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "../web/src/
 import { startCranks, readBounties, readReceipts } from "./crank.mjs";
 import { createDirectory, CLUSTERS } from "./programs.mjs";
 import { createFarms, farmTransaction } from "./farms.mjs";
+import { createRounds } from "./rounds.mjs";
+import { SEEDS } from "../web/src/roundSeeds.js";
 
 const env = process.env;
 const PORT = Number(env.PORT || 8080);
@@ -150,6 +153,7 @@ function apply(x) {
     }
     case "log": S.logs.add(x.hash); return;
     case "allow": if (!ALLOW_FIXED) S.allow = new Set(x.wallets); return;
+    case "round": case "rcheck": case "roundset": return ROUNDS.apply(x);
     default: if (!FARMS.apply(x)) DIR.apply(x);
   }
 }
@@ -487,6 +491,10 @@ const DIR = createDirectory({
   fileBytes: (h) => (hasFile(h) ? readFileSync(fileOf(h)) : null), refreshMs: Number(env.PROGRAMS_REFRESH || 600) * 1000, maxPrograms: Number(env.PROGRAMS_MAX || 2000),
 });
 let listings = 0, listingsSince = 0; // listings accepted in the current hour, from everyone
+// bug bounty rounds of outside teams, checked on mainnet (finalized) with the node the directory reads mainnet with
+const ROUNDS = createRounds({ call: (m, p) => (CLUSTER === "mainnet-beta" ? RPC : OTHER_RPC).call(m, p), record: (e) => record(e), now, seeds: SEEDS, verify: verify58,
+  max: Number(env.ROUNDS_MAX || 200) });
+let roundListings = 0, roundsSince = 0; // rounds listed in the current hour, from everyone
 const dirCache = { at: 0, body: null };
 
 // ------------------------------------------------------------------ files on the volume, by sha256
@@ -1086,6 +1094,25 @@ async function route(req, res, url, ip) {
     dirCache.at = 0;
     return send(res, 200, r);
   }
+  if (p === "/api/rounds" && get) return send(res, 200, ROUNDS.list(), "application/json", "public, max-age=10");
+  if ((m = /^\/api\/rounds\/([a-z0-9-]{5,48})$/.exec(p)) && get) {
+    if (tooMany(ip, "round", 30)) return send(res, 429, { error: "too many requests: wait a minute" });
+    const r = await ROUNDS.get(m[1]);
+    return r ? send(res, 200, r, "application/json", "public, max-age=10") : send(res, 404, { error: "no such round", listed: false });
+  }
+  if (p === "/api/rounds" && req.method === "POST") {
+    if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) return send(res, 415, { error: "Content-Type: application/json" });
+    const raw = await readBody(req, 32768, 10000);
+    if (raw == null) return send(res, 413, { error: "too large" });
+    let body; try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
+    // each attempt reads mainnet: the directory's allowance from one address, and 10 rounds listed an hour from everyone
+    if (!attempt(`list|${ip}`, 8)) return send(res, 429, { error: "too many attempts from here: wait a few minutes" });
+    if (Date.now() - roundsSince > 3600000) { roundListings = 0; roundsSince = Date.now(); }
+    if (roundListings >= 10 && body?.signature != null) return send(res, 429, { error: "many rounds were listed in the last hour: try again later" });
+    const r = await ROUNDS.post(body);
+    if (r.listed && !r.already) roundListings++;
+    return send(res, 200, r);
+  }
   if (p === "/api/farms" && get) return send(res, 200, await FARMS.list(), "application/json", "public, max-age=10");
   if (p === "/api/farms/positions" && get) {
     if (tooMany(ip, "pos", 60)) return send(res, 429, { error: "too many requests: wait a minute" });
@@ -1143,6 +1170,12 @@ async function route(req, res, url, ip) {
       let body; try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
       dirCache.at = 0;
       return send(res, 200, DIR.set(body));
+    }
+    if (p === "/internal/rounds" && req.method === "PUT") {
+      // the owner's hand on the rounds: { id, hidden }
+      const raw = await readBody(req, 1024, 10000);
+      let body; try { body = JSON.parse(raw); } catch { return send(res, 400, { error: "JSON, please" }); }
+      return send(res, 200, ROUNDS.set(body));
     }
     if ((m = /^\/internal\/files\/([0-9a-f]{64})$/.exec(p)) && get) {
       if (!hasFile(m[1])) return send(res, 404, { error: "no such file" });
