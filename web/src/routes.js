@@ -5,6 +5,7 @@
 //   /farms and /farms/open are retired. Existing positions live under My activity.
 //   /bounties, /bounties/<address>, /bounties/post, /bounties/mine
 //   /checker, /treasury
+//   /proofs/percolator-r17 (and /bounties/percolator-r17)   an outside bounty (outsideBounty.js)
 //   /launch, /launch/new[/<cluster>], /launch/<launch>[/<cluster>]   the fair-presale launches (launchpage.js)
 // Until 2026-12-09 they were hash routes (#p/…, #farm/…, #b/…, #bounties, #post, #mine, #checker, #treasury), and
 // links to those were posted: `pathOfHash` gives the path each of them now is.
@@ -27,6 +28,7 @@ export function viewOfPath(pathname, hash = "", launchHost = false) {
   if (launchHost) return ["launch", head === "launch" || head === "presales" ? arg : p];
   if (head === "amm-v2" && !arg) return ["amm",null];
   if (head === "p" && arg) return ["program", arg];
+  if ((head === "proofs" || head === "bounties") && arg === "percolator-r17") return ["outside", null];
   if (p === "invariants") return ["invariants",null];
   if (p === "directory/submit") return ["free", null];
   if (head === "proofs" && /^[0-9a-f]{64}$/.test(arg)) return ["free", arg];
@@ -41,7 +43,7 @@ export function viewOfPath(pathname, hash = "", launchHost = false) {
 export const TITLES = { amm:"Lean AMM v2 · Lean Proofs", dir: "Lean Proofs · Solana proof directory", program: "Program · Lean Proofs",
   invariants:"Invariant proposals · Lean Proofs",
   free: "Submit a proof · Lean Proofs",
-  browse: "Bounties · Lean Proofs", bounty: "Bounty · Lean Proofs", post: "Post a bounty · Lean Proofs", mine: "My activity · Lean Proofs", checker: "Checker · Lean Proofs", treasury: "Treasury · Lean Proofs", launch: "Launches · Lean Proofs" };
+  browse: "Bounties · Lean Proofs", outside: "Percolator round 17 · Outside bounty · Lean Proofs", bounty: "Bounty · Lean Proofs", post: "Post a bounty · Lean Proofs", mine: "My activity · Lean Proofs", checker: "Checker · Lean Proofs", treasury: "Treasury · Lean Proofs", launch: "Launches · Lean Proofs" };
 /** The launch app's title (launch.leanclient.app). */
 export const LAUNCH_TITLE = "Lean Launch · Fair Launches on Solana";
 

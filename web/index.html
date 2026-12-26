@@ -71,6 +71,7 @@ if ((location.hostname === "leanclient.app" && /^\/presales\/?$/.test(location.p
         <a href="/invariants">Invariant proposals</a>
         <a href="/bounties">Solve a bounty →</a>
       </div>
+      <a class="ob-mention" id="outsideMention" href="/proofs/percolator-r17" hidden></a>
       <dl class="totals" aria-label="Program directory totals">
         <div><dt>Programs</dt><dd id="dsListed">–</dd></div>
         <div><dt>Frozen</dt><dd id="dsFrozen">–</dd></div>
@@ -213,6 +214,7 @@ if ((location.hostname === "leanclient.app" && /^\/presales\/?$/.test(location.p
         <div class="stat"><span class="tag">paid out</span><b id="stPaid">–</b></div>
       </div>
     </div>
+    <div id="outsideCard" hidden></div>
     <div class="sb-public" id="sbPublic" hidden></div>
     <div id="paidVault" hidden></div>
     <div class="toolbar" id="bToolbar">
@@ -230,6 +232,7 @@ if ((location.hostname === "leanclient.app" && /^\/presales\/?$/.test(location.p
 
   <!-- ======================= one bounty ======================= -->
   <section hidden class="view" id="view-bounty"><div id="bounty"></div></section>
+  <section hidden class="view" id="view-outside"><div id="outside"></div></section>
 
   <!-- ======================= post ======================= -->
   <section hidden class="view" id="view-post">

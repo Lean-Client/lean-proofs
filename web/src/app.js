@@ -16,6 +16,7 @@ import { getWallets } from "@wallet-standard/app";
 import * as M from "./market.js";
 import * as V from "./verify.js";
 import { featured,showEvidence } from "./ammPage.js";
+import { R17, showOutside } from "./outsideBounty.js";
 import { ammEvidence } from "./ammEvidence.js";
 import { readTar, checkPackage, checkArchive, LIMITS, isGzip } from "./pkg.js";
 import { positionPanel } from "./positions.js";
@@ -1338,7 +1339,8 @@ function renderProgram() {
   const isAmm = (curProg.data?.program?.address ?? curProg.address) === ammEvidence.program &&
     (curProg.data?.program?.cluster ?? curProg.cluster ?? "mainnet-beta") !== "devnet";
   const back = `<a class="back" href="${directoryHome}">← The directory</a>` + (isAmm && curProg.missing ?
-    `<a class="av-feature" href="/amm-v2"><span class="av-desc"><b>Lean AMM v2</b><span>Check the deployed program and replay its proofs.</span></span><span class="av-link">View evidence →</span></a>` : "");
+    `<a class="av-feature" href="/amm-v2"><span class="av-desc"><b>Lean AMM v2</b><span>Check the deployed program and replay its proofs.</span></span><span class="av-link">View evidence →</span></a>` : "")
+    + (R17.programs.some((x) => x.address === (curProg.data?.program?.address ?? curProg.address)) ? `<a class="av-feature" href="${R17.path}#programs"><span class="av-desc"><b>Toly's percolator round 17 program</b><span>An outside bounty: its upgrade authority and deployed bytes are checked live against his certified hash.</span></span><span class="av-link">See the check →</span></a>` : "");
   if (curProg.missing) {
     const ok = M.isKey(curProg.address);
     $("program").innerHTML = `${back}<div class="bhead"><h1>Not listed</h1></div><div class="card panel" style="max-width:720px">
@@ -1723,10 +1725,14 @@ document.addEventListener("click", (e) => {
   if (a?.pathname === "/agents" || !a || a.hasAttribute("download") || a.target || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   e.preventDefault(); go(a.getAttribute("href"));
 });
+// The featured outside bounty reads mainnet from the nodes asked directly (a placeholder left undeployed is not a node).
+const outsideNodes = (cfg.verify?.["mainnet-beta"] || []).filter((u) => /^https?:\/\//.test(u));
+let outsideRead = null;
 async function refreshView(force = false) {
   const [v, arg] = viewOf(), generation = pageGeneration;
   try {
     if (v === "amm") await showEvidence(cfg.verify?.["mainnet-beta"] || [],force);
+    if (!devSite && ["outside", "browse", "dir"].includes(v)) showOutside(v, outsideNodes, outsideRead ??= V.rpcReader(outsideNodes, fetch, { min: 2 }));
     if (v === "dir") { await loadDir(force); $("dStatus")?.remove(); renderDir(); }
     if (v === "program") {
       if ((!curProg || curProg.key !== arg || force) && !await loadProgram(arg)) return;
@@ -1764,7 +1770,7 @@ function updateNetwork() {
   const [view, arg] = viewOf();
   const isMarket = isMarketView(view);
   if (LAUNCH_HOST) return;
-  const c = devSite ? DEV.cluster : release && (isMarket || view === "free" || view === "invariants" || mainnetDirectory && ["program","dir","amm"].includes(view)) ? release.cluster
+  const c = devSite ? DEV.cluster : view === "outside" ? "mainnet-beta" : release && (isMarket || view === "free" || view === "invariants" || mainnetDirectory && ["program","dir","amm"].includes(view)) ? release.cluster
     : view === "launch" ? LAUNCH.shown(arg)
     : view === "program" ? (curProg?.key === arg && curProg?.data?.program?.cluster) || arg.split("/")[1] : isMarket ? C.cluster : null;
   const mainnet = c === "mainnet-beta", test = c === "devnet";
@@ -1820,7 +1826,7 @@ function route() {
     (({new:"Create a Fair Launch",mine:"My Fair Launches",check:"Fair Launch checks",creator:"Creator history"})[String(arg || "").split("/")[0]] || "Fair Launches")+" · Lean Client" :
     LAUNCH_HOST ? LAUNCH_TITLE : v === "free" && arg ? "Proof receipt · Lean Proofs" : TITLES[v];
   for (const s of document.querySelectorAll(".view")) s.hidden = s.id !== `view-${v}`;
-  const tab = LAUNCH_HOST ? ({ new: "lnew", mine: "lmine", check: "lcheck" }[String(arg || "").split("/")[0]] || "llist") : { post:"browse", bounty: "browse", program: "dir", amm:"dir", free:"dir" }[v] || v;
+  const tab = LAUNCH_HOST ? ({ new: "lnew", mine: "lmine", check: "lcheck" }[String(arg || "").split("/")[0]] || "llist") : { post:"browse", bounty: "browse", outside: "browse", program: "dir", amm:"dir", free:"dir" }[v] || v;
   if (clientSite && !LAUNCH_HOST) document.title = document.title.replace("Lean Proofs","Lean Client");
   if (devSite) document.title = "Devnet · " + document.title;
   const activeTab = (clientSite || devSite) && v==="free" && !arg ? "free" : tab;

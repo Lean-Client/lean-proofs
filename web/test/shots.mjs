@@ -59,10 +59,10 @@ async function shot(tab, name, full = true) {
   console.log(`${name}.png`);
 }
 
-const farm = addr("farm-program"), ammDev = addr("amm-program"), ammMain = addr("mainnet-amm");
+const R17C = "5wKJyhyfQg7gWXkk6s8pMCCLBAFwzXJgsDNozaDDsGcp", farm = addr("farm-program"), ammDev = addr("amm-program"), ammMain = addr("mainnet-amm");
 const views = [["directory", "/"], ["program-farm", `/p/${farm}/devnet`], ["program-upgradeable", `/p/${ammDev}/devnet`], ["program-mainnet", `/p/${ammMain}`], ["program-unlisted", `/p/${addr("not-listed")}`], ["activity", "/bounties/mine"],
   ["browse", "/bounties"], ["bounty-bytecode", `/bounties/${B.counter}`], ["bounty-model-lean", `/bounties/${B.vault}`], ["bounty-awarded", `/bounties/${B.amm}`], ["bounty-closed", `/bounties/${B.deposit}`],
-  ["checker", "/checker"], ["treasury", "/treasury"], ["post", "/bounties/post"]];
+  ["checker", "/checker"], ["treasury", "/treasury"], ["post", "/bounties/post"], ["outside", "/proofs/percolator-r17"]];
 for (const vp of ["desktop", "mobile"]) {
   const { ctx, tab } = await open(vp, "blue", false);
   for (const [name, hash] of directoryOnly ? views.slice(0,5) : views) {
@@ -74,7 +74,7 @@ for (const vp of ["desktop", "mobile"]) {
 }
 if (!directoryOnly) { // night
   const { ctx, tab } = await open("desktop", "night", false);
-  for (const [name, hash] of [["directory", "/"], ["program-farm", `/p/${farm}/devnet`], ["browse", "/bounties"], ["bounty-bytecode", `/bounties/${B.counter}`]]) { await tab.goto(`${page0}${hash}`); await tab.waitForTimeout(1200); await shot(tab, `${name}-desktop-night`); }
+  for (const [name, hash] of [["directory", "/"], ["program-farm", `/p/${farm}/devnet`], ["browse", "/bounties"], ["bounty-bytecode", `/bounties/${B.counter}`], ["outside", "/proofs/percolator-r17"]]) { await tab.goto(`${page0}${hash}`); await tab.waitForTimeout(1200); await shot(tab, `${name}-desktop-night`); }
   await ctx.close();
 }
 
@@ -120,6 +120,27 @@ for (const vp of ["desktop", "mobile"]) {
   const real = errors.filter((e) => !/Failed to load resource|ERR_FAILED|net::/.test(e));
   check(`${vp}: no console errors on the directory pages`, real.length === 0);
   if (real.length) console.log(real.join("\n"));
+}
+
+// the featured outside bounty (Toly's percolator round 17, read from the fixture "mainnet": its builds differ there)
+for (const vp of ["desktop", "mobile"]) {
+  const { ctx, tab } = await open(vp, "blue", false);
+  await tab.goto(`${page0}/bounties`); await tab.waitForSelector("#outsideCard .ob-stats dd:not(:empty)", { timeout: 15000 }).catch(() => {}); await tab.waitForTimeout(1500);
+  const card = await tab.locator("#outsideCard").innerText();
+  check(`${vp}: /bounties leads with the outside bounty: live total, Lean Client's deposits, the $LEAN pledge and escrow, links`, /Outside bounty/i.test(card) && /\$8,212\.17/.test(card) && /\$2,000\.00/.test(card)
+    && /Pledged: 1,000,000 \$LEAN · in escrow now: 1,000,000 \$LEAN/.test(card) && await tab.locator('#outsideCard a[href="/proofs/percolator-r17"]').count() === 2, card);
+  await tab.goto(`${page0}/`); await tab.waitForTimeout(1500);
+  check(`${vp}: the directory mentions it`, /percolator round 17/.test(await tab.locator("#outsideMention").innerText()) && await tab.locator("#outsideMention").isVisible());
+  await tab.click("#outsideMention"); await tab.waitForSelector("#view-outside table.t tbody tr td b.bad", { timeout: 20000 }).catch(() => {}); await tab.waitForTimeout(500);
+  const page = await tab.locator("#outside").innerText();
+  check(`${vp}: its page: rules, eight prize accounts, two Lean Client receipts, five programs with no upgrade authority (fixture builds differ), the ledger note, how to check`,
+    new URL(tab.url()).pathname === "/proofs/percolator-r17" && /The rules, in short/.test(page) && await tab.locator("#outside tbody tr").count() === 8 + 2 + 5
+    && (page.match(/none \(burned\)/g) || []).length === 5 && (page.match(/differs/g) || []).length === 5 && /WEAKER or LOST/.test(page) && /sha256sum/.test(page) && /No program pays it/.test(page) && await tab.title() === "Percolator round 17 · Outside bounty · Lean Proofs", page.slice(0, 400));
+  check(`${vp}: no horizontal overflow on the outside bounty's page`, await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await shot(tab, `outside-checked-${vp}`);
+  await tab.goto(`${page0}/p/${R17C}`); await tab.waitForTimeout(1200);
+  check(`${vp}: a round 17 program's page links to the live check`, await tab.locator('#program a[href="/proofs/percolator-r17#programs"]').count() === 1);
+  await ctx.close();
 }
 
 if (directoryOnly) {

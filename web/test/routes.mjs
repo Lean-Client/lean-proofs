@@ -33,6 +33,10 @@ check("places on the front page are not routes: #read, #assumptions, #list, no h
 // the launches (added 2026-12-11): /launch, /launch/new[/<cluster>], /launch/<launch>[/<cluster>]
 const LAUNCHES = [["/launch", ""], ["/launch/", ""], ["/launch/new", "new"], ["/launch/new/mainnet-beta", "new/mainnet-beta"], [`/launch/${B}`, B], [`/launch/${B}/devnet`, `${B}/devnet`]];
 check("the launch pages are paths of their own view, with what follows /launch/ as the argument", LAUNCHES.every(([p, a]) => viewOfPath(p).join() === `launch,${a}`) && pathOfHash("launch") === null);
+// the featured outside bounty (added 2026-12-26): /proofs/percolator-r17 (leanclient.app's /proofs/:id serves the page), /bounties/percolator-r17 alike
+check("the outside bounty's page is a view of its own on both paths, and only that name", ["/proofs/percolator-r17", "/proofs/percolator-r17/", "/bounties/percolator-r17"].every((p) => viewOfPath(p).join() === "outside,")
+  && viewOfPath("/bounties/percolator-r18")[0] === "bounty" && viewOfPath("/proofs/percolator")[0] === "dir"
+  && ["/proofs/percolator-r17", "/bounties/percolator-r17"].every((p) => resolve("proofs.leanclient.app", p)?.file === path.join(dist, "index.html")));
 // what each host answers (vercel.json): redirects, then the build's files, then the rewrites to the one page
 const index = path.join(dist, "index.html"), PATHS = ["/", ...new Set(OLD.map((o) => o[1]).filter(p => p !== "/")), "/launch", "/launch/new", `/launch/${B}/devnet`];
 for (const host of ["proofs.leanclient.app", "lean-proof-market.vercel.app"])

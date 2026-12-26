@@ -12,6 +12,7 @@ import { readTar, checkPackage } from "../../web/src/pkg.js";
 import { createHash } from "node:crypto";
 import { ENV_HASH, addr, newWorld, setProgram, setAccount, LOADER_V2 } from "./world.mjs";
 import { startFakeRpc } from "./fake-rpc.mjs";
+import { addRound17 } from "./r17world.mjs";
 import { addFarm, tokenAccountBytes } from "./farmworld.mjs";
 import { addLaunch, namedMint } from "./launchworld.mjs";
 import * as M from "../../web/src/market.js";
@@ -24,6 +25,7 @@ const PORT = Number(process.env.PORT || 18500);
 const main = newWorld(), mainRpc = await startFakeRpc(main);
 setProgram(main, addr("mainnet-amm"), { so: Buffer.from("the mainnet build of the AMM ".repeat(900)), authority: addr("mainnet-authority"), slot: 381_204_377 });
 setProgram(main, addr("old-program"), { so: Buffer.from("an old program ".repeat(300)), loader: LOADER_V2 });
+addRound17(main); // the featured outside bounty
 // the reference farm on both clusters: on "mainnet" a frozen farm program with one farm, lSOL (SPL Token, 9 decimals)
 // staked for $LEAN (Token-2022 with its two metadata extensions, 6 decimals), and a second farm whose reward token
 // is an unknown Token-2022 mint with a transfer fee and a freeze authority; on devnet one farm of two test tokens.
