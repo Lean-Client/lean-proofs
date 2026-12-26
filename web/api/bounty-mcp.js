@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { bountyTools, handleBountyMcp } from "../src/bountyMcp.js";
 import { ACTIVE_VAULT, resolveVault, routeTools, publicPin } from "../src/vaultRelease.js";
+import rounds from "../src/roundsMcp.js";
 
 const w = {};
 new Function("window",readFileSync(new URL("../config.js",import.meta.url),"utf8"))(w);
@@ -14,7 +15,25 @@ const main = release && bountyTools({api:release.api,cluster:release.cluster,rem
   pins:{[release.cluster]:{program:release.market,config:release.config,mint:publicPin(release).mint}},
   verify:{[release.cluster]:https(verify?.[release.cluster])},verifyMin:{[release.cluster]:2},
   fetchFn:(...args)=>fetch(...args)});
-const tools = routeTools(archive,release,main);
+const bounty = routeTools(archive,release,main);
+// The bug bounty round tools (also on leanclient.app/mcp), answered in Lean MCP's shape.
+const schema = (name,description,properties={},required=[]) => ({name,description,
+  inputSchema:{type:"object",properties,required,additionalProperties:false},
+  annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true}});
+const reject = () => { throw new RangeError("Invalid arguments"); };
+const round = rounds({schema,addr:{type:"string",pattern:"^[1-9A-HJ-NP-Za-km-z]{32,44}$"},site:"https://leanclient.app",
+  vaultApi:"https://vault-api-production-0901df16.up.railway.app/api",reject});
+const tools = {...bounty,list:()=>[...bounty.list(),...round.tools],
+  async call(name,a={}) {
+    const spec = round.tools.find(t=>t.name===name);
+    if (!spec) return bounty.call(name,a);
+    try {
+      const own = k => Object.prototype.hasOwnProperty.call(spec.inputSchema.properties,k);
+      if (!a || typeof a!=="object" || Array.isArray(a) || Object.keys(a).some(k=>!own(k)) ||
+          spec.inputSchema.required.some(k=>!Object.prototype.hasOwnProperty.call(a,k))) reject();
+      const data = await round.call(name,a); return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data}; }
+    catch (e) { return {isError:true,content:[{type:"text",text:e instanceof RangeError ? "Invalid arguments. Check the tool's input schema." : "Rounds service unavailable. Retry later."}]}; }
+  }};
 const origin = "https://proofs.leanclient.app";
 export default function handler(req,res) {
   return serveBountyMcp(tools,req,res);

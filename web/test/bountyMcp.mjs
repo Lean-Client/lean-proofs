@@ -770,7 +770,9 @@ const http = async (body,headers={},method="POST") => {
   return res;
 };
 const msg = {jsonrpc:"2.0",id:1,method:"tools/list"};
-assert.equal((await http(msg)).body.result.tools.length,10);
+const served=(await http(msg)).body.result.tools.map(t=>t.name);
+assert.equal(served.length,13);
+assert.deepEqual(served.slice(10),["register_bounty_round","get_bounty_round","list_bounty_rounds"]);
 assert.equal((await http(msg,{origin:"https://launch.leanclient.app"})).s,403);
 assert.equal((await http(msg,{},"GET")).s,405);
 assert.equal((await http(msg,{"content-type":"text/plain"})).s,415);
