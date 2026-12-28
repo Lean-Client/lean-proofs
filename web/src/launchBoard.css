@@ -318,3 +318,74 @@
   .fl-actions :is(.sale-tools button,[data-fl-jump],.sale-tools a) { font-size: 13px; }
   .fl-actions [data-follow] { margin-left: 0; }
 }
+
+/* The settlement pin and source-build record answer different questions. */
+.handover {
+  margin: 14px 0 0; background: var(--paper); color: var(--ink);
+  border: 1px solid var(--paper-3); border-radius: var(--radius);
+  box-shadow: var(--shadow); font-size: 14px; line-height: 1.45;
+}
+.handover > summary {
+  display: grid; grid-template-columns: auto auto 1fr auto auto; align-items: center;
+  gap: 7px 14px; padding: 13px 18px; cursor: pointer; border-radius: inherit; list-style: none;
+}
+.handover > summary::-webkit-details-marker { display: none; }
+.handover > summary:hover { background: var(--page); }
+.handover > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.handover > summary > b { font-size: 16px; letter-spacing: -.025em; }
+.handover > summary > .ico { color: var(--ink-3); width: 18px; height: 18px; }
+.handover[open] > summary > .ico { transform: rotate(180deg); }
+.ho-mark {
+  display: grid; place-items: center; width: 34px; height: 34px;
+  border-radius: 10px; color: var(--accent); background: var(--paper-2);
+}
+.ho-mark .ico { height: 20px; width: 20px; }
+.ho-brief { color: var(--ink-2); text-wrap: pretty; }
+.ho-badge {
+  justify-self: start; padding: 4px 10px; border-radius: 30px;
+  font-size: 12px; font-weight: 650; color: var(--ink-2);
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.ho-body { padding: 0 20px 16px; overflow-wrap: anywhere; }
+.ho-body dl {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px 22px;
+  padding: 18px 0; margin: 0; border-block: 1px solid var(--paper-3);
+}
+.ho-body dt { font-size: 13px; color: var(--ink-3); margin: 0 0 3px; }
+.ho-body dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.ho-body dd:not([data-tone=plain])::before {
+  content: ""; width: 7px; height: 7px; display: inline-block; border-radius: 50%;
+  margin: 0 7px 2px 0; background: currentColor;
+}
+.handover [data-tone=good] { color: var(--ok-ink); }
+.handover [data-tone=warn] { color: var(--warn-ink); }
+.handover [data-tone=none] { color: var(--ink-3); }
+.handover [data-tone=info], .lc-foot .ho-lp { color: var(--accent); }
+.handover[data-state=failed] { border-color: var(--bad); }
+.handover :is([data-tone=bad],.ho-notice), .handover[data-state=failed] .ho-mark { color: var(--bad-ink); }
+.ho-notice { font-weight: 600; margin: 0 0 14px; }
+.ho-notes { margin: 14px 0; color: var(--ink-2); }
+.ho-notes p { margin: 5px 0; }
+.ho-links { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-bottom: 10px; }
+.ho-links, .ho-pin { font-size: 13px; color: var(--ink-3); }
+.ho-pin code { font-size: 12px; white-space: normal; }
+@media (max-width: 1020px) {
+  .ho-body dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .handover > summary { grid-template-columns: auto 1fr auto auto; gap: 4px 10px; }
+  .ho-mark, .handover > summary > .ico { grid-row: 1 / 3; }
+  .handover > summary > .ico { grid-column: 4; }
+  .ho-brief { grid-row: 2; grid-column: 2 / 4; font-size: 13px; }
+  .ho-badge { grid-column: 3; grid-row: 1; }
+}
+@media (max-width: 590px) {
+  .handover > summary { padding: 13px 14px; gap: 7px; grid-template-columns: auto 1fr auto; }
+  .ho-mark { width: 26px; height: 26px; border-radius: 7px; grid-row: 1; }
+  .ho-mark .ico { width: 16px; height: 16px; }
+  .handover > summary > .ico { grid-column: 3; grid-row: 1; }
+  .ho-brief { grid-column: 1 / -1; }
+  .ho-badge { grid-row: 3; grid-column: 1 / -1; }
+  .ho-body { padding: 0 14px 14px; font-size: 13px; }
+  .ho-body dl { gap: 14px; }
+  .ho-body dt { font-size: 12px; }
+  .ho-links { column-gap: 14px; }
+}

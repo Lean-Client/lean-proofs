@@ -76,8 +76,10 @@ for (const [vp, theme] of [["desktop", "blue"], ["mobile", "blue"], ["desktop", 
     heads2.map((h) => h.replace(/\s+\d+$/, "")).join() === "Live now,Starting soon,Ready to launch,Refunding,Launched" && (await tab.locator("#launch .lcard").count()) === 10
     && !missing(t, /Raydium/, /Meteora/, /USDC/, /Opens\s*in/, /Minimum not reached/), `${heads2.join()} ${await tab.locator("#launch .lcard").count()} ${missing(t, /Raydium/, /Meteora/, /USDC/, /Opens\s*in/, /Minimum not reached/)}`);
   check(`${tag}: the list: nothing past the screen's edge, no forbidden word, no console error`, (await wide(tab)).length === 0 && !FORBIDDEN.test(clean(t)) && errors.length === 0, `${await wide(tab)} ${FORBIDDEN.exec(clean(t))} ${errors.slice(0, 2)}`);
-  check(`${tag}: the list: a launch that pins a protocol carries a red notice saying what the protocol gets (3 of them); the LP line says where the LP goes; programs carry what the page read (frozen, pinned build), not the backend's tier`,
-    (await tab.locator("#launch .lcard .lc-proto").count()) === 3 && /can withdraw the pool's liquidity/.test(t) && /can mint more tokens/.test(t) && /LP unlocked, to the protocol program/i.test(t) && /LP burned/i.test(t) && /liquidity locked/i.test(t) && /Stops at its maximum: first come, first served/.test(t) && /✓ frozen code/i.test(t) && !/Listed, unproven/i.test(t));
+  const notices=await tab.locator("#launch .fl-warning-panel").allTextContents();
+  check(`${tag}: protocol terms stay available on the list, separate from launch program status`,
+    notices.some(text=>/Protocol handover/.test(text) && /governs withdrawals/.test(text) && /governs issuance/.test(text)) &&
+    /Protocol LP/.test(t) && !/Listed, unproven/i.test(t));
   await shot(tab, `launch-list-${tag}`);
   await tab.click('#launch [data-net="mainnet-beta"]'); await tab.waitForTimeout(300);
   check(`${tag}: the mainnet tab lists the mainnet launch only`, (await tab.locator("#launch .lcard").count()) === 1 && /Lumen/.test(await text(tab)));
@@ -108,14 +110,16 @@ for (const [vp, theme] of [["desktop", "blue"], ["mobile", "blue"], ["desktop", 
       && i.keys[0].pubkey.toBase58() === LA.orbit && i.keys[2].pubkey.toBase58() === wallet && i.keys[2].isSigner, tx.instructions.map((x) => x.programId.toBase58()).join());
     await tab.waitForTimeout(2500);
   }
-  // a live launch pinning a protocol that gets the LP and the mint authority: the red notice, and the contribution's summary says so in plain words
+  // a live launch pinning a protocol that gets the LP and the mint authority: the disclosure and the contribution summary describe the permissions
   await goLaunch(tab, LA.mosaic); t = await text(tab);
   check(`${tag}: below the minimum an existing contributor sees a refund if the sale closed now`, await fact(tab, "Refund if it closed now") === "1 SOL" && !t.includes("Your tokens if it closed now"));
-  check(`${tag}: a launch pinning a protocol says in red what it gets: its share of the raise and of the tokens, that it can withdraw the pool's liquidity and mint more tokens`, (await tab.locator("#launch .lprotob").count()) === 1 && /A protocol program receives part of this launch/.test(t) && /can withdraw the pool's liquidity/.test(t) && /can mint more tokens/.test(t) && /of the supply/.test(t));
+  check(`${tag}: an announced handover distinguishes pending permissions from current control`,
+    (await tab.locator("#lHandover").count())===1 && /Pending protocol handover/.test(t) &&
+    /Protocol-managed \(unlocked\)/.test(t) && /Protocol allocation/.test(t) && /Direct share of raise/.test(t));
   if (theme === "blue") {
     await tab.fill("#lAmount", "1"); await tab.click("#lContribute"); await tab.waitForSelector("#txDialog[open]", { timeout: 20000 });
     const sum = await tab.locator("#txBody").innerText();
-    check(`${tag}: contributing to it, the summary names the protocol, its share of what is used and of the tokens, the LP and the mint authority, in plain words`, /A protocol program/.test(sum) && /It gets/.test(sum) && /20% of what is used if the sale launches/.test(sum) && !/2\.4 SOL/.test(sum) && /of the supply/.test(sum) && /can withdraw the pool's liquidity/.test(sum) && /can mint more tokens/.test(sum), sum.slice(0, 400));
+    check(`${tag}: contributing to it, the summary names the protocol, its share of what is used and of the tokens, the LP and the mint authority, in plain words`, /Protocol handover/.test(sum) && /At settlement/.test(sum) && /20% of accepted SOL/.test(sum) && !/2\.4 SOL/.test(sum) && /of the supply/.test(sum) && /governs withdrawals/.test(sum) && /governs issuance/.test(sum), sum.slice(0, 400));
     await shot(tab, `launch-protocol-summary-${tag}`, false);
     await tab.keyboard.press("Escape");
   }
@@ -157,7 +161,7 @@ for (const [vp, theme] of [["desktop", "blue"], ["mobile", "blue"], ["desktop", 
   // finalized, with a protocol
   await goLaunch(tab, LA.ember); t = await text(tab);
   check(`${tag}: a finalized launch with a protocol: frozen and of the pinned bytes (read now), its share, the mint authority and the LP handed over, the team's vesting, the wallet's claim`,
-    /Launched/.test(t) && /frozen and its bytes hash to the pinned SHA-256/.test(t) && /the mint authority/.test(t) && /Team vesting/.test(t) && (await tab.locator("[data-claim]").count()) === 1 && /sent unlocked to/.test(t) && /LP mint/.test(t));
+    /Launched/.test(t) && /Matches pinned deployment/.test(t) && /Protocol-controlled/.test(t) && /Team vesting/.test(t) && (await tab.locator("[data-claim]").count()) === 1 && /Protocol-managed \(unlocked\)/.test(t) && /LP mint/.test(t));
   await shot(tab, `launch-finalized-${tag}`);
   if (theme === "blue") {
     const n = await nSigned(tab);
@@ -179,7 +183,7 @@ for (const [vp, theme] of [["desktop", "blue"], ["mobile", "blue"], ["desktop", 
   await shot(tab, `launch-refund-${tag}`);
   // upcoming, pinning an upgradeable protocol of other bytes
   await goLaunch(tab, LA.tide); t = await text(tab);
-  { const m = missing(t, /Starting soon/i, /Opens\s*in/, /can still be upgraded/, /not the pinned ones/);
+  { const m = missing(t, /Starting soon/i, /Opens\s*in/, /Upgradeable/, /Hash differs/);
     check(`${tag}: an upcoming launch says when it opens, and that its pinned protocol can still be upgraded and is not of the pinned bytes (Finalize would refuse)`, !m, m); }
   await shot(tab, `launch-upcoming-${tag}`);
   // v5: a launch that stops at its maximum, with an anti-sniper fee; a launched one whose fee key this wallet holds

@@ -1485,6 +1485,9 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
       const reviewHandover=()=>readResult(creatorServer,"review_fair_launch",{presale:announced.launch});
       const reviewOK=await reviewHandover();
       assert.equal(reviewOK.protocol?.verified_handover,true);
+      assert.match(reviewOK.findings.find(x=>x.id==="issuance").detail,/Fair Launch holds mint authority/);
+      assert.match(verified.flags.join(" "),/receiving code determines whether/);
+      assert.doesNotMatch(verified.flags.join(" "),/it can mint more tokens/);
       assert(reviewOK.follow_up_on_lean_mcp.some(x=>x.arguments.address===reviewed.program));
       assert.equal(reviewOK.replay.applicable_source_proofs,false);
       assert.equal(reviewOK.replay.source_proofs,"not_applicable");

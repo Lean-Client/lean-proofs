@@ -59,6 +59,20 @@ for (const key of ["amm","cpmm","damm"]) {
   scheduled.capped[key]=fixturePin("scheduled capped "+key);
 }
 const net=L.NETS.mainnet, usdc=net.usdc;
+// Open these fixtures by address so discovery and creator history stay unchanged.
+const router=addr("handover router"), routerData=setProgram(world,router,{so,pad:4});
+const registryHash=M.hex(M.sha256(so)); // Solana Verify ignores the allocation's zero padding.
+const seed=Buffer.from("mint"), [destination,destBump]=M.findProgramAddress([seed],router);
+const handoverSale = (name,settled) => addLaunch(world,{
+  name,launcher:creator,program:legacy.damm.program,net,token:{name,symbol:"TEST",decimals:6},
+  l:{venue:3,announced:now-200000,start:now-100000,end:settled?now-3600:now+3600,deadline:now+150000,
+    soft:25n*SOL,hard:45n*SOL,poolBps:9500,raised:settled?25n*SOL:SOL,
+    state:settled?L.FINALIZED:L.ANNOUNCED,
+    ...(settled?{opened:now-1200,used:25n*SOL,pool:addr("handover pool"),lpDone:1,lpKey:addr("LP mint")}:{}),
+    protocol:{program:router,hash:allocationHash,destination,destBump,seed},lpToProtocol:true,mintMode:1,
+    table:[{kind:1,amount:307692307692n},{kind:2,amount:292307692307n},{kind:4,amount:400000000001n}]}
+});
+const handover=handoverSale("Handover",false), handedOver=handoverSale("Already settled",true);
 const pending=addLaunch(world,{name:"full",launcher:creator,program:scheduled.amm.program,
   usdc,net,token:{name:"Pending",symbol:"PEND",decimals:6},
   receipts:[{contributor:user,amount:10000000n}],
@@ -172,6 +186,11 @@ const page=launchPage({
   go:unexpected, send:unexpected, signProject:unexpected, confirmTx:unexpected,
   runButton:(button,fn)=>button.id==="lReadAgain"?fn():unexpected(), toast:unexpected,
 });
+window.refreshFixture=async ({changeCode,revokeMint}={})=>{
+  if(changeCode)ledger.get(changeCode).data[45]^=1;
+  if(revokeMint)ledger.get(revokeMint).data.fill(0,0,36);
+  await page.show(route()[1],true);
+};
 await page.show(route()[1],"nav");
 document.body.dataset.ready="1";`;
 const bundle = { absWorkingDir:root, write:false, bundle:true, logLevel:"silent", target:"es2022" };
@@ -211,13 +230,18 @@ try {
       }
     },{accounts,pins,ids,browseFeed,receipts:live.receipts,collectibles:[completed,missed],user,base,legacy,scheduled,pending,capped,ready,almost,dlmmPin,nativePin,nativeCap,native,creatorBuilds,splitBuild,instantBuilds,quoteBuilds,extendedPin});
     const origin="https://launch.example.test";
-    let fxCalls=0,fxAge=0;
+    let fxCalls=0,fxAge=0,verifiedBuild=false;
     const fx={quotes:{
       So11111111111111111111111111111111111111112:{usd:100,decimals:9},
       [usdc]:{usd:0.98,decimals:6}
     }};
     await tab.route("**/*",row=>{
       const url = new URL(row.request().url());
+      if(url.href==="https://verify.osec.io/status/"+router)
+        return row.fulfill({headers:{"Access-Control-Allow-Origin":"*"},json:verifiedBuild
+          ? {is_verified:true,on_chain_hash:registryHash,executable_hash:registryHash,repo_url:"https://github.com/example/repo",
+            commit:"0123456789abcdef0123456789abcdef01234567",last_verified_at:"2026-05-16T13:23:28Z",is_frozen:true,is_closed:false}
+          : {is_verified:false,on_chain_hash:"",executable_hash:"",repo_url:"",commit:"",last_verified_at:null,is_frozen:false,is_closed:false}});
       if (url.href==="https://leanclient.app/api/market?feed=prices") {
         fxCalls++;
         return row.fulfill({json:{...fx,observed:Date.now()-fxAge},headers:{"Access-Control-Allow-Origin":"*"}});
@@ -710,6 +734,7 @@ try {
     await disclosure(unlocked,lpWarning,true);
     assert.match(await lpWarning.innerText(),/withdraw|unlocked/i);
     await go("/"+pending.launch);
+    assert.equal(await tab.locator("#lHandover").count(),0,"A wallet receiving unlocked LP is not a protocol");
     assert.match(await tab.innerText("#launch"),/withdraw the pool's liquidity/);
     assert.match(await tab.innerText(".you"),/Deposits have stopped/);
     assert.match(await tab.innerText("#ecStatus"),/scheduled close/);
@@ -739,6 +764,42 @@ try {
     await tab.fill("#wWalletCap","1");
     await tab.waitForSelector(".w-preview-only"); // Capped release has a different pin.
     await tab.evaluate(()=>sessionStorage.setItem("published","all"));
+    await go("/"+handover.launch);
+    const panel=tab.locator("details#lHandover"), summary=panel.locator(":scope > summary");
+    const handoverRow=key=>panel.locator('[data-handover="'+key+'"]');
+    assert.match(await summary.innerText(),/Protocol handover/i);
+    assert.equal(await panel.evaluate(el=>el.open),false);
+    assert.equal(await tab.locator(".msg.bad.lprotob").count(),0);
+    assert.doesNotMatch(await panel.textContent(),/can mint more tokens|can withdraw the pool's liquidity/i);
+    if(width===375)await summary.tap();
+    else {await summary.focus();await tab.keyboard.press("Enter");}
+    await handoverRow("upgrade").waitFor();
+    assert.match(await handoverRow("upgrade").innerText(),/revoked/i);
+    assert.match(await handoverRow("hash").innerText(),/matches pinned deployment/i);
+    assert.match(await handoverRow("mint").innerText(),/pending protocol handover/i);
+    assert.match(await handoverRow("liquidity").innerText(),/protocol-managed.*unlocked/is);
+    assert.match(await handoverRow("allocation").innerText(),/400,000/);
+    await handoverRow("build").getByText("Unverified",{exact:true}).waitFor();
+    assert.equal(await panel.getAttribute("data-state"),"normal","Unverified source is distinct from a pin mismatch");
+    assert.equal(await panel.locator('a[href$="/p/'+router+'/mainnet-beta"]').count(),1);
+    assert.equal(await panel.locator('a[href="https://verify.osec.io/status/'+router+'"]').count(),1);
+    assert((await panel.innerText()).includes(allocationHash));
+    await fit("protocol handover");
+    await summary.focus();
+    await tab.evaluate(()=>window.refreshFixture());
+    assert(await panel.evaluate(el=>el.open),"Refreshing preserves the disclosure");
+    assert(await summary.evaluate(el=>el===document.activeElement),"Refreshing preserves keyboard focus");
+    await tab.evaluate(changeCode=>window.refreshFixture({changeCode}),routerData);
+    assert.equal(await panel.getAttribute("data-state"),"failed","A real pin mismatch is prominently flagged");
+    assert.match(await handoverRow("hash").innerText(),/hash differs/i);
+    await fit("protocol mismatch");
+    verifiedBuild=true;
+    await go("/"+handedOver.launch);
+    await summary.click();
+    await handoverRow("build").getByText("Verified",{exact:true}).waitFor();
+    assert.match(await handoverRow("mint").innerText(),/protocol-controlled/i);
+    await tab.evaluate(revokeMint=>window.refreshFixture({revokeMint}),handedOver.mint);
+    assert.match(await handoverRow("mint").innerText(),/revoked/i,"Read live authority after the post-launch revocation");
     await go("/");
     await tab.selectOption("#lOrder","funded");
     await tab.click('[data-stage="open"]');
@@ -1072,7 +1133,7 @@ try {
       }
     }
     assert.deepEqual(errors,[]);
-    console.log(width+"px passed Fair Launch discovery, unfilled filters, warning disclosures, watch, alarm, duplicate mint, buyer forecast, creator history, draft resume, read-only proof links, launch economics, scheduled USDC limits, sellout and native AMM v2 settlement");
+    console.log(width+"px passed Fair Launch discovery, unfilled filters, warning disclosures, protocol handover, watch, alarm, duplicate mint, buyer forecast, creator history, draft resume, read-only proof links, launch economics, scheduled USDC limits, sellout and native AMM v2 settlement");
     await tab.close();
   }
 } finally { await browser.close(); }

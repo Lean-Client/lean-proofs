@@ -3,6 +3,7 @@ import {PUMP,PUMP_ID} from "./pump.js";
 import {FINALIZED, RECLAIMED, refundable, programData, LOADER_UPG, DLMM_PROGRAM} from "./launch.js";
 import {CPMM, AMM_V2, AMM, DAMM, DLMM, VENUES, NATIVE_AMM, netOf, CLOCK, clockTime} from "./launchverify.js";
 import {b58encode} from "./market.js";
+import {handoverChecks,pendingLP,protocolMint} from "./protocolHandover.js";
 import {inspectCreatorMint} from "./creatorToken.js";
 
 function liquidityCheck(l,now){
@@ -11,13 +12,17 @@ function liquidityCheck(l,now){
   if(now!=null && refundable(l,now))return ["none","No pool opened","The sale reached the refund phase without opening a pool.","Refund phase"];
   const type=l.terms.lpLock;
   if(![0,1,2].includes(type))return ["none","Unknown","The liquidity terms could not be interpreted.","No confirmed terms"];
+  if(pendingLP(l))
+    return type===1?["warn","Transfer pending","The pool exists. The launch still holds the position. Once transferred, its holder can withdraw liquidity.","Withdrawal rights pending"]:
+      ["warn","Lock pending","The pool exists. The extra step that locks its liquidity has not completed.","Extra step required"];
+  if(type===1 && l.lpToProtocol)
+    return ["none","Protocol-managed",l.state===FINALIZED ?
+      "The launch assigned an unlocked position to the program. Its code governs withdrawals. The position may have moved since settlement." :
+      "The protocol will receive an unlocked position if the sale settles. Withdrawals depend on the receiving program’s code.","Unlocked at launch"];
   if(l.state!==FINALIZED)return type===1?
     ["bad","Unlocked at launch","If the sale settles, the recipient will be able to withdraw the initial liquidity. No pool has opened yet.","Recipient can withdraw"]:
     ["none",type===2?"Burn at launch":"Lock at launch",
       "This is an announced term. The pool has not opened. Check the launch record again after settlement.","Announced terms only"];
-  if(l.venue===CPMM&&!l.raw.lpDone&&type!==2)
-    return type===1?["warn","Transfer pending","The pool exists. The launch still holds the position. Once transferred, its holder can withdraw liquidity.","Withdrawal rights pending"]:
-      ["warn","Lock pending","The pool exists. The extra step that locks its liquidity has not completed.","Extra step required"];
   if(type===1)return ["bad","Unlocked","The position carries withdrawal rights. The recorded recipient may have transferred the position since settlement.","Holder can withdraw"];
   return ["good",type===2?"Burn recorded":"Lock recorded",
     "The launch records this outcome at settlement. This does not check the position today. Venue upgrades can affect how locks work.","At settlement"];
@@ -64,9 +69,10 @@ function controlRows(r){
   }
   const authority=(value,off,on)=>value===null?["good","Revoked",off]:
     value?["bad","Active",on]:["none","Unknown","The mint could not be read."];
+  const mintStatus=r.l.protocol ? protocolMint(r) : authority(m?.mintAuthority,
+    "The mint has no authority to issue additional units.", "The mint authority can issue additional tokens.");
   const out=[
-    ["Mint authority",...authority(m?.mintAuthority,"The mint has no authority to issue additional units.",
-      "The mint authority can issue additional tokens. Any limits imposed by a receiving program need a separate check."),"mint",m?.mintAuthority],
+    ["Mint authority",...mintStatus,"mint",m?.mintAuthority],
     ["Freeze authority",...authority(m?.freezeAuthority,"The mint has no authority to freeze individual accounts.",
       "The freeze authority can restrict account transfers."),"mint",m?.freezeAuthority],
   ];
@@ -104,8 +110,8 @@ function evidence(r,source,limit){
   ];
   if(l.protocol){
     const p=r.proto;
-    const status=p?.problem||typeof p?.frozen!=="boolean"?["none","Unknown"]:!p.frozen||p.authority?
-      ["bad","Upgradeable"]:p.hash && p.hash===l.protocol.hash?["good","Frozen · hash matches"]:["warn","Pinned hash unconfirmed"];
+    const {upgrade,hash}=handoverChecks(r);
+    const status=l.invalidProtocolDestination?["bad","Invalid destination"]:upgrade[0]!=="good"?upgrade:hash[0]==="good"?["good","Frozen · hash matches"]:hash;
     upgrades.push(["Receiving protocol",...status,"The Fair Launch proofs do not establish what this separate program does with its tokens or authority.","protocol",p?.authority]);
   }
   const proof=[qualified?"Source scope":l.venue===PUMP?"Curve purchase":l.venue===DLMM?"DLMM arithmetic":l.scheduled && l.venue!==AMM_V2?"Timing and deposits":"Settlement rules",
@@ -152,7 +158,7 @@ export function verificationSummary(r,source,limit){
   const {token,upgrades,liquidity,withdrawal,terms,proof,qualified}=evidence(r,source,limit);
   const [mint]=token,extra=token.slice(2),m=r.mint;
   const pending=r.l.venue===PUMP && r.l.state!==FINALIZED;
-  const mintLine=pending?mint[2]:m?.mintAuthority?"More can be minted":
+  const mintLine=pending || r.l.protocol && mint[1]!=="good" ? mint[2]:m?.mintAuthority?"More can be minted":
     m?.mintAuthority===null?"Minting revoked":"Mint status unknown";
   const freezeLine=pending?"Reserved address":m?.freezeAuthority?"Can freeze accounts":
     m?.freezeAuthority===null?"Freeze revoked":"Freeze status unknown";
@@ -160,10 +166,10 @@ export function verificationSummary(r,source,limit){
   const receipts=pinned(r.facts)?Object.keys(r.verified||{}).length:0;
   return {
     token:{title:"Token controls",headline:mintLine,sub:freezeLine+(powers?" · "+powers:""),
-      tone:token.some(x=>x[1]==="bad")?"bad":extra.length?"warn":token.every(x=>x[1]==="good")?"good":"none",rows:token},
+      tone:token.some(x=>x[1]==="bad")?"bad":extra.length || token.some(x=>x[1]==="warn")?"warn":token.every(x=>x[1]==="good")?"good":"none",rows:token},
     liquidity:{title:"Liquidity",headline:liquidity[2],sub:withdrawal,tone:liquidity[1],rows:[liquidity]},
-    upgrades:{title:"Program upgrades",headline:pinned(r.facts)?"Fair Launch frozen":"Launch · "+upgrades[0][2],
-      tone:upgrades[0][1],rows:upgrades},
+    upgrades:{title:"Program upgrades",headline:upgrades[1]?.[1]==="bad"?"Protocol · "+upgrades[1][2]:pinned(r.facts)?"Fair Launch frozen":"Launch · "+upgrades[0][2],
+      tone:upgrades.some(x=>x[1]==="bad")?"bad":upgrades[0][1],rows:upgrades},
     proofs:{title:"Proof coverage",headline:qualified?source.scope||proofScope(r.l):"No source match",tone:proof[1],
       sub:qualified?"Source only · "+source.revision.slice(0,7):"Scope unconfirmed",rows:[proof],receipts},
     terms

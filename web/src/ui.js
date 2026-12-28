@@ -1,5 +1,6 @@
 // Small shared UI elements. Icon names are internal, never supplied by a program or wallet.
 const paths = {
+  handover: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7m12-7v.5a3 3 0 0 1-3 3H9a3 3 0 0 0-3 3"/>',
   warning: '<path d="M10.4 4.1a1.86 1.86 0 0 1 3.2 0l8.05 14A1.9 1.9 0 0 1 20 21H4a1.9 1.9 0 0 1-1.65-2.9zM12 9v5m0 3h.01"/>',
   star: '<path d="m12 2.7 2.86 6.06 6.7.82-4.96 4.7 1.26 6.74L12 17.7l-5.86 3.32 1.26-6.74-4.96-4.7 6.7-.82Z"/>',
   calendar: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 14h2m3 0h2m-7 3h2"/>',

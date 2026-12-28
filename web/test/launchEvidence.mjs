@@ -46,7 +46,8 @@ test("source statements and signed counts require frozen matching code",()=>{
   r.l.protocol={hash:"a",program:"other"};
   r.proto={frozen:true,hash:"b"};
   const status=verificationSummary(r,source).upgrades.rows[1];
-  assert.equal(status[2],"Pinned hash unconfirmed");
+  assert.equal(status[2],"Hash differs");
+  assert.equal(verificationSummary(r,source).upgrades.tone,"bad");
   assert.match(agentReview(r),/receiving protocol other/);
 });
 

@@ -3,6 +3,7 @@ import { quoteBuildFor, quoteSource, quoteSourceFor } from "./quoteEvidence.js";
 import { instantSource, instantBuildFor, instantSourceFor } from "./instantEvidence.js";
 import { splitSource, splitBuildFor, splitSourceFor } from "./splitEvidence.js";
 import {dlmmBuildFor,dlmmSource,dlmmSourceFor} from "./dlmmEvidence.js";
+import {noHandover,pendingLP,protocolMint} from "./protocolHandover.js";
 import {buildLaunchIndex} from "./launchIndex.js";
 import {reviewSchema,validAddresses,incomplete,reviewSnapshot,report} from "./fairLaunchReview.js";
 import { CAP_SOURCE, capBuildMatches, capSourceFor } from "./walletCapEvidence.js";
@@ -245,15 +246,23 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     };
     if(l.venue===PUMP)return pumpFacts(r,common);
     const s = LV.split(l), used = finalized ? l.used : s.used;
-    const lp = l.venue === LV.DLMM ? `${l.terms.lpDest} has ${l.terms.lpLock ? "withdrawal and fee rights" : "fee rights only"}` : native ? v2Pool(l.terms.lpLock, l.terms.lpDest) : l.terms.lpLock === 2 ? "burned at launch" : l.terms.lpLock === 0 ? `locked for ever at launch; its trading fees go to ${l.terms.lpDest}${l.lpToProtocol ? " (the pinned protocol program)" : ""}` : `sent UNLOCKED to ${l.terms.lpDest}, who can withdraw the pool's liquidity at any time`;
+    const cancelled = noHandover(l,now);
+    const lp = cancelled ? "No pool opened" : pendingLP(l) ? "Fair Launch holds the position pending transfer or lock" :
+      l.lpToProtocol && l.terms.lpLock===1 ? `Unlocked position designated for ${l.terms.lpDest}. The receiving code governs withdrawals.` :
+      l.venue === LV.DLMM ? `${l.terms.lpDest} has ${l.terms.lpLock ? "withdrawal and fee rights" : "fee rights only"}` : native ? v2Pool(l.terms.lpLock, l.terms.lpDest) : l.terms.lpLock === 2 ? "burned at launch" : l.terms.lpLock === 0 ? `locked for ever at launch; its trading fees go to ${l.terms.lpDest}${l.lpToProtocol ? " (the pinned protocol program)" : ""}` : `sent UNLOCKED to ${l.terms.lpDest}, who can withdraw the pool's liquidity at any time`;
     const flags = [];
     const swap = native ? describePool(l.terms.ammV2Fees) : null;
     if (native) flags.push(v2Risk,...poolWarnings(l.terms.ammV2Fees,l.terms.lpLock),...tokenWarnings(controls));
     if (l.extendedQuote) flags.push(...quoteWarnings(l.quoteInfo));
     else if (l.customQuote) flags.push("Check the raise mint and freeze authority. A frozen account can block refunds and settlement.");
     else if (l.quote === LV.USDC) flags.push("A USDC account freeze can block transfers, including refunds.");
-    if (l.terms.lpLock === 1) flags.push(`The LP is not locked: ${l.terms.lpDest} can pull the pool's liquidity.`);
-    if (l.protocol) flags.push(`A protocol program (${l.protocol.program}) receives part of this launch${l.mintMode === 1 ? ", including the mint authority: it can mint more tokens" : ""}. What it does is its own code's, not covered by the launch program's proofs.`);
+    if (!cancelled && l.terms.lpLock === 1) flags.push(l.lpToProtocol ?
+      "The LP terms include withdrawal rights. Check the receiving program’s rules." :
+      `The LP is not locked. The designated recipient ${l.terms.lpDest} has withdrawal rights on transfer.`);
+    if (l.invalidProtocolDestination) flags.push("The recipient is not a valid program address for the recorded seed and bump.");
+    if (l.protocol) flags.push(cancelled ? "The sale ended without a protocol handover." :
+      `The Fair Launch proofs do not cover how ${l.protocol.program} uses its allocation or permissions.` +
+      (l.mintMode===1 ? " "+protocolMint(r)[2] : ""));
     if (l.tTeam) flags.push(`The team gets ${tok(l.tTeam, d)} tokens (${(Number(l.tTeam * 10000n / supply) / 100)}% of the supply), vested over 182.5 days from the pool's opening, to ${l.team}.`);
     if (r.mint.mintAuthority && !(l.mintMode === 1 && r.mint.mintAuthority === r.auth)) flags.push(`The mint has a mint authority: ${r.mint.mintAuthority}.`);
     if (r.mint.freezeAuthority) flags.push(`The mint has a freeze authority: ${r.mint.freezeAuthority}.`);
@@ -544,7 +553,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       `${create ? `A new token, ${create.name} (${create.symbol}), ${a.token.supply} supply, wallet receives mint authority when created, ${create.extensions?.freezeAuthority ? "freeze authority " + create.extensions.freezeAuthority : "no freeze authority"}, ${create.lock ? "name and metadata URI locked" : "name and metadata URI editable by the creator"}.` : `The token ${mint}.`}`,
       ...(mintMode === 2 ? ["The mint authority stays in place and can increase the token supply."] :
         create ? [mintMode===1 ? "Announce escrows mint authority for the protocol." : "Announce revokes mint authority."] : fixes.map(f => "Announce will " + f.what + ".")),
-      ...(protocol ? [`At settlement ${protocol.destination} receives ${tok(solved.protocol,decimals)} tokens and ${(9500-bps)/100}% of accepted ${currency} before rounding.${mintMode===1 ? " The protocol receives mint authority and can increase supply." : ""}`] : []),
+      ...(protocol ? [`At settlement ${protocol.destination} receives ${tok(solved.protocol,decimals)} tokens and ${(9500-bps)/100}% of accepted ${currency} before rounding.${mintMode===1 ? " The program receives mint authority. Its code determines whether it can issue more tokens." : ""}`] : []),
       ...(controls?.transferFee ? ["The launch vault receives " + tok(solved.supply, decimals) + " tokens after the transfer tax. Claims and pool funding may incur further tax."] : []),
       `Buyers get ${tok(solved.presale, decimals)} tokens, the pool ${tok(solved.pool, decimals)}${solved.team ? `, the team ${tok(solved.team, decimals)} vested over six months to ${a.team_wallet}` : ""}.`,
       ...(customSplit ? [`${contributorBps/100}% of tokens after team and protocol allocations goes to contributors. The pool receives the rest. Its opening price can differ from the sale price.`] : []),
@@ -808,7 +817,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
           "No matching verified Pump.fun launch release for local proof replay."};
     }
     checks.push(
-      { check: "mint has no mint authority", ok: !r.mint.mintAuthority, note: r.l.mintMode === 1 ? "Mint authority is escrowed for the pinned protocol until Finalize." : r.l.mintMode === 2 ? "The creator chose to retain mint authority." : undefined },
+      { check: "mint has no mint authority", ok: !r.mint.mintAuthority, note: r.l.protocol ? protocolMint(r)[2] : r.l.mintMode === 2 ? "The creator chose to retain mint authority." : undefined },
       { check: "mint has no freeze authority", ok: !r.mint.freezeAuthority },
       { check: "the vault covers all announced allocations before Finalize", ok: r.l.state === L.FINALIZED || BigInt(r.vault.amount) >= r.l.tPresale + r.l.tPool + r.l.tTeam + r.l.tProtocol },
       { check: prog.venue === LV.AMM_V2 ? "Announced permanent initial liquidity lock" : "LP locked or burned", ok: r.l.terms.lpLock !== 1 },

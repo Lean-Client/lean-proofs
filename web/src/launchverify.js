@@ -44,12 +44,15 @@ const b58 = (k) => (k == null ? null : typeof k === 'string' ? k : k instanceof 
  * the top; `raw` is launch.js's decoding (with its key), which the program's formulas and builders take. */
 export function view(raw) {
   const p = raw.protocol;
-  return { ...raw, raw, key: b58(raw.key), mint: b58(raw.mint), vault: b58(raw.vault), quoteVault: b58(raw.quoteVault), launcher: b58(raw.launcher), team: b58(raw.team), pool: b58(raw.pool), position: b58(raw.position),
+  // Matching a stored recipient alone does not establish program control.
+  // Check the recorded seed and bump with the standard off-curve check.
+  const validDestination = !!p && L.destination(p.seed,p.destBump,p.program)?.toBase58() === b58(p.destination);
+  return { ...raw, ...(!p || validDestination ? {} : {invalidProtocolDestination:true}), raw, key: b58(raw.key), mint: b58(raw.mint), vault: b58(raw.vault), quoteVault: b58(raw.quoteVault), launcher: b58(raw.launcher), team: b58(raw.team), pool: b58(raw.pool), position: b58(raw.position),
     announced: Number(raw.announced), start: Number(raw.start), end: Number(raw.end), deadline: Number(raw.deadline), opened: Number(raw.opened),
     mintMode: raw.mintMode ?? p?.mintMode ?? 0, protocol: p ? { program: b58(p.program), hash: M.hex(p.hash), destination: b58(p.destination), seed: p.seed, destBump: p.destBump } : null,
     terms: { ...raw.terms, lpDest: b58(raw.terms.lpDest), config: b58(raw.terms.config) }, lpKey: b58(raw.lpKey),
     // the LP goes to the pinned protocol (unlocked or with its fee rights)
-    lpToProtocol: !!(p && raw.terms.lpDest && b58(raw.terms.lpDest) === b58(p.destination)) };
+    lpToProtocol: !!(validDestination && raw.terms.lpDest && b58(raw.terms.lpDest) === b58(p.destination)) };
 }
 /** Is a launch that stops at its hard cap full? What a contribution of `amount` would take. */
 export const full = (l) => L.full(l.raw);
@@ -783,12 +786,20 @@ export async function readProgram({ read, program }) {
  * Frozen here means an executable program of the upgradeable loader with no upgrade authority; a loader-v2 program is
  * not taken (lean-launch's checkFrozen still takes it on 2026-12-11: this page is the stricter of the two). `hash`: the
  * SHA-256 of the program data after the header, zeros and all, as the program hashes it. */
-export async function checkProtocol({ read, program }) {
+export async function checkProtocol({ read, program, withBuildHash = false }) {
   const r = await readProgram({ read, program });
   if (r.problem) return r;
   if (r.loader === 'v2') return { problem: 'a loader-v2 program: this page takes only an executable program of the upgradeable loader with no upgrade authority' };
   if (!r.executable) return { problem: 'the program account is not executable' };
-  return { frozen: r.frozen, loader: r.loader, programData: r.programData, authority: r.authority, hash: M.hex(M.sha256(r.bytes)), size: r.bytes.length };
+  const hash = M.hex(M.sha256(r.bytes));
+  const result = { frozen: r.frozen, loader: r.loader, programData: r.programData, authority: r.authority, hash, size: r.bytes.length };
+  if (withBuildHash) {
+    // Solana Verify removes trailing zero bytes. Never use its digest for the settlement pin.
+    let end = r.bytes.length;
+    while (end && r.bytes[end-1] === 0) end--;
+    result.solanaVerifyHash = end === r.bytes.length ? hash : M.hex(M.sha256(r.bytes.subarray(0,end)));
+  }
+  return result;
 }
 /** F2 of a launch program against its pin: { frozen, authority, match } where match is true when the program data is
  * the pinned build (`build`: its SHA-256, `size`: its length) followed only by zeros; null when no build is pinned. */

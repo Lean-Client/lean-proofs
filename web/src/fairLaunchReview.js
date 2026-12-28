@@ -3,6 +3,7 @@
 // mix confirmed balances, cached tiers or cached build checks into this result.
 import {Buffer} from "buffer";
 import * as L from "./launch.js";
+import {protocolMint,noHandover} from "./protocolHandover.js";
 import * as LV from "./launchverify.js";
 import * as M from "./market.js";
 import {V2_GENESIS} from "./ammV2.js";
@@ -214,19 +215,22 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   } else flag("venue","review","This review does not verify the settlement venue's executable or future behavior.");
   if(tier && !tier.open)flag("venue_paused","stop","The selected pool configuration currently disables creation.");
   if(!pump && !knownFee)flag("swap_fee",unknown,"Could not establish the base trading fee.");
-  if(!pump && !locked)flag("liquidity","risk","The announced LP recipient can withdraw the initial liquidity.");
+  if(!pump && !locked)flag("liquidity","risk",noHandover(l,r.now)?"The sale ended without opening a pool.":
+    l.lpToProtocol?"The announced LP position is unlocked. The receiving code governs withdrawals.":
+    "The announced LP recipient has withdrawal rights on transfer.");
   if(l.venue===LV.CPMM && l.state===L.FINALIZED && !l.raw.lpDone && l.terms.lpLock===0)
     flag("pending_lock","risk","The Raydium LP lock step is still pending.");
   if(f.protocol){
     if(!protocolOK)flag("handover",unknown,"The destination, frozen program or reviewed protocol hash could not be confirmed.");
-    flag("protocol","risk","The designated program receives assets or rights. Its behavior is outside the launch proofs.");
+    flag("protocol","risk",noHandover(l,r.now)?"The sale ended without a protocol handover.":
+      "The launch terms assign assets or rights to a program. Its behavior is outside the launch proofs.");
   }
   const t=pending?{extensions:[]}:inspectCreatorMint(Uint8Array.from(r.mintData));
   if(!pending)assert(t.decimals===r.mint.decimals && t.mintAuthority===(f.token.mint_authority||null) && t.freezeAuthority===(f.token.freeze_authority||null));
   const unreviewed=t.extensions.filter(x=>![1,12,14,18,19].includes(x));
   if(unreviewed.length)flag("other_extensions",unknown,"Additional Token-2022 extensions need separate review.");
   if(t.mintAuthority || f.protocol?.mint_authority)flag("issuance","risk",f.protocol?.mint_authority?
-    "The designated protocol can receive mint authority and issue additional supply.":"Supply can increase under the current mint authority.");
+    protocolMint(r)[2]:"Supply can increase under the current mint authority.");
   if(t.freezeAuthority)flag("freeze","risk","The freeze authority can restrict transfers or freeze vaults.");
   if(t.permanentDelegate)flag("delegate","risk","A permanent delegate can transfer or burn tokens from holder accounts or the sale vault.");
   if(t.transferHook || t.transferHookAuthority)flag("hook","risk","A transfer hook can reject deposits or claims. Review the hook program and who can replace it.");
