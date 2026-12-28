@@ -9,7 +9,8 @@ import {liquidityState} from "./presaleVerification.js";
 import {launchEvidencePanel,wireLaunchEvidence} from "./launchEvidencePanel.js";
 import { capSourceFor } from "./walletCapEvidence.js";
 import { icon } from "./ui.js";
-import { launchScene } from "./launchScene.js";
+import { launchPanorama } from "./launchPanorama.js";
+import { wireDisclosures, beforeSaleRefresh } from "./saleDisclosure.js";
 import { PUMP, pumpQuote, samePump } from "./pump.js";
 import { pumpProgram, readPump, pumpAnnounce, pumpFinalize } from "./pumpWire.js";
 import { pumpPlan, pumpSteps, pumpDefaults, pumpMark, pumpChoice, pumpCeiling, pumpTable, pumpMeter, pumpSummary } from "./pumpUI.js";
@@ -386,7 +387,7 @@ export function launchPage(x) {
   }
   // Show the cards before loading program binaries. Update just the badge
   // when its independent reads finish. Bound this work across releases.
-  const buildLabel = cw => cw[0] === "✓" ? "Sale · ✓ frozen code" : cw[0]+" "+cw[2].toLowerCase();
+  const buildLabel = cw => cw[0] === "✓" ? "✓ Sale code frozen" : cw[1] === "none" ? "Sale code unconfirmed" : cw[2];
   function refreshBadges(g) {
     const pending=new Set(g.items.map(r=>r.program)).values();
     async function worker(){
@@ -429,7 +430,11 @@ export function launchPage(x) {
     if(!groups.some(g=>g.error || (g.unread?.length && !g.items.length)))preview=null;
     if(onList())for(const g of groups) refreshBadges(g);
   }
-  const miniBar = (l) => { const top = l.raised > l.hard ? l.raised : l.hard; return `<div class="rbar mini"><i style="width:${Number((l.raised * 1000n) / (top || 1n)) / 10}%"></i><b style="left:${Number((l.soft * 1000n) / (top || 1n)) / 10}%" title="minimum"></b></div>`; };
+  function miniBar(l) {
+    // The scale and minimum marker stay fixed during an oversubscribed sale.
+    const percent = n => Math.min(100,Number(n*1000n/(l.hard || 1n))/10);
+    return `<div class="rbar mini"><i style="width:${percent(l.raised)}%"></i><b style="left:${percent(l.soft)}%" title="Soft cap"></b></div>`;
+  }
   // The signer recorded by Announce. Never infer this from the mint, a team
   // destination, the connected wallet or the project's off-chain metadata.
   function creatorLabel(l) {
@@ -459,10 +464,10 @@ export function launchPage(x) {
     if (!others.length && !missing) return "";
     const title = labels.length === 2 ? "Ticker and name reused" : labels[0] === "ticker" ? "Same ticker" : "Same name";
     const heading = others.length ? `<b>${title}, different mint${others.length > 1 ? "s" : ""}</b>` : "";
-    if (!full) return `<div class="mint-caution">${heading}<span>Check the mint before contributing.</span></div>`;
-    return `<section class="mint-caution" role="status">${heading}
-      ${others.length ? `<span>Other Fair Launches use this ${labels.join(" or ")}. Confirm the full mint address with the project.</span>
-      <details><summary>Compare ${others.length} other mint${others.length > 1 ? "s" : ""}</summary>
+    if (!full) return `<div>${heading}<span>Confirm this mint with the project.</span><code>${esc(r.l.mint)}</code></div>`;
+    return `<section class="mint-caution" role="status">
+      ${others.length ? `<details><summary>${heading} <span>Compare ${others.length} other mint${others.length > 1 ? "s" : ""}</span> ${icon("down")}</summary>
+      <span>Confirm the full mint address with the project before contributing.</span>
       ${others.map(row => `<a href="${salePath(row.address, c)}"><span>${plainName(row)} ${row.name?.symbol ? "· " + esc(row.name.symbol) : ""}</span><code>${esc(row.l.mint)}</code></a>`).join("")}</details>` : ""}
       ${missing ? "<span>Some launches could not be compared. Verify this mint independently.</span>" : ""}</section>`;
   }
@@ -478,17 +483,18 @@ export function launchPage(x) {
     }
   }
   const followText = (active, compact = false) => compact ? icon("star") : active ? `${icon("check")} Following` : `${icon("plus")} Follow`;
-  function followTools(r, c, saved, detail = false) {
+  function followTools(r, c, saved, detail = false, controls = "") {
     const active = saved.has(r.address), upcoming = LV.phase(r.l, nowOn(c)) === "notice";
     return `<div class="sale-tools">
       ${!detail && !isTest(c) && r.l.state===L.FINALIZED ? `<a href="${salePath(r.address,c)}">Sale &amp; claims</a>` : ""}
-      <a href="${creatorPath(r.l, c)}">Creator history ${icon("arrow")}</a>
+      ${detail ? `<a href="${creatorPath(r.l,c)}">Creator history ${icon("arrow")}</a>` : controls}
       <button type="button" data-follow="${esc(r.address)}" aria-pressed="${active}" title="${active ? "Unfollow" : "Follow on this device"}"${detail ? "" : ` aria-label="Follow ${esc(r.name?.name || short(r.l.mint))}"`}>${followText(active, !detail)}</button>
       ${upcoming ? `<button type="button" data-calendar="${esc(r.address)}" title="Download a calendar reminder">${icon("calendar")} ${detail ? "Add to calendar" : "Calendar"}</button>` : ""}
       <span class="follow-note" role="status"></span>
     </div>`;
   }
   function wireTools(root, rows, c) {
+    wireDisclosures(root);
     const byId = new Map(rows.map(r => [r.address, r]));
     for (const b of root.querySelectorAll("[data-follow], [data-calendar]")) b.onclick = () => {
       const r = byId.get(b.dataset.follow || b.dataset.calendar);
@@ -523,9 +529,9 @@ export function launchPage(x) {
       }
     };
   }
-  function card(r, c, saved, featured = false) {
+  function card(r, c, saved) {
     const l = r.l, p = LV.phase(l, nowOn(c)), q = qsym(l), qd = l.quoteDecimals, cw = codeWord(r.facts);
-    const when = p === "notice" ? `Opens ${until(l.start, c)}` : p === "open" ? `Closes ${until(l.end, c)}` : p === "filled" ? `Launch from ${date(l.end)}` : p === "finalize" ? `Refunds open ${until(l.deadline, c)} if nobody launches it` : p === "claim" ? `Launched ${date(l.opened)}` : p === "refund" ? (l.raised < l.soft ? "Minimum not reached: refunds open" : "Not launched in time: refunds open") : l.raised ? "Supply reclaimed · refunds available" : "Supply reclaimed by creator";
+    const when = p === "notice" ? `Opens ${until(l.start, c)}` : p === "open" ? `Closes ${until(l.end, c)}` : p === "filled" ? `Launch from ${date(l.end)}` : p === "finalize" ? `Refunds open ${until(l.deadline, c)} if nobody launches it` : p === "claim" ? date(l.opened) : p === "refund" ? (l.raised < l.soft ? "Below soft cap · refunds open" : "Deadline missed · refunds open") : l.raised ? "Supply reclaimed · refunds available" : "Supply reclaimed by creator";
     const max = fmt(l.hard, qd), min = fmt(l.soft, qd), reached = l.raised >= l.soft;
     const active = p === "notice" || p === "open";
     const pump=l.venue===PUMP;
@@ -542,65 +548,101 @@ export function launchPage(x) {
     // The listing rounds long fractional amounts. Keep the
     // exact figure available and never round a sub-unit contribution to zero.
     const full = fmt(l.raised, qd);
+    const accepted = p === "claim";
+    const units = accepted ? l.used : l.raised;
+    const exact = fmt(units,qd);
     const step = 10n ** BigInt(Math.max(0, qd - 4));
-    const compact = fmt((l.raised + step / 2n) / step * step, qd);
-    const amount = full === compact || compact === "0" ? full :
-      `<span title="${full} ${q}" aria-label="${full}">≈ ${compact}</span>`;
-    return `<article class="sale-tile card${featured ? ` fl-feature fl-${p}` : ""}" data-phase="${p}">
-      <a class="lcard" href="${p==="claim" && !isTest(c) && !pump ? "https://leanclient.app/?t="+esc(l.mint)+"#token" : salePath(r.address,c)}">
+    const compact = fmt((units + step / 2n) / step * step, qd);
+    const amount = exact === compact || compact === "0" ? exact :
+      `<span title="${exact} ${q}" aria-label="${exact}">≈ ${compact}</span>`;
+    const showToken = p==="claim" && !isTest(c) && !pump;
+    const archived = p==="refund" || p==="reclaimed";
+    const id = esc(r.address);
+    const liquidity = pump ? "Bonding curve" : lpWord(l);
+    const controls = l.customToken && tokenWarnings(r.creatorMint,l.mintMode);
+    const allocation = l.protocol ? protoWords(l,qd,q).filter((_,i)=> i || l.poolBps !== 9500n) : [];
+    const cautions = [
+      mintWarning(r,c),
+      controls ? `<div><b>Token controls</b><span>${esc(controls)}</span></div>` : "",
+      l.protocol ? `<div><b>Protocol allocation</b><span>${allocation.length ? "The program receives " + esc(allocation.join(", plus ")) + "." : "A separate protocol is linked to this launch."}</span></div>` : "",
+      lpBanner(l,true),
+    ].join("");
+    const warning = cautions ? `<button type="button" class="fl-alert" data-sale-warning aria-controls="warnings-${id}" aria-label="Review warnings for ${esc(r.name?.name || short(l.mint))}" aria-expanded="false">${icon("warning")}</button>
+      <div id="warnings-${id}" class="fl-panel fl-warning-panel" role="region" aria-label="Launch warnings" hidden>${cautions}</div>` : "";
+    const info = `<button type="button" data-sale-info aria-expanded="false" aria-controls="terms-${id}">Terms ${icon("down")}</button>
+      <div id="terms-${id}" class="fl-panel fl-info-panel" role="region" aria-label="Sale terms" hidden>
+        <div class="fl-terms">
+          <span><span>Contributed</span><b>${full} ${q}</b></span>
+          ${p==="claim" ? `<span><span>Accepted</span><b>${fmt(l.used,qd)} ${q}</b></span>` : ""}
+          <span><span>Soft cap</span><b>${min} ${q}</b></span>
+          <span><span>Hard cap</span><b>${max} ${q}</b></span>
+          ${active ? `<span><span>${pump?"Est. average price":"Token price"}</span><b>≈ ${range}</b></span>` : ""}
+          <span><span>Allocation</span><b>${l.terms.fill ? "First come, first served" : "Proportional split"}</b></span>
+          <span><span>Wallet limit</span><b>${l.walletCap ? (l.walletCapBps ? capRate(l.walletCapBps) + "% · " : "")+fmt(l.walletCap,qd)+" "+q : "None"}</b></span>
+          <span><span>Liquidity</span><b>${liquidity}</b></span>
+          <span><span>Venue</span><b>${venue}</b></span>
+        </div>
+        <a href="${creatorPath(l,c)}">Creator history ${icon("arrow")}</a>
+      </div>`;
+    // Keep the link and all buttons siblings. No wallet control lives inside a project link.
+    return `<article class="sale-tile card${active ? " fl-active" : ""}" data-phase="${p}" data-sale="${id}">
+      <a class="lcard" href="${showToken ? "https://leanclient.app/?t="+esc(l.mint)+"#token" : salePath(r.address,c)}">
+        ${active ? `<div class="fl-scene">${launchPanorama(l.mint)}</div>` : ""}
         <div class="lc-top">${avatar(r.name, l.mint, false, l.projectRef)}
-          <div class="lc-name"><strong>${plainName(r)}</strong><small>${ticker} <span>·</span> <code title="${esc(String(l.mint))}">${esc(short(String(l.mint)))}</code></small>${creatorLabel(l)}</div>
+          <div class="lc-name"><strong>${plainName(r)}</strong><small>${ticker} <span>·</span> <code title="${esc(String(l.mint))}">${esc(short(String(l.mint)))}</code></small></div>
         </div>
         ${timing}
-        ${mintWarning(r, c)}
-        ${l.customToken && tokenWarnings(r.creatorMint,l.mintMode) ? `<div class="lc-proto"><b>Token controls</b> · ${esc(tokenWarnings(r.creatorMint,l.mintMode))}</div>` : ""}
-        <div class="lc-progress" title="Raised toward the hard cap · Minimum marked on the bar">
+        ${accepted ? `<div class="lc-progress fl-settled">
+          <div class="lc-raise"><b class="num">${amount} ${q}</b><small>accepted</small></div>
+        </div>` : `<div class="lc-progress">
           <div class="lc-raise"><b class="num">${amount} ${q}</b><small>of ${max} ${q}</small><span>${pct(l.raised, l.hard)}</span></div>
           ${miniBar(l)}
-          <div class="lc-sub"><span class="${reached ? "good" : ""}">${reached ? icon("check") + " Minimum reached" : "Minimum"} · ${min} ${q}</span></div>
+          <div class="lc-sub"><span class="${reached ? "good" : ""}">${reached ? icon("check") : ""}Soft cap ${min} ${q}</span>
+          <span>${l.terms.fill ? "First come, first served" : "Pro rata"}</span></div>
+        </div>`}
+        <div class="fl-metrics">
+          ${cap ? `<div><span title="Estimated market cap at launch using the full supply">Starting cap</span><b>${cap}</b></div>` : ""}
+          <div><span>Venue</span><b class="fl-pool">${poolMark[l.venue] ? `<img src="${poolMark[l.venue]}" width="16" height="16" alt="">` : ""}${venue}</b></div>
         </div>
-        <div class="fl-terms">
-          ${cap ? `<span class="fl-cap"><span title="Estimated starting market cap using the full token supply">Starting cap</span><b>${cap}</b></span>` : ""}
-          ${active ? `<span class="fl-price"><span>${pump?"Est. average price":"Token price"}</span><b>≈ ${range}</b></span>` : ""}
-          <span class="fl-method"><span>Allocation</span><b>${l.terms.fill ? "First come, first served" : "Proportional split"}</b></span>
-          ${l.walletCap ? `<span class="fl-limit"><span>Wallet limit</span><b>${l.walletCapBps ? capRate(l.walletCapBps) + "% · " : ""}${fmt(l.walletCap, qd, qd)} ${q}</b></span>` : ""}
-        </div>
-        ${l.protocol ? `<div class="lc-proto"><b>Protocol allocation</b> · ${esc(protoWords(l, qd, q).join("; "))}.</div>` : ""}${lpBanner(l, true)}
         <div class="lc-foot">
-          <span class="fl-pool">${poolMark[l.venue] ? `<img src="${poolMark[l.venue]}" width="17" height="17" alt="">` : ""}${venue}</span>
-          <span class="${l.terms.lpLock === 1 ? "bad" : ""}">${pump?"Bonding curve":lpWord(l)}</span>
+          ${creatorLabel(l)}
+          ${!archived && !pump && l.terms.lpLock===1 ? '<span class="bad">LP unlocked</span>' : ""}
           <span data-build="${esc(c)}/${esc(r.program)}" class="${cw[1]}" title="Fair Launch program status">${esc(buildLabel(cw))}</span>
         </div>
-        <span class="fl-open-link">${p==="claim" && !isTest(c) && !pump ? "View token" : "View launch"} ${icon("arrow")}</span>
-      </a>${followTools(r, c, saved)}</article>`;
+        <span class="fl-open-link">${showToken ? "View token" : "View launch"} ${icon("arrow")}</span>
+      </a>
+      ${followTools(r, c, saved, false, warning+info)}
+    </article>`;
   }
 
   let net = null, search = "", stage = "", guideOpen = false, order = "schedule";
   let layout = store.one("launch.layout") === "list" ? "list" : "grid";
   const phases = [
-    ["open", "Live now", "Contributions are open. Everyone pays the same final price."],
-    ["notice", "Starting soon", "Review the terms before contributions open."],
+    ["open", "Live now"],
+    ["notice", "Starting soon"],
     ["filled", "Filled", "Deposits are closed. Launches can settle from the announced close."],
     ["finalize", "Ready to launch", "The minimum was reached. Anyone can settle the sale."],
     ["refund", "Refunding", "Contributors can request a refund of their credited balance."],
-    ["claim", "Launched", "The sale has settled. Contributors can claim their tokens."],
+    ["claim", "Launched"],
     ["reclaimed", "Cancelled", "The creator reclaimed the supply."],
   ];
-  const stages = { "": "All", open: "Live", notice: "Upcoming", filled: "Filled", finalize: "Ready", ended: "Ended", following: "Following" };
-  const inStage = (phase, key) => !key || (key === "ended" ? ["refund", "claim", "reclaimed"].includes(phase) : phase === key);
-  const listHead = () => `<div class="hero hero-launch fair-hero">
-      ${launchScene}
-      <h1>Fair Launches</h1>
-      <p>One final price for everyone who contributes.</p>
-      <div class="hero-links">
-        ${clusters().length ? `<a class="primary" href="${B}/new${B && clusters().length>1 && net ? `/${esc(net)}` : ""}">${icon("plus")}${createTitle}</a>` : ""}
+  const stages = { "": "Explore", open: "Live", notice: "Upcoming", filled: "Filled", finalize: "Ready", claim: "Launched", archive: "Unfilled", following: "Following" };
+  const inStage = (phase, key) => {
+    const archived = phase === "refund" || phase === "reclaimed";
+    return key === "archive" ? archived : !key ? !archived : phase === key;
+  };
+  const createPath = () => `${B}/new${B && clusters().length > 1 && net ? "/" + esc(net) : ""}`;
+  const listHead = () => `<div class="fair-hero">
+      <div class="fl-heading">
+        <h1>Fair Launches</h1>
         <button type="button" id="lGuideToggle" aria-controls="lGuide" aria-expanded="${guideOpen}">How it works ${icon("down")}</button>
-        ${clusters().length ? `<a class="ec-jump" href="${B}/new${B && clusters().length>1 && net ? `/${esc(net)}` : ""}#price">Preview pricing ${icon("arrow")}</a>` : ""}
       </div>
+      ${clusters().length ? `<section id="lCollect" aria-label="Claims and refunds"></section>
+        <a class="primary" href="${createPath()}">${icon("plus")}${createTitle}</a>` : ""}
     </div>
     <div class="launch-guide card panel" id="lGuide"${guideOpen ? "" : " hidden"}>
       ${howHtml(net || clusters()[0]?.cluster || "mainnet-beta")}
-      <p class="note"><a href="${B}/check">What is checked →</a> A code check cannot tell you what a token will be worth.</p>
+      <p class="note">${clusters().length ? `<a href="${createPath()}#price">Preview pricing →</a> · ` : ""}<a href="${B}/check">What is checked →</a> A code check cannot tell you what a token will be worth.</p>
     </div>`;
   // Only directly checked sales reach the wallet panel. Use the connected
   // wallet's receipts, never wallet addresses from the public index.
@@ -620,7 +662,8 @@ export function launchPage(x) {
       </div>${detail ? html : ""}`;
     };
     if (!w) {
-      draw('<p>Check the wallet you contributed with.</p><button type="button" class="smallbtn" id="lCollectConnect">Connect wallet</button>');
+      box.classList.remove("has-receipts");
+      box.innerHTML=`<button type="button" id="lCollectConnect" title="Connect your wallet to check your claims and refunds">${icon("wallet")}Claims &amp; refunds</button>`;
       $("lCollectConnect").onclick=askWallet;
       return;
     }
@@ -683,7 +726,7 @@ export function launchPage(x) {
     if (!cs.includes(net)) net = cs[0] || null;
     const tabs = cs.length > 1 ? `<div class="seg networks" role="group" aria-label="Fair Launch network">${cs.map((k) => `<button type="button" data-net="${esc(k)}" aria-pressed="${k === net}">${isTest(k) ? "Devnet · test tokens" : "Mainnet · real funds"}</button>`).join("")}</div>` : "";
     $("launch").innerHTML = `${listHead()}${!net ? notDeployed() : `
-      <section id="lCollect" class="card" aria-labelledby="lCollectTitle"></section>
+
       <div id="lbrowse" class="presale-tools">
         <div class="phases" role="group" aria-label="Fair Launch phase" id="lPhases"></div>
         <div class="fl-controls">
@@ -743,6 +786,7 @@ export function launchPage(x) {
   function renderResults() {
     const out = $("lResults");
     if (!out) return;
+    const restoreFocus = beforeSaleRefresh(out);
     void showCollection();
     const group = browseGroup(net);
     const all = (group?.items || []).map((r) => ({ r, p: LV.phase(r.l, nowOn(net)) }));
@@ -751,6 +795,7 @@ export function launchPage(x) {
     const matches = all.filter(({ r }) => searchMatches(r, q));
     const includes = ({ p, r }, key) => key === "following" ? saved.has(r.address) : inStage(p, key);
     const shown = matches.filter(row => includes(row, stage));
+    const archivedOnly = !stage && !shown.length && matches.some(row=>includes(row,"archive"));
     const filters = $("lPhases");
     if (!filters.children.length) filters.innerHTML = Object.entries(stages).map(([key, title]) => `<button type="button" data-stage="${key}">${key === "following" ? icon("star") : ""}<span class="phase-name">${title}</span><span class="phase-total"></span></button>`).join("");
     filters.hidden = !all.length;
@@ -764,7 +809,7 @@ export function launchPage(x) {
     // Keep the next deadline in its own phase. Compare percentages with
     // integer cross-products so different quote tokens and decimals are comparable.
     const section = ([key, title, note]) => {
-      const field = key === "open" || key === "filled" ? "end" : key === "finalize" ? "deadline" : "start";
+      const field = key === "claim" ? "opened" : key === "open" || key === "filled" ? "end" : key === "finalize" ? "deadline" : "start";
       const dir = ["claim", "refund", "reclaimed"].includes(key) ? -1 : 1;
       const xs = shown.filter(({ p }) => p === key).sort((a, b) => {
         const left = a.r.l, right = b.r.l;
@@ -776,9 +821,8 @@ export function launchPage(x) {
         return dir * (left[field] - right[field]) || a.r.address.localeCompare(b.r.address);
       });
       if (!xs.length) return "";
-      const showNext = !stage && !q && order === "schedule" && (key === "open" || key === "notice");
-      return `<section class="sec sales${xs.length===1 ? " solo" : ""}" aria-label="${title}"><h2>${title} <small>${xs.length}</small></h2><p class="lnote">${note}</p>
-        <div class="lgrid">${xs.map(({ r }, i) => card(r, net, saved, showNext && !i)).join("")}</div></section>`;
+      return `<section class="sec sales" data-group="${key}" aria-label="${title}"><h2>${title} <small>${xs.length}</small></h2>${note ? `<p class="lnote">${note}</p>` : ""}
+        <div class="lgrid">${xs.map(({r}) => card(r,net,saved)).join("")}</div></section>`;
     };
     const unread = group?.unread?.length || 0;
     const errors = (live || []).filter((k) => !k.programs.length).map((k) => `<div class="msg warn">${k.unread ? "Could not check programs" : "No launch programs deployed"} on ${esc(clusterName(k.cluster))}. Results exclude this network.</div>`).join("")
@@ -802,11 +846,18 @@ export function launchPage(x) {
     out.innerHTML = warning + errors + (group.error || (!all.length && unread)
       ? empty("Couldn’t load the Fair Launches", "Try again or open a Fair Launch by its address.", '<button type="button" class="linkbtn" id="lRetry">Try again</button>')
       : shown.length ? phases.map(section).join("")
+      : archivedOnly ? empty(q ? "Matches in Unfilled" : "No current or launched sales", "These sales were cancelled or closed without launching.", '<button type="button" class="linkbtn" id="lShowArchive">Show unfilled sales</button>')
       : stage === "following" && !q ? empty("No Fair Launches followed yet", "Select the star on a launch to save it here on this device.", clear)
       : q || stage ? empty("No matching Fair Launches", exact ? "Press Enter to check this address directly." : "Try a different name, symbol or phase.", clear)
       : empty(`No Fair Launches on ${esc(clusterName(net))} yet`, "New Fair Launches appear here when their creators announce them on Solana.", `<button type="button" class="linkbtn" id="lLearn">How Fair Launches work</button>`));
     if(!group.preview)hydrateBadges(out);
     wireTools(out, group.items, net);
+    restoreFocus();
+    if ($("lShowArchive")) $("lShowArchive").onclick = () => {
+      const button = filters.querySelector('[data-stage="archive"]');
+      button.click();
+      button.focus({preventScroll:true});
+    };
     if ($("lLearn")) $("lLearn").onclick = () => { if (!guideOpen) $("lGuideToggle").click(); $("lGuideToggle").focus(); $("lGuide").scrollIntoView({ block: "nearest" }); };
     if ($("lReset")) $("lReset").onclick = () => { stage = search = $("lFind").q.value = ""; $("lFind").q.focus(); renderResults(); };
     if ($("lRetry")) $("lRetry").onclick = (e) => runButton(e.currentTarget, async () => { await loadList(); if ($("lResults") === out) renderResults(); });
@@ -982,6 +1033,7 @@ export function launchPage(x) {
     const group = groupFor(c);
     const records = (group?.items || []).filter(r => String(r.l.launcher) === wallet)
       .sort((a, b) => b.l.announced - a.l.announced);
+    const restoreFocus=beforeSaleRefresh($("launch"));
     const phases = records.map(r => LV.phase(r.l, nowOn(c)));
     const count = (...selected) => phases.filter(p => selected.includes(p)).length;
     const incomplete = group?.error || group?.unread?.length;
@@ -1009,6 +1061,7 @@ export function launchPage(x) {
     if ($("creatorRetry")) $("creatorRetry").onclick = () => show(x.route()[1], true);
     hydrateBadges($("launch"));
     wireTools($("launch"), records, c);
+    restoreFocus();
   }
 
   // ------------------------------------------------------------------ one launch

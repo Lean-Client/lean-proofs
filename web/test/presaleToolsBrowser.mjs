@@ -28,8 +28,9 @@ const make = (name,symbol,token,start,state,launcher) => addLaunch(world, {
 });
 const live = make("live","ALTO","Alto",now-500,1,creator);
 const upcoming = make("soon","Alto","New Alto",now+86400,1,addr("another"));
-const cancelled = make("ended","OTHER","Alto",now-400000,3,creator);
-// Reverse schedule order in the feed to check that featured cards are sorted.
+// A hidden sale still participates in the mint comparison and creator history.
+const cancelled = make("ended","OTHER","Alto",now-400000,L.RECLAIMED,creator);
+// Reverse schedule order in the feed to check that upcoming cards are sorted.
 const later = make("later","FRSH","Fresh",now+172800,1,addr("later"));
 const ids = [later.launch,live.launch,upcoming.launch,cancelled.launch];
 // Only the collection scenario exposes these accounts in discovery. Include
@@ -62,7 +63,7 @@ const pending=addLaunch(world,{name:"full",launcher:creator,program:scheduled.am
   usdc,net,token:{name:"Pending",symbol:"PEND",decimals:6},
   receipts:[{contributor:user,amount:10000000n}],
   l:{announced:now-150000,start:now-500,end:now+10000,deadline:now+182800,state:1,
-    soft:5000000n,hard:10000000n,raised:10000000n,poolBps:9500,venue:1,terms:{fill:1},
+    soft:5000000n,hard:10000000n,raised:10000000n,poolBps:9500,venue:1,terms:{fill:1,lpLock:1,lpDest:creator},
     table:[{kind:1,amount:100000000000n},{kind:2,amount:95000000000n}]}});
 const scheduledSale=(name,venue,program,raised,end)=>addLaunch(world,{
   name,launcher:creator,program,usdc,net,token:{name,symbol:name.slice(0,4),decimals:6},
@@ -179,7 +180,7 @@ const css = (await build({...bundle,entryPoints:["src/ui.css"], loader:{".svg":"
 const browser = await chromium.launch({args:["--disable-dev-shm-usage"]});
 try {
   for (const [width,base] of [[320,"/presales"],[375,""],[768,"/presales"],[1024,"/presales"],[1344,"/presales"]]) {
-    const tab = await browser.newPage({viewport:{width,height:920}, serviceWorkers:"block", acceptDownloads:true});
+    const tab = await browser.newPage({viewport:{width,height:920}, serviceWorkers:"block", acceptDownloads:true, hasTouch:width===375});
     tab.setDefaultTimeout(4500);
     const errors=[];
     tab.on("pageerror",e=>errors.push(e.message));
@@ -237,27 +238,111 @@ try {
       assert.equal(await tab.evaluate(()=>document.documentElement.scrollWidth),width,label+" overflows horizontally");
       if(process.env.PRESALE_SHOTS)await tab.screenshot({path:root+"test/presale-"+label+"-"+width+".png"});
     };
+    const saleLink = sale => tab.locator(`.lcard[href="${base}/${sale.launch}"]`);
+    const phase = key => tab.locator(`[data-stage="${key}"]`);
+    const tile = key => tab.locator(`.sale-tile[data-phase="${key}"]`);
+    const warningButtons = tab.locator(".sale-tile button[data-sale-warning]");
+    const defaultSales = async () => {
+      assert.equal(await tab.locator(".lcard").count(),3);
+      assert.equal(await saleLink(cancelled).count(),0);
+      assert.equal(await tab.locator(".lcard").evaluateAll(cards=>new Set(cards.map(a=>a.href)).size),3);
+      assert.equal(await phase("").getAttribute("aria-pressed"),"true");
+      assert.equal(await phase("").locator(".phase-total").textContent(),"3");
+      assert.equal(await phase("archive").getAttribute("aria-pressed"),"false");
+      assert.equal(await phase("archive").locator(".phase-total").textContent(),"1");
+      assert.equal(await warningButtons.count(),2,"Two visible launches share a ticker");
+    };
     await go("/");
-    assert.equal(await tab.locator(".lcard").count(),4);
+    await defaultSales();
     assert.equal(await tab.innerText(".fair-hero h1"), "Fair Launches");
     assert.match(await tab.innerText(".fair-hero .primary"),/Create a Fair Launch/);
-    assert.equal(await tab.locator(".fl-feature").count(),2);
-    assert((await tab.locator(".fl-open .lcard").getAttribute("href")).includes(live.launch));
-    assert((await tab.locator(".fl-notice .lcard").getAttribute("href")).includes(upcoming.launch));
-    assert.match(await tab.innerText(".fl-open .fl-terms"), /0\.00005 – 0\.0001 SOL/);
-    assert.match(await tab.innerText(".fl-notice .fl-terms"), /Proportional split/);
-    assert.equal(await tab.locator(".lcard").evaluateAll(cards=>new Set(cards.map(a=>a.href)).size),4);
-    assert.equal(await tab.locator(".mint-caution").count(),3);
-    await tab.waitForFunction(()=>document.querySelector(".fl-open .fl-fdv")?.textContent==="≈ $975 – $1,950");
+    assert((await tile("open").locator(".lcard").getAttribute("href")).includes(live.launch));
+    assert((await tile("notice").first().locator(".lcard").getAttribute("href")).includes(upcoming.launch));
+    assert.match(await tile("open").locator(".fl-terms").textContent(), /0\.00005 – 0\.0001 SOL/);
+    assert.match(await tile("notice").first().locator(".fl-terms").textContent(), /Proportional split/);
+    await tab.waitForFunction(()=>document.querySelector('.sale-tile[data-phase="open"] .fl-fdv')?.textContent==="≈ $975 – $1,950");
     assert.equal(fxCalls,1,"All listing cards share a price request");
     assert.equal(await tab.locator(".lcard .fl-fdv").count(),3,"Cancelled sales have no opening cap");
     await fit("list");
+    const warning = tile("open").locator("button[data-sale-warning]");
+    const info = tile("open").locator("button[data-sale-info]");
+    const panelFor = async button => {
+      const id = await button.getAttribute("aria-controls");
+      assert(id);
+      const panel = tab.locator(`[id="${id}"]`);
+      assert.equal(await panel.count(),1,"Each disclosure targets one panel");
+      return panel;
+    };
+    const disclosure = async (button, panel, open) => {
+      await panel.waitFor({state:open?"visible":"hidden"});
+      assert.equal(await button.getAttribute("aria-expanded"),String(open));
+      if (open) {
+        const box = await panel.boundingBox();
+        assert(box.x >= -1 && box.x + box.width <= width + 1,"Panel extends past a screen edge");
+        assert(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1),"Panel contents overflow");
+      }
+    };
+    const warningPanel = await panelFor(warning), infoPanel = await panelFor(info);
+    await disclosure(warning,warningPanel,false);
+    await disclosure(info,infoPanel,false);
+    assert.equal(await tab.locator(".lcard button").count(),0,"No nested controls inside sale links");
+    const board = tab.url();
+    if (width===375) {
+      await warning.tap();
+      await disclosure(warning,warningPanel,true);
+      await warning.tap();
+      await disclosure(warning,warningPanel,false);
+    } else {
+      await warning.hover();
+      await disclosure(warning,warningPanel,true);
+      await tab.mouse.move(1,1);
+      await disclosure(warning,warningPanel,false);
+    }
+    // Navigate by keyboard after the mouse/touch interaction so :focus-visible applies.
+    await warning.focus();
+    await tab.keyboard.press("Shift+Tab");
+    await tab.keyboard.press("Tab");
+    assert(await warning.evaluate(el=>el===document.activeElement));
+    await disclosure(warning,warningPanel,true);
+    await tab.keyboard.press("Enter");
+    await disclosure(warning,warningPanel,true);
+    assert.match(await warningPanel.innerText(),/ticker/i);
+    assert.match(await warningPanel.innerText(),/name/i,"Compare with a cancelled launch even when it is hidden");
+    await fit("mint warning");
+    await tab.keyboard.press("Escape");
+    await disclosure(warning,warningPanel,false);
+    assert(await warning.evaluate(el=>el===document.activeElement),"Escape leaves focus on the trigger");
+    await info.click();
+    await disclosure(info,infoPanel,true);
+    assert.match(await infoPanel.innerText(),/Proportional split/);
+    await fit("terms");
+    await tab.locator("#lFind input").click();
+    await disclosure(info,infoPanel,false);
+    assert.equal(tab.url(),board,"Reading a warning or terms must not open the sale");
+    await tab.fill("#lFind input",cancelled.mint);
+    assert.equal(await tab.locator(".lcard").count(),0);
+    await tab.click("#lShowArchive");
+    assert.equal(await tab.inputValue("#lFind input"),cancelled.mint);
+    assert.equal(await phase("archive").getAttribute("aria-pressed"),"true");
+    assert(await saleLink(cancelled).isVisible());
+    assert.equal(await tile("reclaimed").locator(".fl-fdv").count(),0);
+    await tab.fill("#lFind input","");
+    const followCancelled=tab.locator(`[data-follow="${cancelled.launch}"]`);
+    await followCancelled.click();
+    await phase("following").click();
+    assert(await saleLink(cancelled).isVisible(),"Following keeps saved sales after cancellation");
+    await followCancelled.click();
+    await phase("").click();
+    await defaultSales();
     const view=mode=>tab.locator('[data-layout="'+mode+'"]');
     await view("list").click();
     assert.equal(await view("list").getAttribute("aria-pressed"),"true");
     assert.equal(await tab.locator("#lResults").getAttribute("data-density"),"list");
-    assert.equal(await tab.locator(".lcard").count(),4);
-    assert.equal(await tab.locator(".mint-caution").count(),3,"Compact view preserves mint warnings");
+    await defaultSales();
+    await warning.click();
+    await disclosure(warning,warningPanel,true);
+    await warning.click();
+    await disclosure(warning,warningPanel,false);
     await fit("compact");
     await go("/");
     assert.equal(await view("list").getAttribute("aria-pressed"),"true","Remember the selected layout");
@@ -269,8 +354,7 @@ try {
       await tab.evaluate(()=>sessionStorage.setItem("feed","hold"));
       await tab.goto(origin+base+"/",{waitUntil:"commit"});
       await tab.waitForSelector("[data-preview-loading]");
-      assert.equal(await tab.locator(".lcard").count(),4);
-      assert.equal(await tab.locator(".mint-caution").count(),3);
+      await defaultSales();
       assert.equal(await tab.locator(".lc-foot .good[data-build]").count(),0);
       assert.equal(await tab.evaluate(()=>window.scanCount),0);
       await fit("browse preview");
@@ -283,26 +367,35 @@ try {
       assert.equal(await tab.inputValue("#lFind input"),live.mint);
       assert(await tab.locator("#lFind input").evaluate(el=>el===document.activeElement));
       assert.equal(await tab.evaluate(()=>window.scanCount),0);
+      // Replacing a snapshot must keep a pinned warning on that exact sale.
+      await tab.goto(origin+base+"/",{waitUntil:"commit"});
+      await tab.waitForSelector("[data-preview-loading]");
+      await warning.click();
+      await disclosure(warning,warningPanel,true);
+      await tab.evaluate(()=>window.releaseLive());
+      await tab.waitForSelector('body[data-ready="1"]');
+      await disclosure(warning,warningPanel,true);
+      assert(await warning.evaluate(el=>el===document.activeElement));
+      await tab.keyboard.press("Escape");
+      await disclosure(warning,warningPanel,false);
       await tab.evaluate(()=>sessionStorage.setItem("feed","failed"));
       await go("/");
-      assert.equal(await tab.locator(".lcard").count(),4);
+      await defaultSales();
       assert.match(await tab.innerText("#lResults"),/Live checks were unavailable/);
       assert.equal(await tab.locator(".lc-foot .good[data-build]").count(),0);
       for(const mode of ["stale","wrong","outage"]){
         await tab.evaluate(key=>sessionStorage.setItem("feed",key),mode);
         await go("/");
-        assert.equal(await tab.locator(".lcard").count(),4);
+        await defaultSales();
         assert.equal(await tab.evaluate(()=>window.scanCount),1);
       }
       await tab.evaluate(()=>sessionStorage.removeItem("feed"));
       await go("/");
     }
     await tab.click('[data-stage="open"]');
-    assert.equal(await tab.locator(".fl-feature").count(),0);
     assert.equal(await tab.locator(".lcard").count(),1);
     assert((await tab.locator(".lcard").getAttribute("href")).includes(live.launch));
     await tab.click('[data-stage="notice"]');
-    assert.equal(await tab.locator(".fl-feature").count(),0);
     assert.equal(await tab.locator(".lcard").count(),2);
     const firstLink=()=>tab.locator(".lcard").first().getAttribute("href");
     assert((await firstLink()).includes(upcoming.launch));
@@ -315,7 +408,7 @@ try {
     assert((await tab.locator(".lcard").getAttribute("href")).includes(later.launch));
     await tab.fill("#lFind input","");
     await tab.click('[data-stage=""]');
-    assert.equal(await tab.locator(".fl-feature").count(),2);
+    await defaultSales();
     await tab.locator('[data-follow="'+upcoming.launch+'"]').click();
     assert.equal(await tab.innerText('[data-stage="following"] .phase-total'),"1");
     await tab.locator('[data-stage="following"]').click();
@@ -414,6 +507,7 @@ try {
     await tab.locator(".sale-tools a").first().click();
     await tab.waitForSelector(".creator-counts");
     assert.equal(await tab.locator(".lcard").count(),2);
+    assert(await saleLink(cancelled).isVisible(),"Creator history still includes cancelled launches");
     assert.equal(await tab.locator(".creator-counts b").last().innerText(),"1");
     await fit("creator");
     if (width===375) {
@@ -434,11 +528,27 @@ try {
       await go("/");
       const rows=tab.locator("#lCollect .collect-row");
       assert.equal(await rows.count(),0);
-      assert.equal(await tab.locator(`.lcard[href="https://leanclient.app/?t=${completed.mint}#token"]`).count(),1);
-      assert.equal(await tab.locator(`.lcard[href="${base}/${missed.launch}"]`).count(),1);
+      const tokenPage = tab.locator(`.lcard[href="https://leanclient.app/?t=${completed.mint}#token"]`);
+      assert(await tokenPage.isVisible());
+      assert.match(await tokenPage.innerText(), /10 SOL\s*accepted/, "Settled sales display accepted funds");
+      assert.doesNotMatch(await tokenPage.innerText(), /20 SOL/, "Excess is not counted as raised");
+      assert.equal(await saleLink(missed).count(),0);
+      assert.equal(await saleLink(cancelled).count(),0);
+      assert.equal(await phase("archive").locator(".phase-total").textContent(),"2");
+      await phase("archive").click();
+      assert.equal(await tab.locator(".lcard").count(),2);
+      assert(await saleLink(missed).isVisible());
+      assert(await saleLink(cancelled).isVisible());
+      assert.equal(await tokenPage.count(),0);
+      await fit("unfilled");
+      await phase("claim").click();
+      assert.equal(await tab.locator(".lcard").count(),1);
+      assert(await tokenPage.isVisible());
+      await phase("").click();
       await tab.click("#lCollectConnect");
       await rows.first().waitFor();
       assert.equal(await rows.count(),2);
+      assert.equal(await saleLink(missed).count(),0,"Connecting to claim does not change the discovery filter");
       await fit("claims and refunds");
       for (const [sale,action,expected] of [[completed,"claim",/5,000 POOL \+ 0\.5 SOL/],[missed,"refund",/2 SOL/]]) {
         const path="/"+sale.launch+"?collect=1";
@@ -593,7 +703,14 @@ try {
     assert.match(await tab.innerText(".lcard"),/Launch from/);
     await tab.waitForFunction(()=>document.querySelector(".lcard .fl-fdv")?.textContent==="≈ $19.11");
     await fit("filledList");
+    const unlocked = tile("filled").locator("button[data-sale-warning]");
+    const lpWarning = await panelFor(unlocked);
+    await disclosure(unlocked,lpWarning,false);
+    await unlocked.click();
+    await disclosure(unlocked,lpWarning,true);
+    assert.match(await lpWarning.innerText(),/withdraw|unlocked/i);
     await go("/"+pending.launch);
+    assert.match(await tab.innerText("#launch"),/withdraw the pool's liquidity/);
     assert.match(await tab.innerText(".you"),/Deposits have stopped/);
     assert.match(await tab.innerText("#ecStatus"),/scheduled close/);
     for (const action of ["#lContribute","#lFinalize","#lPrepare","#lPreviewAmount","#ecSoft"]) {
@@ -692,7 +809,7 @@ try {
     await tab.evaluate(p=>sessionStorage.setItem("unavailable",p),scheduled.capped.damm.program);
     await go("/");
     assert.match(await tab.innerText("#lResults"),/list may be incomplete/);
-    assert.equal(await tab.locator(".lcard").count(),7);
+    assert.equal(await tab.locator(".lcard").count(),6);
     await tab.evaluate(()=>{sessionStorage.setItem("native","yes");sessionStorage.removeItem("unavailable");});
     const nativeDraft={...draft,v:4,venue:4,lp:0,qOnly:false};
     await go("/new#draft="+Buffer.from(JSON.stringify(nativeDraft)).toString("base64url"));
@@ -955,7 +1072,7 @@ try {
       }
     }
     assert.deepEqual(errors,[]);
-    console.log(width+"px passed Fair Launch discovery, watch, alarm, duplicate mint, buyer forecast, creator history, draft resume, read-only proof links, launch economics, scheduled USDC limits, sellout and native AMM v2 settlement");
+    console.log(width+"px passed Fair Launch discovery, unfilled filters, warning disclosures, watch, alarm, duplicate mint, buyer forecast, creator history, draft resume, read-only proof links, launch economics, scheduled USDC limits, sellout and native AMM v2 settlement");
     await tab.close();
   }
 } finally { await browser.close(); }

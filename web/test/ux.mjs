@@ -266,6 +266,8 @@ try {
     await fit(p);
     console.log(`ok    ${width}: wizard focus, incomplete review, late responses and agent prompt`);
     await p.goto(launch);
+    await p.click("#lGuideToggle");
+    await visible("#lGuide");
     await p.click('a[href="/new#price"]');
     await visible("#pricePreview");
     assert.match(await p.innerText("#pricePreview"),/Example caps/);
