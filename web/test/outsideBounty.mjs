@@ -22,6 +22,21 @@ check("the code is the ELF cut to its own length (its section headers end in zer
 
 let ps = await checkPrograms(read.finalized, R17.programs);
 check("five programs read: no upgrade authority, and these fixture builds differ from the certified hashes", ps.length === 5 && ps.every((p) => p.frozen && p.match === false && p.size > 0));
+const mixed = { ...R17, programs: R17.programs.slice(0, 3).map((p, i) => ({ ...p,
+  certified_sha256: [ps[0].sha256Live, ps[1].sha256SolanaVerify, p.certified_sha256][i] })) };
+const results = await checkPrograms(read.finalized, mixed.programs);
+const mixedPage = pageHtml({ round: mixed, ps: results });
+const blocks = [...mixedPage.matchAll(/<pre class="ob-pre">([^<]+)<\/pre>/g)].map((m) => m[1]);
+check("mixed conventions show the matching method and the correct mainnet replay command for each program",
+  /match · full ELF/.test(mixedPage) && /match · solana-verify/.test(mixedPage) && blocks.length === 3 &&
+  blocks.every((block, i) => block.includes(mixed.programs[i].address) && block.includes(mixed.programs[i].certified_sha256)) &&
+  blocks[0].includes(`head -c ${ps[0].size} `) && !blocks[0].includes("get-executable-hash") &&
+  blocks[1].includes("solana-verify get-executable-hash") && !blocks[1].includes("sha256sum"));
+check("a mismatch shows both deployed hashes and both replay commands",
+  mixedPage.includes(`title="${ps[2].sha256Live}"`) && mixedPage.includes(`title="${ps[2].sha256SolanaVerify}"`) &&
+  blocks[2]?.includes("get-executable-hash") && blocks[2].includes("sha256sum"));
+const legacy = pageHtml({ round: mixed, ps: [{ ...results[0], hashConvention: undefined, sha256SolanaVerify: undefined }] });
+check("older match records still use the complete ELF", legacy.includes("match · full ELF") && legacy.includes(`head -c ${ps[0].size} `));
 setProgram(w, R17.programs[4].address, { so, authority: X.depositor });
 ps = await checkPrograms(read.finalized, R17.programs);
 check("an upgrade authority is shown as held", ps[4].frozen === false && ps[4].authority === X.depositor && /held by/.test(pageHtml({ round: R17, entry: null, live: null, ps })));

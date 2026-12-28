@@ -773,6 +773,26 @@ const msg = {jsonrpc:"2.0",id:1,method:"tools/list"};
 const served=(await http(msg)).body.result.tools.map(t=>t.name);
 assert.equal(served.length,13);
 assert.deepEqual(served.slice(10),["register_bounty_round","get_bounty_round","list_bounty_rounds"]);
+{
+  // The proof-specific MCP also serves old stored checks without the new fields.
+  const saved = globalThis.fetch, full = "01".repeat(32), trimmed = "02".repeat(32);
+  const legacy = { name:"Original", address:market, match:true, sha256:full, sha256Live:full };
+  globalThis.fetch = async () => Response.json({listed:true, id:"test-round", check:{ok:true, programs:[
+    legacy,
+    {...legacy, name:"Docker", address:config, sha256:trimmed, sha256SolanaVerify:trimmed, hashConvention:"solana-verify"}
+  ]}});
+  try {
+    const result = await http({...msg,method:"tools/call",params:{name:"get_bounty_round",arguments:{id:"test-round"}}});
+    const [old, docker] = result.body.result.structuredContent.check.programs;
+    assert.equal(old.hash_convention,"elf");
+    assert.equal(old.solana_verify_sha256,null);
+    assert.equal(docker.hash_convention,"solana-verify");
+    assert.equal(docker.deployed_sha256,full);
+    assert.equal(docker.solana_verify_sha256,trimmed);
+    assert.equal(docker.certified_sha256,trimmed);
+    assert.equal(docker.match,true);
+  } finally { globalThis.fetch = saved; }
+}
 assert.equal((await http(msg,{origin:"https://launch.leanclient.app"})).s,403);
 assert.equal((await http(msg,{},"GET")).s,405);
 assert.equal((await http(msg,{"content-type":"text/plain"})).s,415);

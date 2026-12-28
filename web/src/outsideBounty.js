@@ -103,15 +103,39 @@ export function cardHtml(c, mention = false) {
 }
 
 const yes = (ok, y, n) => `<b class="${ok ? "good" : "bad"}">${ok ? y : n}</b>`;
+// Before dual-hash checks, a match always meant the full ELF.
+const matchedHash = (p) => p?.match ? (p.hashConvention === "solana-verify" ? "solana-verify" : "full ELF") : null;
+function hashHtml(p) {
+  const line = (name, hash) => `<br><small class="note">${name} <code title="${esc(hash)}">${esc(hash.slice(0, 16))}…</code></small>`;
+  const verdict = p.sha256Live ? yes(p.match, `match · ${matchedHash(p)}`, "differs") : `<b class="bad">${esc(p.problem || "not read")}</b>`;
+  return verdict + line("Certified", p.sha256) + (p.sha256Live && !p.match ? line("Full ELF", p.sha256Live)
+    + (p.sha256SolanaVerify ? line("solana-verify", p.sha256SolanaVerify) : "") : "");
+}
 function programsHtml(round, ps, err) {
   if (err) return `<div class="msg bad">${esc(err)}</div>`;
   if (!ps) return `<div class="note">Reading the ${round.programs.length} program${round.programs.length === 1 ? "" : "s"} from two nodes…</div>`;
   return `<div class="ob-scroll"><table class="t"><thead><tr><th>program</th><th>upgrade authority</th><th>bytes vs certified hash</th><th class="hide-s">size</th></tr></thead><tbody>${ps.map((p) => `<tr>
     <td><b>${esc(p.name)}</b><br>${acct(p.address)} <a href="/p/${esc(p.address)}"><small>page</small></a></td>
     <td>${p.problem && p.authority === undefined ? `<b class="bad">${esc(p.problem)}</b>` : yes(p.frozen, "none (burned)", `held by ${short(p.authority || "")}`)}</td>
-    <td>${p.sha256Live ? yes(p.match, "match", "differs") : `<b class="bad">${esc(p.problem || "not read")}</b>`}<br><small class="note"><code title="${esc(p.sha256)}">${esc(p.sha256.slice(0, 16))}…</code> certified${p.sha256Live && !p.match ? `, <code title="${p.sha256Live}">${p.sha256Live.slice(0, 16)}…</code> on chain` : ""}</small></td>
+    <td>${hashHtml(p)}</td>
     <td class="hide-s">${p.size ? `${p.size.toLocaleString("en-US")} bytes<br><small class="note">deployed at slot ${Number(p.slot).toLocaleString("en-US")}</small>` : "–"}</td></tr>`).join("")}</tbody></table></div>
-    <p class="note">Checked in this browser just now (${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC): each program account names its program data; the program data's upgrade authority is read, and the bytes after its 45-byte header, cut to the ELF's own length (the rest must be zeros), are hashed with SHA-256 and compared with the certified hash in the round.</p>`;
+    <p class="note">Your browser checked these programs at ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC. It compares each certified SHA-256 with both the full ELF and the <code>solana-verify</code> hash, which omits trailing zero bytes. Only zero padding may follow the ELF.</p>`;
+}
+
+function replayHtml(round, ps) {
+  return round.programs.map(({ name, address, certified_sha256 }, i) => {
+    const p = ps?.find((item) => item.address === address), method = matchedHash(p);
+    if (!M.isKey(address) || !/^[0-9a-f]{64}$/.test(certified_sha256)) return "";
+    const file = `deployed-${address.slice(0, 8)}.so`;
+    const commands = [`solana program show -um ${address}    # Expect no upgrade authority`,
+      `solana program dump -um ${address} ${file}`];
+    if (method !== "solana-verify") commands.push(Number.isSafeInteger(p?.size) && p.size > 0
+      ? `head -c ${p.size} ${file} | sha256sum` : "# Full ELF size unavailable. Run sha256sum on the original build.");
+    if (method !== "full ELF") commands.push(`solana-verify get-executable-hash ${file}`);
+    commands.push(`# Certified SHA-256  ${certified_sha256}`);
+    return `<details class="file"${i === 0 ? " open" : ""}><summary>${esc(name)}${method ? ` · ${method}` : ""}</summary>
+      <pre class="ob-pre">${esc(commands.join("\n"))}</pre></details>`;
+  }).join("");
 }
 
 /** What Lean Client's server checked, and who listed the round. */
@@ -136,7 +160,6 @@ export function pageHtml(m) {
   const dep = !x || !s ? "" : s.deposits.length ? `<div class="ob-scroll"><table class="t"><thead><tr><th>pool</th><th>receipt</th><th>worth now</th><th class="hide-s">shares</th></tr></thead><tbody>
       ${s.deposits.map((d) => row([esc(d.pool.label), acct(d.receipt), usd(d.worth), `${(Number(d.shares) / 1e6).toLocaleString("en-US")}${d.pending ? ` · ${(Number(d.pending) / 1e6).toLocaleString("en-US")} asked out` : ""}`])).join("")}</tbody></table></div>`
     : `<p class="msg">${s.searched ? "No deposit by Lean Client is on chain yet." : "The search for receipts could not be made just now."}</p>`;
-  const first = round.programs[0].address;
   return `<a class="back" href="/bounties">← All bounties</a>
   <div class="bhead"><div class="row"><span class="chip">Outside bounty</span><span class="chip">Mainnet · real funds</span></div>
     <h1>${esc(round.name)}</h1>
@@ -166,16 +189,15 @@ export function pageHtml(m) {
     <p class="msg">${esc(leanLine(x, s))}${s?.lean ? ` · token account ${acct(s.lean.account)}` : ""}</p></div></div>` : ""}
 
   <div class="sec" id="programs"><h2>The programs</h2><div class="card panel">
-    <p>${x ? "These five programs are Toly's, built with lean-svm." : "These programs are the round's, not Lean Client's."} Two things are checked here, live: that the deployed bytes match the certified hashes, and that their upgrade keys are burned. Nothing more is claimed about them.</p>
+    <p>${x ? "Toly built these five programs with lean-svm. " : ""}We check whether each deployed program matches its certified hash and whether it has an upgrade authority.</p>
     ${programsHtml(round, ps, errs.programs)}
     ${x ? `<div class="msg warn">His proof ledger's latest entry (commit ${out(x.ledgerCommit, "9aa6ff6")}, 2026-12-26) says the certified-ELF theorems were deleted and that 8 ledger rows are now WEAKER or LOST. ${out(x.ledger, "The proof ledger")}</div>` : ""}</div></div>
 
   <div class="sec"><h2>Check it yourself</h2><div class="card panel">
-    <p>With the Solana CLI on mainnet, for each program address above:</p>
-    <pre class="ob-pre">solana program show -um ${esc(first)}    # Authority: none
-solana program dump -um ${esc(first)} program.so
-sha256sum program.so    # ${esc(round.programs[0].certified_sha256.slice(0, 8))}…, the certified hash</pre>
-    <p class="note">If a dump is longer than the ELF, cut it to the ELF's length (the end of its section headers), not at the last non-zero byte: programs can end with zero bytes of their own.${x ? ` The balances: open each account in an explorer, or read the markets' <code>insurance</code> (offset 368) and <code>buffer</code> (392) fields with Toly's <code>src/next/records.ts</code>. Lean Client's receipts: <code>getProgramAccounts</code> on the insurance program, size 128, <code>INSR</code> at 0 and ${short(x.depositor)} at 48.` : ""}</p></div></div>`;
+    <p>Choose a program and use the Solana CLI on mainnet. Compare the output with the certified SHA-256. Either convention can match.</p>
+    ${replayHtml(round, ps)}
+    <p class="note">For the full ELF, <code>head</code> keeps all bytes through the end of the section headers. Check that any remaining bytes are zero. You can also run <code>sha256sum</code> or <code>solana-verify get-executable-hash</code> directly on the <code>.so</code> from your Docker build.</p>
+    ${x ? `<p class="note">To check balances, open each account in an explorer or read the markets' <code>insurance</code> (offset 368) and <code>buffer</code> (392) fields with Toly's <code>src/next/records.ts</code>. Find Lean Client's receipts with <code>getProgramAccounts</code> on the insurance program, size 128, <code>INSR</code> at 0 and ${short(x.depositor)} at 48.</p>` : ""}</div></div>`;
 }
 
 const notFound = (id) => `<a class="back" href="/bounties">← All bounties</a><div class="bhead"><h1>No such round</h1></div><div class="card panel"><p>No bug bounty round is listed as <code>${esc(id)}</code>.</p></div>`;

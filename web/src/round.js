@@ -111,20 +111,25 @@ export const signText = (round, registrant) =>
 
 // ---------------------------------------------------------------- the checks
 
-/** A program-data account's bytes → { authority (null: none), slot, size, sha256, problem }. The code is the ELF after
- * the 45-byte header, cut to the ELF's own length (its section headers end it); what follows must be zeros. (Cutting
- * every trailing zero instead would cut the ELF's own last zeros: round 17's files end with 15 of them.) */
+/** Check one ELF after the 45-byte loader header. Bytes past the section table
+ * must all be zero before either hash is eligible. sha256 keeps the ELF's own
+ * trailing zeros. solana-verify removes them too (get_binary_hash). */
 export function programCode(d) {
   if (!d || d.length < 45 + 64 || new DataView(d.buffer, d.byteOffset).getUint32(0, true) !== 3) return { problem: "not a program-data account" };
   const elf = d.subarray(45), v = new DataView(elf.buffer, elf.byteOffset, elf.byteLength);
   const end = Number(v.getBigUint64(0x28, true)) + v.getUint16(0x3a, true) * v.getUint16(0x3c, true);
   const authority = d[12] ? key(d, 13) : null, slot = u64(d, 4);
   if (tag(elf) !== "\x7fELF" || end > elf.length || !elf.subarray(end).every((x) => x === 0)) return { authority, slot, problem: "the bytes are not one ELF followed by zeros" };
-  return { authority, slot, size: end, sha256: M.hex(M.sha256(elf.subarray(0, end))) };
+  let trimmed = end;
+  while (trimmed > 0 && elf[trimmed - 1] === 0) trimmed--;
+  const sha256 = M.hex(M.sha256(elf.subarray(0, end)));
+  const sha256SolanaVerify = trimmed === end ? sha256 : M.hex(M.sha256(elf.subarray(0, trimmed)));
+  return { authority, slot, size: end, sha256, sha256SolanaVerify };
 }
 
 /** Each program read and checked: { name, address, sha256 (certified), programData, authority, frozen, slot, size,
- * sha256Live, match, problem }. `read(keys)` → accounts { owner, data, executable } or null. */
+ * sha256Live (full ELF), sha256SolanaVerify, hashConvention, match, problem }.
+ * Keep both the original signed digest and the existing full ELF field stable. */
 export async function checkPrograms(read, programs) {
   const accts = await read(programs.map((p) => p.address));
   const pds = accts.map((a) => (a?.owner === LOADER && a.executable && a.data.length >= 36 && new DataView(a.data.buffer, a.data.byteOffset).getUint32(0, true) === 2 ? key(a.data, 4) : null));
@@ -135,8 +140,11 @@ export async function checkPrograms(read, programs) {
     if (!accts[i]) return { ...base, problem: "no account at this address" };
     if (!pd || acc?.owner !== LOADER) return { ...base, problem: accts[i].executable ? "not a program of the upgradeable loader" : "not an executable program" };
     const c = programCode(acc.data);
+    const hashConvention = c.problem ? null : base.sha256 === c.sha256 ? "elf"
+      : base.sha256 === c.sha256SolanaVerify ? "solana-verify" : null;
     return { ...base, programData: pd, authority: c.authority, frozen: c.authority === null, slot: c.slot == null ? null : Number(c.slot), size: c.size ?? null,
-      sha256Live: c.sha256 ?? null, match: c.sha256 === base.sha256, problem: c.problem ?? null };
+      sha256Live: c.sha256 ?? null, sha256SolanaVerify: c.sha256SolanaVerify ?? null, hashConvention,
+      match: hashConvention !== null, problem: c.problem ?? null };
   });
 }
 
@@ -214,7 +222,7 @@ export function refusals(programs, prizes) {
     if (p.problem && !p.sha256Live) why.push(`${who}: ${p.problem}`);
     else {
       if (!p.frozen) why.push(`${who}: upgradeable, its upgrade authority is ${p.authority}; only programs nobody can change are listed`);
-      if (!p.match) why.push(`${who}: the deployed bytes hash to ${p.sha256Live}, not the certified ${p.sha256}`);
+      if (!p.match) why.push(`${who}: certified SHA-256 ${p.sha256} differs from both deployed hashes (ELF ${p.sha256Live}, solana-verify ${p.sha256SolanaVerify})`);
     }
   }
   for (const p of prizes) if (p.problem) why.push(`prize ${p.label} (${p.address}): ${p.problem}`);
