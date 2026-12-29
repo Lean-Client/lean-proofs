@@ -546,16 +546,20 @@ const done = sale("MCP done",{state:L.FINALIZED,end:now-10,opened:now-9,raised:1
 const missed = sale("MCP missed",{end:now-10,raised:coin/2n});
 let searched = open.receipts;
 const fixtureMethods = [];
-function localServer(pins, network = "devnet") {
+function localServer(pins, network = "devnet", directory = []) {
   return launchTools({pins:{[network]:pins},verify:{[network]:["https://fixture.invalid"]},fetchFn:async (_url,opts)=>{
+    if(new URL(_url).pathname==="/api/programs")
+      return new Response(JSON.stringify({cluster:network,programs:directory.map(address=>({address,cluster:network}))}));
     const {method,params} = JSON.parse(opts.body);
     fixtureMethods.push(method);
     let result;
     if (method === "getProgramAccounts") result = searched.filter(k=>world.accounts.get(k)?.owner===params[0]).map(pubkey=>({pubkey}));
     else if (method === "getGenesisHash") result = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
     else if (method === "getMultipleAccounts") result = {context:{slot:1234},value:params[0].map(k=>{
-      const x=world.accounts.get(k);
-      return x ? {owner:x.owner,lamports:Number(x.lamports),executable:x.executable,data:[x.data.toString("base64"),"base64"]} : null;
+      const x=world.accounts.get(k), slice=params[1]?.dataSlice;
+      if(!x)return null;
+      const bytes=slice?x.data.subarray(slice.offset,slice.offset+slice.length):x.data;
+      return {owner:x.owner,lamports:Number(x.lamports),executable:x.executable,data:[bytes.toString("base64"),"base64"]};
     })};
     else if (method === "getLatestBlockhash") result = {value:{blockhash:addr("offline block"),lastValidBlockHeight:100}};
     else if (method === "getBalance") result = {value:Number(50n*coin)};
@@ -1497,7 +1501,45 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
       assert.equal(verified.protocol.quote_if_finalized_sol,"0.35");
       assert(verified.checks.find(c=>c.check.startsWith("Frozen protocol")).ok);
       assert(!verified.checks.find(c=>c.check==="mint has no mint authority").ok);
+      // A separately discovered pool PDA is neither a pinned handover nor a lock.
+      const [recipient,poolBump]=M.findProgramAddress([Buffer.from("pool")],reviewed.program);
+      const lpFixture=lpLock=>addLaunch(world,{program:creators[0].program,name:"external LP "+lpLock,
+        token:{name:"Pool",symbol:"LP",decimals:6},net:stableNet,l:{venue:4,poolBps:9500n,
+          announced:now-100000,start:now-100,end:now+100,deadline:now+172900,raised:coin,soft:coin,hard:2n*coin,
+          terms:{lpLock,lpDest:recipient,ammV2Fees:FIXED_V2_FEES},
+          table:[{kind:1,amount:2000000n},{kind:2,amount:1900000n}]}}).launch;
+      const external=lpFixture(1),locked=lpFixture(0);
+      const lpServer=localServer({scheduled:{ammV2Fees:creators[0]}},mainnet,[reviewed.program]);
+      const lpCheck=()=>readResult(lpServer,"check_presale",{presale:external});
+      const lpReview=()=>readResult(lpServer,"review_fair_launch",{presale:external,require_locked_lp:true});
+      const lpFacts=await lpCheck(),lpResult=await lpReview();
+      assert.equal(lpFacts.protocol,undefined);
+      assert.equal(lpResult.protocol,null);
+      assert.match(lpFacts.pool.lp,/Protocol LP · Unlocked/);
+      assert.match(lpFacts.pool.lp,/does not pin/);
+      assert.match(lpFacts.flags.join(" "),/do not cover the receiving program/);
+      assert.doesNotMatch(JSON.stringify(lpFacts),/no protocol program receives|The LP is not locked|pinned protocol program/);
+      assert.equal(lpFacts.checks.find(c=>c.check==="Announced permanent initial liquidity lock").ok,false);
+      assert.deepEqual(lpFacts.pool.lp_program,{program:reviewed.program,destination:recipient,seed:"pool",bump:poolBump,frozen:true,launch_pinned:false});
+      assert.deepEqual(lpResult.pool.lp_program,lpFacts.pool.lp_program);
+      assert.equal(lpResult.pool.announced_lock_or_burn,false);
+      assert.equal(lpResult.policy_status,"unmet");
+      assert(lpResult.findings.some(x=>x.id==="liquidity" && x.severity==="risk"));
+      assert(lpResult.directory_targets.some(x=>x.role==="lp_program" && x.address===reviewed.program && x.code_sha256===reviewed.build));
+      assert(lpResult.follow_up_on_lean_mcp.some(x=>x.tool==="evaluate_program" && x.arguments.address===reviewed.program));
+      const beforeLp=searched;
+      searched=[external,locked];
+      const list=(await readResult(lpServer,"list_presales",{})).presales;
+      searched=beforeLp;
+      assert.deepEqual(list.find(x=>x.presale===external).lp_program,lpFacts.pool.lp_program);
+      assert.equal(list.find(x=>x.presale===locked).lp_program,undefined);
       install(reviewed.program,reviewedBytes,16,wallet);
+      const fallback=await lpCheck();
+      assert.equal(fallback.pool.lp_program,undefined);
+      assert.match(fallback.flags.join(" "),/withdrawal rights on transfer/);
+      const mutable=await lpReview();
+      assert.equal(mutable.pool.lp_program,undefined);
+      assert.equal(mutable.policy_status,"unmet");
       await reject(creatorServer,"build_announce",request,/frozen protocol/);
       assert(!(await checkHandover()).checks.find(c=>c.check.startsWith("Frozen protocol")).ok);
       const badHandover=await reviewHandover();

@@ -4,6 +4,7 @@
 import {Buffer} from "buffer";
 import * as L from "./launch.js";
 import {protocolMint,noHandover} from "./protocolHandover.js";
+import {isLpCandidate,verifiedLp} from "./protocolLp.js";
 import * as LV from "./launchverify.js";
 import * as M from "./market.js";
 import {V2_GENESIS} from "./ammV2.js";
@@ -35,7 +36,7 @@ export function incomplete(presale){
     replay:null,findings:[]};
 }
 
-async function snapshot(query,address,pin){
+async function snapshot(query,address,pin,resolver){
   const opts={commitment:"finalized",encoding:"base64"};
   const [hash,first]=await Promise.all([query("getGenesisHash",[]),query("getMultipleAccounts",[[address],opts])]);
   assert(hash===V2_GENESIS.mainnet && Number.isSafeInteger(first.context.slot));
@@ -45,6 +46,11 @@ async function snapshot(query,address,pin){
   assert(l && l.venue===prog.venue);
   const keys=new Set([LV.CLOCK,address,l.mint,l.vault,l.quoteVault||M.SYSTEM,prog.program,pd(prog.program)]);
   if(l.protocol){keys.add(l.protocol.program);keys.add(pd(l.protocol.program));}
+  // Directory data is only a discovery hint. Check the candidate and the
+  // sale together in the same finalized bank below.
+  const candidate=isLpCandidate(l) && resolver ?
+    (await resolver.lookup([l],cluster).catch(()=>new Map())).get(l.terms.lpDest) : null;
+  if(candidate){keys.add(candidate.program);keys.add(pd(candidate.program));}
   if(l.venue===LV.AMM_V2){keys.add(LV.NATIVE_AMM);keys.add(pd(LV.NATIVE_AMM));}
   if(l.venue===PUMP){keys.add(GLOBAL);keys.add(CONFIG);}
   if(l.venue===LV.CPMM && l.terms.config) keys.add(l.terms.config);
@@ -74,11 +80,13 @@ async function snapshot(query,address,pin){
   assert(l.quote===LV.USDC || Number.isSafeInteger(Number(sale.lamports)));
   const current=LV.decode(sale.data,address);
   assert(current && ["mint","vault","quoteVault","venue","quote"].every(k=>current[k]===l[k]) &&
-    current.protocol?.program===l.protocol?.program && current.terms.config===l.terms.config);
+    current.protocol?.program===l.protocol?.program && current.terms.config===l.terms.config &&
+    current.terms.lpDest===l.terms.lpDest && current.terms.lpLock===l.terms.lpLock);
   const read=async ks=>ks.map(k=>{assert(accounts.has(k));return accounts.get(k);});
   read.finalized=read;
   read.genesisHash=async()=>hash;
   const r=await LV.readLaunch({read,pin,address});
+  if(candidate)r.l.lpProgram=verifiedLp(r.l,candidate,ck,accounts.get(candidate.program),accounts.get(pd(candidate.program)));
   if(prog.venue===PUMP){
     // The settlement program can change. Keep this check restricted to
     // the two settings accounts from the same finalized bank as the sale.
@@ -114,7 +122,7 @@ async function snapshot(query,address,pin){
   return {r,prog,b,read,slot,directoryHash,epoch:ck.data.readBigUInt64LE(16),liveHash,saleHash:digest(sale.data),mintHash:r.mint.pending?null:digest(r.mintData)};
 }
 
-export async function reviewSnapshot(nodes,fetchFn,address,pin) {
+export async function reviewSnapshot(nodes,fetchFn,address,pin,resolver) {
   for(const url of nodes){
     const query=async(method,params)=>{
       const res=await fetchFn(url,{method:"POST",headers:{"content-type":"application/json"},
@@ -123,7 +131,7 @@ export async function reviewSnapshot(nodes,fetchFn,address,pin) {
       assert(res.ok && !body.error && body.id===1);
       return body.result;
     };
-    try{return await snapshot(query,address,pin);}catch{ /* Retry the complete snapshot on the next reader. */ }
+    try{return await snapshot(query,address,pin,resolver);}catch{ /* Retry the complete snapshot on the next reader. */ }
   }
   throw Error("Mainnet review unavailable.");
 }
@@ -216,6 +224,7 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   if(tier && !tier.open)flag("venue_paused","stop","The selected pool configuration currently disables creation.");
   if(!pump && !knownFee)flag("swap_fee",unknown,"Could not establish the base trading fee.");
   if(!pump && !locked)flag("liquidity","risk",noHandover(l,r.now)?"The sale ended without opening a pool.":
+    f.pool.lp_program?"The announced Protocol LP is unlocked. The frozen program governs withdrawals. Its code hash is not pinned by the launch and its behavior is outside the launch proofs.":
     l.lpToProtocol?"The announced LP position is unlocked. The receiving code governs withdrawals.":
     "The announced LP recipient has withdrawal rights on transfer.");
   if(l.venue===LV.CPMM && l.state===L.FINALIZED && !l.raw.lpDone && l.terms.lpLock===0)
@@ -279,9 +288,11 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   const readers=[{role:"launch",address:prog.program,code_sha256:s.directoryHash(prog.program)}];
   if(native)readers.push({role:"settlement",address:LV.NATIVE_AMM,code_sha256:s.directoryHash(LV.NATIVE_AMM)});
   if(f.protocol)readers.push({role:"protocol",address:f.protocol.program,code_sha256:s.directoryHash(f.protocol.program)});
+  if(f.pool.lp_program)readers.push({role:"lp_program",address:f.pool.lp_program.program,code_sha256:s.directoryHash(f.pool.lp_program.program)});
   if(t.transferHook)readers.push({role:"transfer_hook",address:t.transferHook});
   const next=[{tool:"get_program_proofs",arguments:{address:prog.program}}];
   if(f.protocol)next.push({tool:"evaluate_program",arguments:{address:f.protocol.program}});
+  if(f.pool.lp_program)next.push({tool:"evaluate_program",arguments:{address:f.pool.lp_program.program}});
   if(t.transferHook)next.push({tool:"evaluate_program",arguments:{address:t.transferHook}});
   if(native)next.push({tool:"get_amm_proofs",arguments:{}});
 

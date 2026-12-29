@@ -361,6 +361,7 @@
 .handover [data-tone=warn] { color: var(--warn-ink); }
 .handover [data-tone=none] { color: var(--ink-3); }
 .handover [data-tone=info], .lc-foot .ho-lp { color: var(--accent); }
+.lc-foot .ho-unlocked { color: var(--warn-ink); }
 .handover[data-state=failed] { border-color: var(--bad); }
 .handover :is([data-tone=bad],.ho-notice), .handover[data-state=failed] .ho-mark { color: var(--bad-ink); }
 .ho-notice { font-weight: 600; margin: 0 0 14px; }

@@ -146,6 +146,8 @@ body:has(dialog[open]) { overflow: hidden; }
   .brand { font-size: 19px; gap: 7px; }
   .brand svg { width: 30px; height: 30px; padding: 5px; border-radius: 8px; }
   .tabs { font-size: 14px; height: 44px; justify-content: space-between; gap: 0; }
+  .tabs:has(> [data-view="llist"]) { min-width: 0; gap: 16px; overflow-x: auto; scrollbar-width: none; }
+  .tabs:has(> [data-view="llist"]) > a { flex: none; }
   .tabs > a, .more-nav summary { min-width: 40px; justify-content: center; }
   .more-nav summary::before { margin-left: 6px; }
   .cross-site, .tabs a.cross-site, .cluster { display: none; }

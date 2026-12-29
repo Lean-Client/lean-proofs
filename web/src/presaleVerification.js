@@ -1,8 +1,8 @@
 // Separate what the launch records from current powers, upgrade authorities and proof scope.
 import {PUMP,PUMP_ID} from "./pump.js";
-import {FINALIZED, RECLAIMED, refundable, programData, LOADER_UPG, DLMM_PROGRAM} from "./launch.js";
-import {CPMM, AMM_V2, AMM, DAMM, DLMM, VENUES, NATIVE_AMM, netOf, CLOCK, clockTime} from "./launchverify.js";
-import {b58encode} from "./market.js";
+import {FINALIZED, RECLAIMED, refundable, programData, DLMM_PROGRAM} from "./launch.js";
+import {CPMM, AMM_V2, AMM, DAMM, DLMM, VENUES, NATIVE_AMM, netOf, CLOCK} from "./launchverify.js";
+import {programStatus} from "./protocolLp.js";
 import {handoverChecks,pendingLP,protocolMint} from "./protocolHandover.js";
 import {inspectCreatorMint} from "./creatorToken.js";
 
@@ -15,6 +15,10 @@ function liquidityCheck(l,now){
   if(pendingLP(l))
     return type===1?["warn","Transfer pending","The pool exists. The launch still holds the position. Once transferred, its holder can withdraw liquidity.","Withdrawal rights pending"]:
       ["warn","Lock pending","The pool exists. The extra step that locks its liquidity has not completed.","Extra step required"];
+  if(type===1 && l.lpProgram)
+    return ["warn","Protocol LP · Unlocked",l.state===FINALIZED ?
+      "The recorded recipient is a frozen program’s pool address. This does not confirm who holds the position today." :
+      "The position will go to a frozen program’s pool address if the sale settles. Its code governs withdrawals. The launch did not pin its code.","No LP lock"];
   if(type===1 && l.lpToProtocol)
     return ["none","Protocol-managed",l.state===FINALIZED ?
       "The launch assigned an unlocked position to the program. Its code governs withdrawals. The position may have moved since settlement." :
@@ -47,16 +51,7 @@ export async function venueChecks(read,venues) {
   try{
     const keys=venues.flatMap(v=>[v.address,String(programData(v.address))]);
     const [clock,...data]=await read.programHeader([CLOCK,...keys]);
-    const now=clockTime(clock);
-    if(clock?.owner!=="Sysvar1111111111111111111111111111111111111"||clock.data.length!==40||!now||Math.abs(now-Date.now()/1000)>90)return unknown;
-    return venues.map((v,i)=>{
-      const a=data[2*i],b=data[2*i+1],owner=String(LOADER_UPG);
-      if(a?.owner!==owner||b?.owner!==owner||!a.executable||b.executable
-        ||a.data.length!==36||b.data.length<45||![0,1].includes(b.data[12]))return unknown[i];
-      const tag=d=>new DataView(d.buffer,d.byteOffset,d.byteLength).getUint32(0,true);
-      if(tag(a.data)!==2||tag(b.data)!==3||b58encode(a.data.slice(4))!==keys[2*i+1])return unknown[i];
-      return {...v,frozen:b.data[12]===0,authority:b.data[12]?b58encode(b.data.slice(13,45)):null};
-    });
+    return venues.map((v,i)=>({...v,...programStatus(v.address,clock,data[2*i],data[2*i+1])}));
   }catch{return unknown;}
 }
 function controlRows(r){

@@ -73,6 +73,20 @@ const handoverSale = (name,settled) => addLaunch(world,{
     table:[{kind:1,amount:307692307692n},{kind:2,amount:292307692307n},{kind:4,amount:400000000001n}]}
 });
 const handover=handoverSale("Handover",false), handedOver=handoverSale("Already settled",true);
+// A program's pool PDA receives the LP directly. No handover or code hash
+// is recorded in the launch. Use the loader's canonical ProgramData address.
+const lpProgram=addr("pool controller"), lpData=String(L.programData(lpProgram));
+const fixtureData=setProgram(world,lpProgram,{so,pad:4});
+world.accounts.get(lpProgram).data.set(M.key(lpData),4);
+world.accounts.set(lpData,world.accounts.get(fixtureData));
+world.accounts.delete(fixtureData);
+const [lpDest]=M.findProgramAddress([Buffer.from("pool")],lpProgram);
+const protocolLp=addLaunch(world,{
+  name:"pool recipient",launcher:creator,program:legacy.damm.program,net,token:{name:"Pool recipient",symbol:"PLP",decimals:6},
+  l:{venue:3,announced:now-200000,start:now-100000,end:now+3600,deadline:now+150000,
+    soft:25n*SOL,hard:45n*SOL,poolBps:9500,raised:SOL,state:L.ANNOUNCED,terms:{lpLock:1,lpDest},
+    table:[{kind:1,amount:100000000000n},{kind:2,amount:95000000000n}]}
+});
 const pending=addLaunch(world,{name:"full",launcher:creator,program:scheduled.amm.program,
   usdc,net,token:{name:"Pending",symbol:"PEND",decimals:6},
   receipts:[{contributor:user,amount:10000000n}],
@@ -102,6 +116,7 @@ lut.writeBigUInt64LE((1n<<64n)-1n,4);
 table.forEach((pk,i)=>lut.set(pk.toBytes(),56+32*i));
 setAccount(world,L.ALTS.mainnet,{owner:"AddressLookupTab1e1111111111111111111111111",lamports:3000000,data:lut});
 const clock=Buffer.alloc(40);
+clock.writeBigUInt64LE(2n,0);
 clock.writeBigInt64LE(BigInt(now),32);
 setAccount(world,"SysvarC1ock11111111111111111111111111111111",{owner:"Sysvar1111111111111111111111111111111111111",lamports:1,data:clock});
 const creatorBuilds = [];
@@ -156,6 +171,23 @@ window.receiptScans=[];
 window.scanCount=0;
 const feedMode=sessionStorage.getItem("feed");
 const delay=feedMode==="hold"?new Promise(r=>window.releaseLive=r):null;
+const readLedger=async keys=>{
+  if(delay)await delay;
+  if(feedMode==="failed")throw Error("RPC unavailable");
+  return keys.map(k=>ledger.get(k)||null);
+};
+readLedger.programHeader=async keys=>(await readLedger(keys)).map((account,i)=>{
+  if(!account)return null;
+  const data=account.data.slice(0,45);
+  // Emulate a fresh finalized bank even on the last viewport.
+  if(keys[i]==="SysvarC1ock11111111111111111111111111111111")
+    new DataView(data.buffer).setBigInt64(32,BigInt(Math.floor(Date.now()/1000)),true);
+  if(keys[i]===window.fixture.lpData){
+    if(sessionStorage.getItem("protocolLp")==="mutable")data[12]=1;
+    window.lpHeadersRead=true;
+  }
+  return {...account,data};
+});
 const page=launchPage({
   $:id=>document.getElementById(id),esc,route,pins,base:window.fixture.base,network(){},verifyOn:()=>[],readNote:()=>"fixture",
   short:k=>String(k).slice(0,4)+"…"+String(k).slice(-4),date:t=>new Date(t*1000).toLocaleString(),
@@ -169,11 +201,7 @@ const page=launchPage({
     if(feedMode==="omitted")feed.addresses=feed.addresses.filter(a=>a!==sessionStorage.getItem("omit"));
     return feed;
   }:null,
-  readerOn:()=>async keys=>{
-    if(delay)await delay;
-    if(feedMode==="failed")throw Error("RPC unavailable");
-    return keys.map(k=>ledger.get(k)||null);
-  },
+  readerOn:()=>readLedger,
   rawRpc:async(name,[owner,opts])=>{
     const launches=opts.filters[0].dataSize===744;
     if (launches)window.scanCount++;
@@ -205,6 +233,7 @@ try {
     tab.on("pageerror",e=>errors.push(e.message));
     await tab.addInitScript(f=>{
       window.fixture=f;
+      if(sessionStorage.getItem("protocolLp"))f.ids.push(f.protocolLp);
       if (sessionStorage.getItem("collectibles")) for (const sale of f.collectibles) {
         f.ids.push(sale.launch);
         f.receipts.push(...sale.receipts);
@@ -228,7 +257,7 @@ try {
         f.ids.push(f.pending.launch);
         f.receipts.push(...f.pending.receipts);
       }
-    },{accounts,pins,ids,browseFeed,receipts:live.receipts,collectibles:[completed,missed],user,base,legacy,scheduled,pending,capped,ready,almost,dlmmPin,nativePin,nativeCap,native,creatorBuilds,splitBuild,instantBuilds,quoteBuilds,extendedPin});
+    },{accounts,pins,ids,browseFeed,receipts:live.receipts,collectibles:[completed,missed],protocolLp:protocolLp.launch,lpData,user,base,legacy,scheduled,pending,capped,ready,almost,dlmmPin,nativePin,nativeCap,native,creatorBuilds,splitBuild,instantBuilds,quoteBuilds,extendedPin});
     const origin="https://launch.example.test";
     let fxCalls=0,fxAge=0,verifiedBuild=false;
     const fx={quotes:{
@@ -237,6 +266,9 @@ try {
     }};
     await tab.route("**/*",row=>{
       const url = new URL(row.request().url());
+      if(url.href==="https://vault-api-production-0901df16.up.railway.app/api/programs?cluster=mainnet-beta")
+        return row.fulfill({headers:{"Access-Control-Allow-Origin":"*"},json:{
+          cluster:"mainnet-beta",programs:[{address:lpProgram,cluster:"mainnet-beta"}]}});
       if(url.href==="https://verify.osec.io/status/"+router)
         return row.fulfill({headers:{"Access-Control-Allow-Origin":"*"},json:verifiedBuild
           ? {is_verified:true,on_chain_hash:registryHash,executable_hash:registryHash,repo_url:"https://github.com/example/repo",
@@ -735,6 +767,8 @@ try {
     assert.match(await lpWarning.innerText(),/withdraw|unlocked/i);
     await go("/"+pending.launch);
     assert.equal(await tab.locator("#lHandover").count(),0,"A wallet receiving unlocked LP is not a protocol");
+    assert.equal(await tab.locator("#lProtocolLp").count(),0);
+    assert.equal(await tab.locator(".msg.bad.lprotob").count(),1);
     assert.match(await tab.innerText("#launch"),/withdraw the pool's liquidity/);
     assert.match(await tab.innerText(".you"),/Deposits have stopped/);
     assert.match(await tab.innerText("#ecStatus"),/scheduled close/);
@@ -764,10 +798,40 @@ try {
     await tab.fill("#wWalletCap","1");
     await tab.waitForSelector(".w-preview-only"); // Capped release has a different pin.
     await tab.evaluate(()=>sessionStorage.setItem("published","all"));
+    const protocolCard=saleLink(protocolLp);
+    if(width===375){
+      await tab.evaluate(()=>sessionStorage.setItem("protocolLp","mutable"));
+      await go("/");
+      await tab.waitForFunction(()=>window.lpHeadersRead);
+      assert.match(await protocolCard.innerText(),/LP unlocked/i);
+      await go("/"+protocolLp.launch);
+      await tab.waitForFunction(()=>window.lpHeadersRead);
+      assert.equal(await tab.locator("#lProtocolLp").count(),0,"A Directory listing alone cannot confer the Protocol LP label");
+      assert.equal(await tab.locator(".msg.bad.lprotob").count(),1);
+    }
+    await tab.evaluate(()=>sessionStorage.setItem("protocolLp","frozen"));
+    await go("/");
+    await protocolCard.getByText(/Protocol LP/i).waitFor();
+    assert.match(await protocolCard.innerText(),/unlocked/i);
+    await fit("protocol LP tile");
+    await go("/"+protocolLp.launch);
+    const lpPanel=tab.locator("details#lProtocolLp"), lpSummary=lpPanel.locator(":scope > summary");
+    assert.match(await lpSummary.innerText(),/Protocol LP.*frozen program.*unlocked/is);
+    await lpSummary.click();
+    const lpText=await lpPanel.innerText();
+    assert.match(lpText,/Protocol LP/i);
+    assert.match(lpText,/frozen/i);
+    assert.match(lpText,/unlocked/i);
+    assert.match(lpText,/no launch hash pin|not pinned/i);
+    assert(await lpPanel.locator('a[href$="/p/'+lpProgram+'/mainnet-beta"]').isVisible());
+    assert.equal(await tab.locator("#lHandover,.msg.bad.lprotob").count(),0);
+    await fit("protocol LP detail");
+    await tab.evaluate(()=>sessionStorage.removeItem("protocolLp"));
     await go("/"+handover.launch);
     const panel=tab.locator("details#lHandover"), summary=panel.locator(":scope > summary");
     const handoverRow=key=>panel.locator('[data-handover="'+key+'"]');
     assert.match(await summary.innerText(),/Protocol handover/i);
+    assert.equal(await tab.locator("#lProtocolLp").count(),0);
     assert.equal(await panel.evaluate(el=>el.open),false);
     assert.equal(await tab.locator(".msg.bad.lprotob").count(),0);
     assert.doesNotMatch(await panel.textContent(),/can mint more tokens|can withdraw the pool's liquidity/i);

@@ -33,6 +33,7 @@
     {"source": "/api/config", "has": [{"type": "host", "value": "proofs.leanclient.app"}], "destination": "https://leanclient.app/api/config"},
     {"source": "/api/bounties", "has": [{"type": "host", "value": "proofs.leanclient.app"}], "destination": "https://leanclient.app/api/bounties"},
     {"source": "/api/bounties/:address", "has": [{"type": "host", "value": "proofs.leanclient.app"}], "destination": "https://leanclient.app/api/bounties/:address"},
+    { "source": "/api/programs", "has": [{ "type": "host", "value": "launch.leanclient.app" }], "destination": "https://leanclient.app/api/programs" },
     { "source": "/presales.json", "has": [{ "type": "host", "value": "launch.leanclient.app" }], "destination": "/api/presales" },
     { "source": "/mcp", "has": [{ "type": "host", "value": "proofs.leanclient.app" }], "destination": "/api/bounty-mcp" },
     { "source": "/mcp", "destination": "/api/mcp" },

@@ -4,6 +4,7 @@ import { instantSource, instantBuildFor, instantSourceFor } from "./instantEvide
 import { splitSource, splitBuildFor, splitSourceFor } from "./splitEvidence.js";
 import {dlmmBuildFor,dlmmSource,dlmmSourceFor} from "./dlmmEvidence.js";
 import {noHandover,pendingLP,protocolMint} from "./protocolHandover.js";
+import {isLpCandidate,poolResolver} from "./protocolLp.js";
 import {buildLaunchIndex} from "./launchIndex.js";
 import {reviewSchema,validAddresses,incomplete,reviewSnapshot,report} from "./fairLaunchReview.js";
 import { CAP_SOURCE, capBuildMatches, capSourceFor } from "./walletCapEvidence.js";
@@ -196,11 +197,20 @@ export const CHECKLIST = [
 ];
 export const NOT_COVERED = ["Price: nothing here says what a token is worth.", "The venues' own programs (Raydium CPMM and its locking program, Meteora DAMM v2, Pump.fun and Lean AMM v2) can be upgraded by their teams.",
   "Token-2022 can be upgraded by its maintainers. External transfer hooks, mint powers, token taxes and permanent delegates can change balances or block transfers.", "Metadata: the token's name, symbol and image are what its maker wrote.", "Same-block bots: Finalize is open to anyone; a bot can finalize and buy in one transaction.",
-  V5.limits, "A pinned protocol program's own behaviour, when a Fair Launch hands part of itself to one."];
+  V5.limits, "How a receiving program uses LP rights, allocations or mint authority."];
 
 /** The tools. `pins`: config.js `launches`; `verify`: config.js `verify` (node URLs by cluster); `fetchFn`. */
 export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = true }) {
   const pinOf = (c) => LV.pinnedLaunches(pins, c);
+  const resolver = poolResolver(fetchFn);
+  // Enrich read-only responses only. The sale's wire terms and pinned handover
+  // stay independent of the identity of an external LP destination.
+  async function identifyLp(rows,c,read) {
+    const launches=rows.map(r=>r.l).filter(isLpCandidate);
+    if(!launches.length)return;
+    const matches=await resolver.resolve(launches,c,read).catch(()=>new Map());
+    for(const l of launches)l.lpProgram=matches.get(l.terms.lpDest);
+  }
   const nodes = (c, rpc) => {
     if (rpc) { need(allowCustomRpc, "this server does not take a node URL"); const u = new URL(rpc); need(u.protocol === "https:" && !/^(localhost|\d+\.\d+\.\d+\.\d+|\[.*\]|.*\.internal|.*\.local)$/i.test(u.hostname), "rpc: an https URL of a public node"); return [rpc]; }
     return (verify?.[c] || []).filter((u) => /^https:\/\//.test(u));
@@ -247,7 +257,9 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     if(l.venue===PUMP)return pumpFacts(r,common);
     const s = LV.split(l), used = finalized ? l.used : s.used;
     const cancelled = noHandover(l,now);
+    const lpProgram = !cancelled && l.lpProgram;
     const lp = cancelled ? "No pool opened" : pendingLP(l) ? "Fair Launch holds the position pending transfer or lock" :
+      lpProgram ? `Protocol LP · Unlocked. The announced recipient ${lpProgram.destination} is the pool PDA of frozen program ${lpProgram.program}. Its code governs withdrawals. The launch does not pin its hash.` :
       l.lpToProtocol && l.terms.lpLock===1 ? `Unlocked position designated for ${l.terms.lpDest}. The receiving code governs withdrawals.` :
       l.venue === LV.DLMM ? `${l.terms.lpDest} has ${l.terms.lpLock ? "withdrawal and fee rights" : "fee rights only"}` : native ? v2Pool(l.terms.lpLock, l.terms.lpDest) : l.terms.lpLock === 2 ? "burned at launch" : l.terms.lpLock === 0 ? `locked for ever at launch; its trading fees go to ${l.terms.lpDest}${l.lpToProtocol ? " (the pinned protocol program)" : ""}` : `sent UNLOCKED to ${l.terms.lpDest}, who can withdraw the pool's liquidity at any time`;
     const flags = [];
@@ -256,7 +268,9 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     if (l.extendedQuote) flags.push(...quoteWarnings(l.quoteInfo));
     else if (l.customQuote) flags.push("Check the raise mint and freeze authority. A frozen account can block refunds and settlement.");
     else if (l.quote === LV.USDC) flags.push("A USDC account freeze can block transfers, including refunds.");
-    if (!cancelled && l.terms.lpLock === 1) flags.push(l.lpToProtocol ?
+    if (!cancelled && l.terms.lpLock === 1) flags.push(lpProgram ?
+      "The LP carries withdrawal rights. Fair Launch proofs do not cover the receiving program’s withdrawal rules." :
+      l.lpToProtocol ?
       "The LP terms include withdrawal rights. Check the receiving program’s rules." :
       `The LP is not locked. The designated recipient ${l.terms.lpDest} has withdrawal rights on transfer.`);
     if (l.invalidProtocolDestination) flags.push("The recipient is not a valid program address for the recorded seed and bump.");
@@ -285,6 +299,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
         ...(l.quote === LV.SOL ? native ? { fee_basis: feeRule } : { fee_basis: feeRule, venue_rounding: "The buyback address may also receive up to 16 lamports left by the venue." } :
           { fee_basis: l.customQuote ? splFee : usdcFee }) },
       pool: { venue: VENUE_NAME[l.venue], ...(l.customQuote ? {quote_mint:l.quoteMint} : {}),
+        ...(lpProgram ? {lp_program:{...lpProgram,frozen:true,launch_pinned:false}} : {}),
         ...(l.venue === LV.DLMM ? {program:String(L.DLMM_PROGRAM),address:l.pool,position:l.lpKey,
           curve:"19 discrete bins",bin_step:l.terms.binStep,base_fee_bps:l.terms.baseFeeBps,
           active_bin_at_launch:finalized ? l.terms.activeId : null,original_recipient:l.terms.lpDest} : {}),
@@ -666,7 +681,8 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     const c = cl(a), pin = pinOf(c), read = readerOf(c, a.rpc);
     const addrs=await saleAddresses(c,pin,a.rpc,publicView);
     const got = addrs.length ? await LV.readLaunches({ read, pin, addresses: addrs }) : [];
-    const ok = got.filter((r) => !r.error); await loadNames(read,ok);
+    const ok = got.filter((r) => !r.error);
+    await Promise.all([loadNames(read,ok),!publicView && identifyLp(ok,c,read)]);
     return { cluster: c, records: ok, items: ok.map(r => facts(r, c)), unreadable: got.length - ok.length };
   }
   // Public, read-only homepage preview. The caller cannot choose the network,
@@ -716,6 +732,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       .map((f) => ({ presale: f.presale, launcher: f.launcher, token: f.token.name ? `${f.token.name} (${f.token.symbol})` : f.token.mint, phase: f.phase, raised: `${f.raise.raised} / min ${f.raise.minimum} / max ${f.raise.maximum} ${f.raise.currency}`,
         ...(f.raise.extended_quote?{extended_quote:true,quote_controls:f.raise.quote_controls}:{}), ...(f.raise.quote_mint?{quote_mint:f.raise.quote_mint,quote_token_program:f.raise.quote_token_program,quote_decimals:f.raise.quote_decimals,wallet_cap_quote:f.raise.wallet_cap_quote}:{}), wallet_cap_sol: f.raise.wallet_cap_sol, wallet_cap_usdc: f.raise.wallet_cap_usdc, wallet_cap_enforced: f.raise.wallet_cap_enforced, wallet_cap_bps:f.raise.wallet_cap_bps,
         ...(f.pump ? {venue_id:PUMP,mint:f.token.mint,mint_pending:f.token.mint_pending} : {}),
+        ...(f.pool.lp_program ? {lp_program:f.pool.lp_program} : {}),
         opens: f.window.opens, closes: f.window.closes, venue: f.venue, trading_fee:f.pool.trading_fee, lp: f.pool.lp, flags: f.flags.length, page: f.page }));
     return { cluster: c, count: out.length, presales: out, unreadable };
   });
@@ -777,7 +794,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     need(validAddresses(a),"Use canonical Solana addresses for the sale and optional identities.");
     const c="mainnet-beta";
     try {
-      const pin=pinOf(c), s=await reviewSnapshot(nodes(c),fetchFn,a.presale,pin);
+      const pin=pinOf(c), s=await reviewSnapshot(nodes(c),fetchFn,a.presale,pin,resolver);
       const {read,r,prog,b}=s;
       const tier=await tierOf(c,read,r.l);
       const f=facts(r,c,{tier});
@@ -792,7 +809,8 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
 
   tool("check_presale", "Everything about one presale, read from the chain now: its terms in plain words, phase, the raise, price so far, where the money and the LP go, its program frozen and of the published build, the mint's powers and limits on coverage. For a settled native sale, pool.position_observation reports current vault coverage and the original NFT recipient account at a finalized slot when available.", { presale: P.presale, cluster: P.cluster, rpc: P.rpc }, ["presale"], async (a) => {
     const c = cl(a), { r, read } = await readOne(c, a), pin = pinOf(c);
-    const prog = pin.programs.find((p) => p.program === r.program), b = await LV.checkBuild({ read, prog });
+    const prog = pin.programs.find((p) => p.program === r.program);
+    const [b] = await Promise.all([LV.checkBuild({ read, prog }),identifyLp([r],c,read)]);
     const f = facts(r, c, { tier: await tierOf(c, read, r.l) });
     const checks = [
       { check: "launch program frozen (no upgrade authority)", ok: !!b.frozen },
@@ -821,7 +839,9 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       { check: "mint has no freeze authority", ok: !r.mint.freezeAuthority },
       { check: "the vault covers all announced allocations before Finalize", ok: r.l.state === L.FINALIZED || BigInt(r.vault.amount) >= r.l.tPresale + r.l.tPool + r.l.tTeam + r.l.tProtocol },
       { check: prog.venue === LV.AMM_V2 ? "Announced permanent initial liquidity lock" : "LP locked or burned", ok: r.l.terms.lpLock !== 1 },
-      { check: "no protocol program receives part of it", ok: !r.l.protocol },
+      f.pool.lp_program ?
+        { check: "LP recipient matches the canonical pool PDA of a frozen program", ok: true, note: "The launch does not pin this program’s hash or lock the LP." } :
+        { check: "no hash-pinned protocol handover in the launch terms", ok: !r.l.protocol },
       r.l.instant ? {check:"Opening at or after announcement and a 24-hour to 30-day window",ok:L.validInstantWindow(r.l.announced,r.l.start,r.l.end)} :
         {check:"Opening satisfies the original program notice",ok:r.l.start - r.l.announced >= LV.netOf(c).notice},
     );

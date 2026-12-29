@@ -19,4 +19,7 @@ for (const path of ["/api/config","/api/bounties","/api/bounties/:address"]) {
   assert.deepEqual(rule.has,[{type:"host",value:"proofs.leanclient.app"}]);
   assert.equal(rule.destination,cfg.api+path);
 }
+const programs=rewrites.find(r=>r.source==="/api/programs");
+assert.deepEqual(programs.has,[{type:"host",value:"launch.leanclient.app"}]);
+assert.equal(programs.destination,cfg.api+"/api/programs");
 console.log("Browser, mainnet vault and proof host discovery settings agree.");
