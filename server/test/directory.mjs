@@ -61,7 +61,33 @@ const poll=async condition=>{
   for(let i=0;i<50;i++){if(await condition())return;await sleep(100);}
   assert.fail("Timed out waiting for synthetic index");
 };
+// A healthy index and a working rounds route alone do not establish that
+// the public vault service is serving its Directory. Exercise the mainnet
+// profile before workers connect and again after the journal is replayed.
+async function checkDirectoryRoutes(expected) {
+  const config = await status();
+  assert.equal(config.cluster,cluster);
+  assert.ok(config.directory);
+  for (const suffix of ["","?cluster=mainnet-beta"]) {
+    const index=await request("/api/programs"+suffix);
+    assert.equal(index.status,200);
+    assert.equal(index.json.cluster,cluster);
+    assert.ok(Array.isArray(index.json.programs));
+    if (expected) {
+      assert.ok(index.json.programs.some(p=>p.address===expected && p.cluster===cluster));
+      const detail=await request("/api/programs/"+expected+suffix);
+      assert.equal(detail.status,200);
+      assert.equal(detail.json.program.address,expected);
+    }
+  }
+  for (const [path,field] of [["invariants","proposals"],["rounds","rounds"],["verdicts","records"]]) {
+    const res=await request("/api/"+path);
+    assert.equal(res.status,200,path);
+    assert.ok(Array.isArray(res.json[field]),field);
+  }
+}
 try {
+  await checkDirectoryRoutes();
   assert.equal((await status()).directory.posting_enabled,false);
   assert.equal((await request("/api/statements",opts)).status,503);
   await lease("build"); await lease("sign");
@@ -238,6 +264,7 @@ try {
   assert.equal(evidence.free_total,1);
   const exit=once(h.child,"exit"); h.stop(); await exit;
   h=await boot({env,port:18840,world,dataDir:h.data});
+  await checkDirectoryRoutes(program);
   await lease("build"); await lease("sign");
   await poll(async()=>(await request(path)).json?.listed);
   assert.equal((await request(path)).json.verdicts[0].hash,verdict.hash);

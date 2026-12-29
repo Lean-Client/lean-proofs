@@ -9,7 +9,7 @@ import * as M from "../../web/src/market.js";
 import { parseRound, fromPercolator, signText, roundHash } from "../../web/src/round.js";
 import { SEEDS } from "../../web/src/roundSeeds.js";
 import { createRounds, linkOf } from "../rounds.mjs";
-import { newWorld, setProgram, addr, keyOf, UPGRADEABLE } from "./world.mjs";
+import { newWorld, setAccount, setProgram, addr, keyOf, UPGRADEABLE } from "./world.mjs";
 import { startFakeRpc } from "./fake-rpc.mjs";
 import { rpcClient, verify58 } from "../chain.mjs";
 import { addRound17, fixtureSha, fixtureSo } from "./r17world.mjs";
@@ -48,9 +48,12 @@ const toly = keyOf("toly"), stranger = keyOf("stranger"), sign = (k, round) => M
 const as17 = await R.post({ round: R17, registrant: toly.publicKey });
 check("the built-in round's id cannot be registered by anyone", !as17.ok && /taken/.test(as17.reasons[0]));
 const wrong = await R.post({ round: { ...R17, id: "percolator-r17-copy" }, registrant: toly.publicKey });
-check("a round whose deployed bytes differ from the certified hashes is refused, with each program named", !wrong.ok && !wrong.listed && wrong.reasons.length === 5 && wrong.reasons.every((r) => /deployed bytes hash to [0-9a-f]{64}, not the certified/.test(r)));
+check("a round whose deployed bytes differ from the certified hashes is refused, with each program named", !wrong.ok && !wrong.listed && wrong.reasons.length === 5 &&
+  wrong.check.programs.every((p) => !p.match && p.hashConvention === null &&
+    wrong.reasons.some((r) => [p.address, p.sha256, p.sha256Live, p.sha256SolanaVerify].every((v) => r.includes(v)))));
 const dry = await R.post({ round: ours, registrant: toly.publicKey });
 check("a passing round without a signature: the checks at a slot and the exact text to sign; nothing recorded", dry.ok && !dry.listed && dry.check.slot === w.slot && dry.check.ok && dry.sign.message === signText(parseRound(ours), toly.publicKey) && !records.length);
+check("existing round 17 registrations keep their full ELF hashes", dry.check.programs.every((p) => p.match && p.hashConvention === "elf" && p.sha256Live === fixtureSha(p)));
 check("the check reads the totals: four portfolios and four pools in USDC", dry.check.totals.length === 1 && dry.check.totals[0].unit === "USDC" && BigInt(dry.check.totals[0].amount) > 6_000_000_000n);
 const forged = await R.post({ round: ours, registrant: toly.publicKey, signature: sign(stranger, ours) });
 check("another wallet's signature is refused", !forged.ok && /signature/.test(forged.reasons[0]) && !records.length);
@@ -95,6 +98,64 @@ check("a wallet may list only so many rounds", /at most 1 rounds/.test((await R.
 setProgram(w, ours.programs[2].address, { so: fixtureSo(ours.programs[2]), authority: toly.publicKey });
 check("an upgradeable program is refused with its authority named", (await mk().post({ round: { ...ours, id: "percolator-r17-third" }, registrant: toly.publicKey })).reasons.some((r) => r.includes(`upgradeable, its upgrade authority is ${toly.publicKey}`)));
 setProgram(w, ours.programs[2].address, { so: fixtureSo(ours.programs[2]), authority: null });
+
+// The ELF ends with 15 zeros. solana-verify omits those as well as the loader padding.
+{
+  const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const address = addr("vault-program"), vault = addr("vault-prize"), so = fixtureSo({ name: "Vault" });
+  so[so.length - 16] = 1;
+  const full = sha(so), trimmed = sha(so.subarray(0, -15));
+  const programs = [{ address, name: "Vault", certified_sha256: trimmed }, ours.programs[1]];
+  const round = parseRound({ ...ours, id: "vault-mixed", programs, prizes: [{ label: "Vault", address: vault, kind: "lamports" }] });
+  const registrant = stranger.publicKey, signature = sign(stranger, round);
+  const hash = sha(JSON.stringify(round));
+  let now = 1800000000;
+  const rounds = mk({ now: () => now, record: (e) => rounds.apply(e) });
+  const submit = () => rounds.post({ round, registrant, signature });
+  const deploy = (opts) => setProgram(w, address, { so, ...opts });
+  deploy();
+  const absent = await submit();
+  check("a matching trimmed hash still requires the prize account", !absent.ok && absent.check.programs[0].match && absent.reasons.some((r) => r.includes(vault)));
+  setAccount(w, vault, { owner: address, lamports: 10_000_000_000 });
+  deploy({ authority: toly.publicKey });
+  const mutable = await submit();
+  check("a matching trimmed hash still requires a frozen program", !mutable.ok && mutable.check.programs[0].match && mutable.reasons.some((r) => r.includes(toly.publicKey)));
+  deploy({ closed: true });
+  const closed = await rounds.post({ round, registrant });
+  check("a missing program-data account fails before signing", !closed.ok && !closed.sign && closed.check.programs[0].problem);
+  deploy({ so: Buffer.concat([so, Buffer.from([1])]) });
+  const padded = await submit();
+  check("a nonzero byte after the ELF fails even when the submitted hash matches the trimmed ELF",
+    !padded.ok && padded.check.programs[0].problem && !padded.check.programs[0].match);
+  const same = Buffer.from(so);
+  same[same.length - 1] = 1;
+  deploy({ so: same });
+  const equal = await rounds.post({ round: { ...round, programs: [{ ...programs[0], certified_sha256: sha(same) }] }, registrant });
+  const first = equal.check.programs[0];
+  check("identical digests prefer the original ELF convention", equal.ok && first.sha256Live === first.sha256SolanaVerify && first.hashConvention === "elf");
+  deploy();
+  const unsigned = await rounds.post({ round, registrant });
+  const [a, b] = unsigned.check.programs;
+  check("a mixed round reports both deployed digests and matches each program separately",
+    unsigned.ok && !unsigned.listed && a.match && a.hashConvention === "solana-verify" && a.sha256Live === full && a.sha256SolanaVerify === trimmed &&
+    a.size === so.length && b.match && b.hashConvention === "elf" && b.sha256Live === programs[1].certified_sha256);
+  check("the signed text binds the exact hash supplied by the registrant", unsigned.round_sha256 === hash && unsigned.sign?.message === signText(round, registrant));
+  const alternate = { ...round, programs: [{ ...programs[0], certified_sha256: full }, programs[1]] };
+  const swapped = await rounds.post({ round: alternate, registrant, signature });
+  check("switching conventions after signing invalidates the signature", !swapped.ok && swapped.reasons?.some((r) => r.startsWith("signature:")));
+  const result = await submit();
+  check("the original signed round lists unchanged", result.listed && result.round_sha256 === hash && result.round.programs[0].certified_sha256 === trimmed);
+  deploy({ pad: 0 });
+  now += 6 * 3600 + 1;
+  const refreshed = await rounds.get(round.id);
+  check("the next check matches the trimmed hash regardless of account padding", refreshed?.check.at === now && refreshed.check.ok &&
+    refreshed.check.programs[0].hashConvention === "solana-verify" && refreshed.round_sha256 === hash && refreshed.signature === signature);
+  so[64] ^= 1;
+  deploy();
+  now += 6 * 3600 + 1;
+  const changed = await rounds.get(round.id);
+  check("a change to program bytes fails the next check", changed?.check.at === now && !changed.check.ok && !changed.check.programs[0].match && changed.check.programs[0].hashConvention === null);
+}
 node.server.close();
 
 // ---------------------------------------------------------------- the backend's routes

@@ -7,5 +7,7 @@
 !/web/src
 !/checker
 /checker/*
+!/checker/common.mjs
 !/checker/envs.json
+!/checker/standards.json
 /server/test
