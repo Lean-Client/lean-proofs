@@ -5,7 +5,7 @@ import { splitSource, splitBuildFor, splitSourceFor } from "./splitEvidence.js";
 import {dlmmBuildFor,dlmmSource,dlmmSourceFor} from "./dlmmEvidence.js";
 import {noHandover,pendingLP,protocolMint} from "./protocolHandover.js";
 import {isLpCandidate,poolResolver} from "./protocolLp.js";
-import {assessLp,lpKeys,lpProofLink} from "./lpPolicy.js";
+import {assessLp,lpKeys,lpProofLink,prepareSaleLp} from "./lpPolicy.js";
 import {buildLaunchIndex} from "./launchIndex.js";
 import {reviewSchema,validAddresses,incomplete,reviewSnapshot,report} from "./fairLaunchReview.js";
 import { CAP_SOURCE, capBuildMatches, capSourceFor } from "./walletCapEvidence.js";
@@ -42,6 +42,7 @@ import { readQuote, venueIssue, quoteName, quoteNet, quoteWarnings, quotePolicy 
 import { CAP_PATTERN, quoteUnits, raiseUnits, walletCapLamports, walletCapUsdc } from "./draft.js";
 
 export const SITE = "https://leanclient.app/presales", PROOFS = "https://proofs.leanclient.app";
+const LP_GUIDE = "https://leanclient.app/docs#lp-proofs";
 const VENUE = { meteora_dlmm: LV.DLMM, raydium: LV.CPMM, meteora: LV.DAMM, lean_amm: LV.AMM, lean_amm_v2: LV.AMM_V2 };
 // Pump creates the mint at settlement. Keep it out of the existing-mint planner.
 const VENUE_NAME = { [PUMP]: "pump_fun", 5: "meteora_dlmm", 1: "lean_amm", 2: "raydium", 3: "meteora", 4: "lean_amm_v2" };
@@ -673,6 +674,8 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     return { what: `Announce fixes the Fair Launch terms. Everyone pays one price. ${feeRule} Successful USDC sales use the same percentage in USDC. The remaining funds go to the announced venue and any disclosed protocol allocation. Buyers can request a refund of their receipt balance if the minimum is missed or the sale expires without finalization. Issuer fees, hooks and freezes can reduce or block payouts.`,
       default_venue:defaultVenue(pin),
       review: "Before contributing, call review_fair_launch on mainnet. Compare independent creator and mint addresses. Reproduce eligible proofs locally.",
+      ...(c==="mainnet-beta" ? {lp_proofs:{tool:"prepare_lp_proof",guide_url:LP_GUIDE,
+        scope:"Prepare a Lean statement for a frozen LP controller. Use review_fair_launch to check accepted evidence and current custody separately from a venue lock."}} : {}),
       wallet_caps: "Custom token split, Pump.fun and DLMM releases support optional wallet limits. Other capped sales use a separate program. Check wallet_cap_available and preview_only in plan_presale. Use check_programs to verify the frozen build before signing.",
       ...(c === "mainnet-beta" ? { creation: "Set opens_immediately to true for contributions at announcement, or schedule a date. Allow 1 to 30 days for contributions. USDC and scheduled first-come terms require a matching program for the venue and wallet limit. Check preview_only in plan_presale. Older first-come sales can finalize early when full." } : {}),
       ...(LV.creationVenues(pin).includes(LV.AMM_V2) ? {
@@ -829,6 +832,29 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
         frozen:null, problem:clean(err), note:v2Risk } };
     }
   }
+  tool("prepare_lp_proof", "Prepare a Lean LP signing restriction for an eligible mainnet Fair Launch on Lean AMM v2 or Meteora DAMM v2. Returns Bounty.lean, hashes and the free submission link. Read only. Does not prove a claim, publish files or sign anything.", {
+    presale:P.presale,
+    policy:{type:"string",enum:["no-sign","fees"],default:"no-sign",
+      description:"no-sign excludes LP signer requests. fees permits only direct venue fee claims, subject to the venue's behavior."}
+  }, ["presale"], async ({presale,policy="no-sign"})=>{
+    need(presale.length<=44 && presale!==M.SYSTEM && validAddresses({presale}),"Enter a mainnet Fair Launch address.");
+    const cluster="mainnet-beta";
+    // Reuse the authoring form's finalized checks and package construction.
+    // Enumerate returned fields so neither archive nor executable can leak into MCP.
+    const p=await prepareSaleLp(presale,policy,readerOf(cluster),pinOf(cluster),resolver);
+    return {read_only:true,cluster,presale,policy,program:p.program,recipient:p.recipient,
+      statement_hash:p.statementHash,build_hash:p.buildHash,statement:p.statement,
+      ...(p.solution ? {solution:p.solution} : {}),
+      submit_url:"https://leanclient.app/directory/submit?lp="+presale+"&program="+p.program+"&policy="+policy,
+      guide_url:LP_GUIDE,scope:p.description,
+      next_steps:[
+        "Open submit_url and prepare the statement. Compare the sale, controller, LP recipient and both hashes. Stop on any difference.",
+        p.solution ? "Review the generated Solution.lean template and check it locally against the downloaded statement." :
+          "Download the statement and prove Solution.target in Solution.lean for every reachable call, including privileged paths.",
+        "Use this statement in the free proof form. Review the public files and both wallet messages before signing.",
+        "After acceptance, call review_fair_launch to inspect pool.lp_proof. Custody needs a separate check after settlement. A proof does not create a venue lock."
+      ]};
+  });
   tool("review_fair_launch", "Investigate one mainnet Fair Launch before contributing. From a finalized snapshot check identities, custody, permissions, LP, fees and release hashes against optional requirements. Get the exact local replay command and proof limits. No wallet, transaction, hosted execution or safety verdict.", reviewSchema, ["presale"], async a=>{
     need(validAddresses(a),"Use canonical Solana addresses for the sale and optional identities.");
     const c="mainnet-beta";

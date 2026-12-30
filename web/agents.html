@@ -44,6 +44,13 @@
         <div class="agent-copy"><blockquote id="example">Use review_fair_launch on [Fair Launch address]. Who can mint, freeze transfers, withdraw liquidity or change the rules? Check vault backing, fees, limits and refund dates. Use check_presale to confirm the sale terms and settlement state. Review the pinned replay tool, then reproduce the applicable proofs locally in isolation. Report any risks, what you checked yourself and what remains unknown. Stop before any transaction.</blockquote>
           <button class="go ghost" type="button" data-copy="example">Copy prompt</button></div>
       </section>
+      <section id="lp-proofs">
+        <h2>Prove what the LP controller can sign</h2>
+        <p>On eligible Lean AMM v2 and Meteora DAMM v2 sales, anyone can prepare a statement for the frozen program that controls the position. Choose <code>no-sign</code> to exclude LP signatures or <code>fees</code> to permit direct venue fee claims only.</p>
+        <div class="agent-copy"><blockquote id="lpExample">Use prepare_lp_proof with presale [Fair Launch address] and policy "fees". Show me the controller, recipient, statement hash, build hash and submission link. Explain which calls the proof must cover. Do not sign or upload anything.</blockquote>
+          <button class="go ghost" type="button" data-copy="lpExample">Copy prompt</button></div>
+        <p>After settlement, <code>review_fair_launch</code> with <code>require_proven_lp_custody</code> requires a no-sign proof and a matching position. The fee policy cannot satisfy it. Use <code>require_locked_lp</code> to check the original lock or burn terms. <a href="https://leanclient.app/docs#lp-proofs">Follow the builder guide →</a></p>
+      </section>
       <section id="raise-token">
         <h2>Raise in a token you choose</h2>
         <p>Each launch takes one currency. For a custom mainnet raise, the same mint supplies contributions, the launch fee, refunds and the quote side of the pool. USD estimates are for display only. The program calculates caps and payments in the selected token.</p>

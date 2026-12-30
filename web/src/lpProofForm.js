@@ -7,7 +7,7 @@ import {SYSTEM} from "./market.js";
 
 export const lpProofForm = `<details class="fp-lp" id="fpLp">
   <summary>Prove LP restrictions <small>Optional</small></summary>
-  <p>Generate a Lean statement from the deployed code of the program that receives the liquidity position.</p>
+  <p>Generate a Lean statement from the deployed code of the program that receives the liquidity position. <a class="sb-link" id="fpLpGuide" href="https://leanclient.app/docs#lp-proofs" target="_blank" rel="noopener noreferrer">LP proof guide ↗</a></p>
   <div class="field"><label for="fpLpSale">Fair Launch address</label>
     <input id="fpLpSale" maxlength="44" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Paste the sale address"></div>
   <div class="field"><label for="fpLpPolicy">Restriction to prove</label>
@@ -32,15 +32,16 @@ export const lpProofForm = `<details class="fp-lp" id="fpLp">
     <details><summary>How to prove this locally</summary>
       <p>Download and extract the statement. Keep its files unchanged. In a Lean 4.36.0 project with the
         <a href="https://github.com/Lean-Client/lean-solana-kit/tree/490190a5da8e195a93a172203863c15a6e5abf7f" target="_blank" rel="noopener noreferrer">pinned Solana kit</a>
-        built, set KIT to the kit directory. From the extracted folder, run</p>
-      <pre class="src" tabindex="0">mkdir -p Bounty
+        built with <code>lake build Kit Spec</code>, set <code>KIT</code> to its absolute path. From the extracted folder, run</p>
+      <pre class="src" tabindex="0">export ELAN_TOOLCHAIN=leanprover/lean4:v4.36.0
+mkdir -p Bounty
 node "$KIT/scripts/spec-gen.mjs" program.so prog &gt; Bounty/Built.lean
 export LEAN_PATH=".:$KIT/.lake/build/lib/lean:$KIT/.lake/packages/lean-svm/.lake/build/lib/lean"
-lean -o Bounty/Built.olean Bounty/Built.lean
-lean -o Bounty.olean Bounty.lean</pre>
+lean -j 2 -o Bounty/Built.olean Bounty/Built.lean
+lean -j 2 -o Bounty.olean Bounty.lean</pre>
       <p>In <code>Solution.lean</code>, import <code>Bounty</code> and prove <code>theorem Solution.target : Bounty.Target</code>.
         Cover every reachable call, including admin and error paths. A proof about a separate model will not match.</p>
-      <p>Check with <code>lean Solution.lean</code>. Choose “Use this statement” and paste the proof into step 3.
+      <p>Check with <code>lean -j 2 Solution.lean</code>. Choose “Use this statement” and paste the proof into step 3.
         The checker generates <code>Bounty/Built.lean</code> independently. Leave it out of your upload.</p>
     </details>
   </div>
@@ -67,12 +68,19 @@ export function mountLpProof({$,ctx,params,apply,editable}) {
     prepare.disabled=false;
     prepare.textContent="Prepare statement";
     $("LpScope").textContent=policyText[policy.value] || "";
+    const context=address(sale.value.trim()) && Object.hasOwn(policyText,policy.value)
+      ? "?lp="+sale.value.trim()+"&policy="+policy.value : "";
+    $("LpGuide").href="https://leanclient.app/docs"+context+"#lp-proofs";
     note("");
   }
   function matches(p) {
     requireThat(address(p.program) && (!target || target===p.program) &&
       (!$("Program").value.trim() || $("Program").value.trim()===p.program),
       "The program does not match this sale’s LP recipient. Check both addresses before continuing.");
+  }
+  if(!linked && params.get("template")==="lp"){
+    $("Lp").open=true;
+    if(params.get("policy")==="fees")policy.value="fees";
   }
   if(linked){
     $("Lp").open=true;

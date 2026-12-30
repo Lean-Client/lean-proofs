@@ -2575,11 +2575,12 @@ export function launchPage(x) {
         <label class="check"><input type="checkbox" id="wQOnly"${W.qOnly ? " checked" : ""}> <span><b>Collect fees in ${quoteLabel(W)} only</b> (recommended): fee earners are paid in ${quoteLabel(W)}, not in your token.</span></label>`
       : v === LV.AMM_V2 ? `${nativeFeeEditor(pl.native, W.nativeFees, quoteLabel(W), lp === 0, esc)}<div class="msg warn">${AMM_WARNING}</div>`
       : `<p class="note">This sale opens a pool on the frozen Lean AMM v1 program with a fixed 1% trading fee.</p>`;
+    const supportsProof=W.cluster==="mainnet-beta" && (v===LV.AMM_V2 || v===LV.DAMM);
     const lpOpts = (v === LV.AMM ? [[2, "Burned", "The LP tokens are destroyed. No holder can use them to withdraw liquidity. Fees stay in the pool."], [1, "Unlocked, to a wallet", "Whoever you name can withdraw the liquidity at any time. Buyers see this in red."]]
       : v === LV.DLMM ? [[0,"Locked at launch","The launch program holds the position. The recipient can only collect fees."],[1,"Unlocked","The recipient can collect fees and withdraw the entire position."]]
-      : [[0, v === LV.AMM_V2 ? "Locked at launch" : "Permanently locked", "The venue locks the liquidity. You choose who collects its share of trading fees. Venue programs can change."], [1, "Unlocked, to a wallet", "Whoever you name can withdraw the liquidity at any time. Buyers see this in red."]]);
-    const to = lp === 2 ? "" : `<div class="field"><label>${lp === 0 ? "Its trading fees go to" : "The LP goes to"}</label><div class="lquick">${[...(W.handover ? [["proto", "Your protocol program"]] : []), ["me", "Your wallet"], ["other", "Another wallet"]].map(([k, n]) => `<button type="button" data-lpto="${k}" aria-pressed="${W.lpTo === k}">${n}</button>`).join("")}</div>
-        ${W.lpTo === "other" ? `<label for="wLpOther">${lp === 0 ? "Trading fee recipient" : "Liquidity recipient"}</label><input id="wLpOther" spellcheck="false" value="${esc(W.lpOther)}" placeholder="a wallet address">` : ""}
+      : [[0, v === LV.AMM_V2 ? "Locked at launch" : "Permanently locked", "The venue locks the liquidity. You choose who collects its share of trading fees. Venue programs can change."], [1, supportsProof?"Unlocked":"Unlocked, to a wallet", "The position carries withdrawal rights. Check who controls the recipient address."]]);
+    const to = lp === 2 ? "" : `<div class="field"><label>${lp === 0 ? "Its trading fees go to" : "The LP goes to"}</label><div class="lquick">${[...(W.handover ? [["proto", "Your protocol program"]] : []), ["me", "Your wallet"], ["other", supportsProof && lp===1?"Another address":"Another wallet"]].map(([k, n]) => `<button type="button" data-lpto="${k}" aria-pressed="${W.lpTo === k}">${n}</button>`).join("")}</div>
+        ${W.lpTo === "other" ? `<label for="wLpOther">${lp === 0 ? "Trading fee recipient" : "Liquidity recipient"}</label><input id="wLpOther" spellcheck="false" value="${esc(W.lpOther)}" placeholder="${supportsProof && lp===1?"wallet or program-derived address":"a wallet address"}">` : ""}
         <small class="hint">${v === LV.DLMM ? "These rights stay with this address. A protocol must be able to sign for its destination." : W.lpTo === "proto" ? `Recommended when your program is built to ${lp === 0 ? `claim fees with the ${v === LV.DAMM || v === LV.AMM_V2 ? "position NFT" : "fee key NFT"}` : "hold the LP"}: this page cannot check that it is. It goes to your program's destination ${pl.protocol ? esc(short(pl.protocol.destination)) : "(choose the program below)"}.` : W.lpTo === "me" ? `${me() ? esc(short(me())) : "Connect your wallet"}: ${lp === 0 ? `it receives ${v === LV.DAMM || v === LV.AMM_V2 ? "the position's NFT" : "Raydium's fee key NFT"}, which collects the fees (it can be passed on).` : v === LV.AMM_V2 ? "it receives the unlocked position NFT." : "it receives the LP tokens."}` : "Any wallet."}</small></div>`;
     return `<h3 class="sub">Trading fee</h3>${fee}
       <h3 class="sub">Liquidity</h3>
@@ -2589,7 +2590,8 @@ export function launchPage(x) {
         <span>${lp===2?"LP tokens burned":lp===0?"Liquidity locked":"LP holder can withdraw"}</span>
       </div>
       <div class="opts two">${lpOpts.map(([k, n, d2]) => `<button type="button" class="opt" data-lp="${k}" aria-pressed="${lp === k}"><b>${n}</b><span>${d2}</span></button>`).join("")}</div>${to}
-      ${lp === 1 ? `<div class="msg bad">Unlocked: the LP's holder can remove the pool's liquidity at any time after launch. Every page showing this launch says so in red.</div>` : ""}`;
+      ${lp === 1 ? `<div class="msg bad">The venue will allow the LP holder to withdraw liquidity after launch.</div>` : ""}
+      ${supportsProof ? '<p class="note">Sending the position to a program? <a href="https://leanclient.app/docs#lp-proofs" target="_blank" rel="noopener noreferrer">Check LP proof eligibility ↗</a> before announcing. A proof cannot add a venue lock.</p>' : ""}`;
   }
   /** The protocol program's fields (in the advanced part of "Pool & team"). */
   function protoHtml(pl) {

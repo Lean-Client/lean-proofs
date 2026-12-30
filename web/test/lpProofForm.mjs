@@ -69,6 +69,8 @@ try {
     await go(linked+"&binary=ignored&source=ignored&url=ignored");
     assert(await tab.isVisible("#fpLpSale"));
     assert.equal(await tab.inputValue("#fpLpSale"),sale);
+    assert.equal(await tab.getAttribute("#fpLpGuide","href"),
+      "https://leanclient.app/docs?lp="+sale+"&policy=no-sign#lp-proofs");
     assert.deepEqual(await tab.evaluate(()=>window.requests),[]);
     await tab.check("#fpConsent");
     await tab.click("#fpLpPrepare");
@@ -95,6 +97,10 @@ try {
     assert(await tab.isHidden("#fpLpResult"));
     await go(linked+"&policy=fees");
     assert(await tab.isDisabled("#fpLpPrepare"));
+    await go("?template=lp&policy=fees");
+    assert(await tab.isVisible("#fpLpSale"));
+    assert.equal(await tab.inputValue("#fpLpPolicy"),"fees");
+    assert.equal(await tab.inputValue("#fpLpSale"),"");
     await go("");
     assert(await tab.isHidden("#fpLpSale"));
     await tab.click("#fpLp > summary");

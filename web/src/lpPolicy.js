@@ -76,13 +76,13 @@ export async function prepareLp(options) {
     "Current position custody or liquidity could not be confirmed. Check the NFT, delegates and position balances.");
   return lpStatement(ctx,options.policy,true);
 }
-export async function prepareSaleLp(sale,policy,read,pin) {
+export async function prepareSaleLp(sale,policy,read,pin,resolver=poolResolver()) {
   check(M.isKey(sale)&&pin?.cluster===main,"Enter the mainnet Fair Launch address.");
   try{
     const r=await LV.readLaunch({read,pin,address:sale});
     r.cluster=main;
     if(isLpCandidate(r.l)){
-      const found=await poolResolver().lookup([r.l],main);
+      const found=await resolver.lookup([r.l],main);
       r.l.lpProgram=found.get(r.l.terms.lpDest);
     }
     return await prepareLp({r,pin,read,policy});

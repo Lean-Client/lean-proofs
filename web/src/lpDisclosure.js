@@ -20,7 +20,8 @@ export function lpEvidence(l){
 
 export function lpDisclosure(l,esc,acct){
   const e=lpEvidence(l), url=lpProofLink(l);
-  if(!e)return url?`<div class="ho-links"><a href="${esc(url)}">Prove LP restrictions →</a></div>`:"";
+  const guide=url?`<a href="https://leanclient.app/docs?lp=${esc(l.key)}&amp;policy=${e?.p.policy==="fees"?"fees":"no-sign"}#lp-proofs" target="_blank" rel="noopener noreferrer">LP proof guide ↗</a>`:"";
+  if(!e)return url?`<div class="ho-links"><a href="${esc(url)}">Prove LP restrictions →</a>${guide}</div>`:"";
   const {p,scope,status,fees}=e;
   return `<section class="ho-proof">
     <b>${fees?"Conditional proof · Fee calls only":"Verified proof · No LP signing"}</b>
@@ -28,6 +29,6 @@ export function lpDisclosure(l,esc,acct){
     <p>The launch itself does not lock this LP. The proof depends on the Solana runtime and token and venue rules.${p.venueFrozen?"":" The venue can be upgraded."}${fees?" Fee destinations and the venue’s handling of calls are outside this proof.":""}</p>
     ${p.position?`<p>Position ${acct(p.position.position,"mainnet-beta")} · ${esc(p.position.units)} liquidity units. ${p.position.atLeastOpening===true?"At least the calculated opening units remain.":"The opening amount was not independently verified."} Past withdrawals are not checked.</p>`:""}
     <div class="ho-links"><a href="https://leanclient.app/proofs/${esc(p.id)}">Inspect proof ↗</a>
-      <a href="${esc(lpProofLink(l,p.policy))}">Rebuild statement ↗</a><span>Finalized slot ${esc(String(p.slot))}</span></div>
+      <a href="${esc(lpProofLink(l,p.policy))}">Rebuild statement ↗</a>${guide}<span>Finalized slot ${esc(String(p.slot))}</span></div>
   </section>`;
 }

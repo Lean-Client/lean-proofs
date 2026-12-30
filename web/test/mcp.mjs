@@ -100,6 +100,8 @@ const mainnet="mainnet-beta";
 const hostedMain=LV.pinnedLaunches(win.LPM.launches,mainnet);
 const venueNames={1:"lean_amm",2:"raydium",3:"meteora",4:"lean_amm_v2",5:"meteora_dlmm",[PUMP]:"pump_fun"};
 const about=JSON.parse((await call("about")).content[0].text);
+assert.equal(about.lp_proofs.tool,"prepare_lp_proof");
+assert.equal(about.lp_proofs.guide_url,"https://leanclient.app/docs#lp-proofs");
 assert.deepEqual(about.programs,hostedMain.programs.map(p=>({
   program:p.program,venue:venueNames[p.venue],size:p.size,build_sha256:p.build,...(p.extendedQuote?{extended_quote:true}:{}),...(p.customQuote?{spl_quotes:true}:{}),...(p.instant?{instant_opening:true}:{}),...(p.customSplit?{custom_split:true}:{}),wallet_caps:!!p.customSplit||p.venue===LV.DLMM||p.venue===PUMP||!!p.walletCaps,...(p.scheduled ? {scheduled:true} : {})
 })));
@@ -423,6 +425,21 @@ releasePins[mainnet].capped=Object.fromEntries(venues.map((name,i)=>[
   name,{program:addr("capped release "+name),...capBuilds[i+1]}
 ]));
 const reviewTool=hostedTools.list().find(t=>t.name==="review_fair_launch");
+const prepTool=list.find(t=>t.name==="prepare_lp_proof");
+assert.deepEqual(Object.keys(prepTool.inputSchema.properties),["presale","policy"]);
+assert.deepEqual(prepTool.inputSchema.required,["presale"]);
+assert.equal(prepTool.inputSchema.additionalProperties,false);
+assert.deepEqual(prepTool.inputSchema.properties.policy.enum,["no-sign","fees"]);
+assert.equal(prepTool.inputSchema.properties.policy.default,"no-sign");
+const prepAddress=addr("prep mainnet");
+for(const bad of [{},{presale:M.SYSTEM},{presale:"do-not-echo"},{presale:prepAddress,cluster:"devnet"},
+  {presale:prepAddress,policy:"lp-locked"},{presale:prepAddress,policy:null},
+  {presale:prepAddress,program:addr("inject")},{presale:prepAddress,statement:"do-not-echo"},
+  {presale:prepAddress,rpc:"https://invalid.example"}]) {
+  await reject(hostedTools,"prepare_lp_proof",bad);
+  await reject(blocked,"prepare_lp_proof",bad);
+}
+assert.equal(reads,0);
 assert(reviewTool && !("rpc" in reviewTool.inputSchema.properties));
 assert.equal(reviewTool.inputSchema.properties.require_proven_lp_custody.type,"boolean");
 for(const bad of [{presale:"mint; run"},{presale:addr("review"),rpc:"do-not-echo"},{presale:addr("review"),cluster:"devnet"},
@@ -1449,7 +1466,8 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
           assert.deepEqual([47,56,65].map(i=>data.readBigUInt64LE(i)),[63n,27n,10n].map(x=>x*whole/100n));
         }
       }
-      const reviewedBytes=Buffer.from("reviewed fixture"),seed=Buffer.from("treasury");
+      const {minimal:reviewedBytes}=await import("./lpProgramCode.mjs");
+      const seed=Buffer.from("treasury");
       const reviewed=install(addr("reviewed protocol"),reviewedBytes,16);
       const controlled=addr("controlled mint");
       setAccount(world,controlled,{owner:M.TOKEN,data:mintData({supply:whole,mintAuthority:wallet}),lamports:2000000});
@@ -1539,6 +1557,35 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
       assert.equal(lpFacts.pool.lp_proof,undefined);
       assert.equal(lpResult.pool.lp_proof,undefined);
       assert.equal(lpResult.policy.find(x=>x.id==="require_proven_lp_custody").status,"unmet");
+      // Compare both LP authoring paths against the same synthetic frozen
+      // deployment. A ready statement or template never marks a proof accepted.
+      const startPreparing=fixtureMethods.length;
+      const prep=(presale,policy)=>readResult(lpServer,"prepare_lp_proof",{presale,...(policy?{policy}:{})});
+      const pinnedPrep=await prep(announced.launch), externalPrep=await prep(external);
+      const feePrep=await prep(external,"fees");
+      for(const [o,sale,owner,policy] of [[pinnedPrep,announced.launch,destination,"no-sign"],
+        [externalPrep,external,recipient,"no-sign"],[feePrep,external,recipient,"fees"]]){
+        assert.equal(o.cluster,mainnet);
+        assert.equal(o.read_only,true);
+        assert.equal(o.presale,sale);
+        assert.equal(o.policy,policy);
+        assert.equal(o.recipient,owner);
+        assert.equal(o.program,reviewed.program);
+        assert.equal(o.submit_url,submitLink(sale).replace("policy=no-sign","policy="+policy));
+        assert.equal(o.guide_url,about.lp_proofs.guide_url);
+        assert.equal(o.build_hash,paddedHash);
+        assert.match(o.statement_hash,/^[0-9a-f]{64}$/);
+        assert.match(o.statement,/import Bounty.Built/);
+        assert.equal(o.statement.includes("def feeOnly"),policy==="fees");
+        assert.match(o.solution,/theorem Solution.target : Bounty.Target/);
+        assert(o.scope.includes(sale) && o.scope.includes(owner) && o.scope.includes(paddedHash));
+        assert(o.next_steps.every(s=>typeof s==="string"));
+        assert.doesNotMatch(JSON.stringify(o),/transaction_base64|"archive"|"binary"|fixture\.invalid/);
+      }
+      assert.equal(new Set([externalPrep,pinnedPrep,feePrep].map(o=>o.statement_hash)).size,3);
+      assert.equal((await prep(external,"no-sign")).statement_hash,externalPrep.statement_hash);
+      await reject(lpServer,"prepare_lp_proof",{presale:locked},/recognized protocol LP recipient/);
+      assert(fixtureMethods.slice(startPreparing).every(m=>["getMultipleAccounts","getGenesisHash"].includes(m)));
       await reject(lpServer,"check_presale",{presale:external,lpProof:{policy:"no-sign"}});
       const customRead=await readResult(lpServer,"check_presale",{presale:external,rpc:"https://fixture.invalid"});
       assert.equal(customRead.pool.lp_program,undefined);
@@ -1557,7 +1604,12 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
       assert.equal(lpResult.pool.announced_lock_or_burn,false);
       assert.equal(lpResult.policy_status,"unmet");
       assert(lpResult.findings.some(x=>x.id==="liquidity" && x.severity==="risk"));
-      assert(lpResult.directory_targets.some(x=>x.role==="lp_program" && x.address===reviewed.program && x.code_sha256===reviewed.build));
+      // Directory discovery trims trailing zeros, including the ELF exit
+      // instruction's reserved operands. LP statements bind the full payload.
+      const trimmed=reviewedBytes.subarray(0,reviewedBytes.findLastIndex(b=>b!==0)+1);
+      const directoryDigest=createHash("sha256").update(trimmed).digest("hex");
+      assert.notEqual(directoryDigest,externalPrep.build_hash);
+      assert(lpResult.directory_targets.some(x=>x.role==="lp_program" && x.address===reviewed.program && x.code_sha256===directoryDigest));
       assert(lpResult.follow_up_on_lean_mcp.some(x=>x.tool==="evaluate_program" && x.arguments.address===reviewed.program));
       const beforeLp=searched;
       searched=[external,locked];
@@ -1593,7 +1645,17 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
          policyReport({slot:1233}),policyReport({sale:locked}),policyReport({position:null}),policyReport({recipient:wallet}),
          policyReport({position:{mint:positionMint,atLeastOpening:false}})])
         assert.equal(item.policy.find(x=>x.id==="require_proven_lp_custody").status,"unmet");
+      const withCall=Buffer.from(reviewedBytes);
+      withCall[120]=0x85;
+      withCall.writeUInt32LE(0xa22b9c85,124);
+      install(reviewed.program,withCall,16);
+      const changedPrep=await prep(external);
+      assert.notEqual(changedPrep.statement_hash,externalPrep.statement_hash);
+      assert.notEqual(changedPrep.build_hash,externalPrep.build_hash);
+      assert(!("solution" in changedPrep));
+      await reject(lpServer,"prepare_lp_proof",{presale:announced.launch});
       install(reviewed.program,reviewedBytes,16,wallet);
+      await reject(lpServer,"prepare_lp_proof",{presale:external},/frozen/);
       const fallback=await lpCheck();
       assert.equal(fallback.pool.lp_program,undefined);
       assert.match(fallback.flags.join(" "),/withdrawal rights on transfer/);

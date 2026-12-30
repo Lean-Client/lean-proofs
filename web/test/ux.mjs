@@ -261,6 +261,9 @@ try {
     await p.click('[data-copy="claudeCommand"]');
     assert.equal(await p.evaluate(() => window.copiedText), "claude mcp add --transport http lean-launch https://launch.leanclient.app/mcp");
     await fit(p);
+    await p.click('[data-copy="lpExample"]');
+    assert.match(await p.evaluate(()=>window.copiedText),/prepare_lp_proof.*policy "fees".*Do not sign or upload/);
+    assert.equal(await p.getAttribute("#lp-proofs a","href"),"https://leanclient.app/docs#lp-proofs");
     await p.click('[data-copy="example"]');
     assert.match(await p.evaluate(() => window.copiedText), /review_fair_launch.*check_presale.*reproduce.*Stop before any transaction/);
     await fit(p);
@@ -385,6 +388,7 @@ try {
     await visible("#paTitle");
     assert.equal(await p.getAttribute("#publish a", "href"), "/directory/submit");
     assert.match(await p.innerText("#publish"), /two wallet messages/);
+    assert.equal(await p.locator('#publish a[href="https://leanclient.app/docs#lp-proofs"]').count(),1);
     assert.equal((await p.locator("#endpoint").textContent()).trim(), "https://proofs.leanclient.app/mcp");
     await fit(p);
     await p.click('[aria-controls="paClaude"]');
