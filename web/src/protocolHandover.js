@@ -2,6 +2,7 @@
 // authorities, executable identity and independent build evidence are separate.
 import { FINALIZED, RECLAIMED, refundable } from "./launch.js";
 import { CPMM, split } from "./launchverify.js";
+import {lpEvidence,lpDisclosure} from "./lpDisclosure.js";
 import { icon } from "./ui.js";
 
 export const noHandover = (l, now) => l.state === RECLAIMED ||
@@ -53,6 +54,8 @@ function liquidity(l, failed) {
   if (pendingLP(l))
     return ["warn", l.terms.lpLock === 1 ? "Transfer pending" : "Lock pending"];
   if (l.terms.lpLock === 0) return ["info", l.lpToProtocol ? "Lock with protocol fee rights" : l.state === FINALIZED ? "Lock recorded" : "Lock at launch"];
+  const proof=lpEvidence(l);
+  if(proof)return ["info",proof.label];
   return l.lpToProtocol ? ["info", "Protocol-managed (unlocked)"] : ["warn", "Unlocked to a wallet"];
 }
 
@@ -75,7 +78,7 @@ export function handoverHtml(r, buildStatus, {esc, fmt, pct, qsym, acct, dirLink
   const brief = failed ? "Sale ended without a transfer" : [
     l.tProtocol ? share+" of tokens" : null,
     l.poolBps < 9500n ? pct(9500n-l.poolBps,10000n)+" of raise" : null,
-    l.lpToProtocol ? pending ? lp[1] : l.terms.lpLock === 1 ? "Unlocked LP" : "LP fees" : null,
+    l.lpToProtocol ? pending || lpEvidence(l) ? lp[1] : l.terms.lpLock === 1 ? "Unlocked LP" : "LP fees" : null,
     l.mintMode === 1 ? (mint[1]==="Revoked" ? "Mint revoked" : "Mint authority") : null,
   ].filter(Boolean).join(" · ");
   const badge = conflict || (missing ? ["none", "Checks incomplete"] :
@@ -109,13 +112,14 @@ export function handoverHtml(r, buildStatus, {esc, fmt, pct, qsym, acct, dirLink
       <div class="ho-notes">
         <p>${esc(mint[2])}${r.mint?.mintAuthority?" Current authority "+acct(r.mint.mintAuthority,c)+".":""}</p>
         ${pending ? "<p>Fair Launch still holds the LP position. A separate transaction must complete the announced transfer or lock.</p>" :
-          !failed && l.lpToProtocol && l.terms.lpLock===1 ? `<p>${settled?"The program received LP withdrawal rights at settlement. The position may have moved since then.":"If the sale settles, the program receives an unlocked LP position."} Its code governs withdrawals.</p>`:""}
+          !failed && !lpEvidence(l) && l.lpToProtocol && l.terms.lpLock===1 ? `<p>${settled?"The program received LP withdrawal rights at settlement. The position may have moved since then.":"If the sale settles, the program receives an unlocked LP position."} Its code governs withdrawals.</p>`:""}
         <p>${buildStatus==="verified"?"Solana Verify reports a matching source build. ":buildStatus==="mismatch"?"The registered build differs from the deployed program. ":buildStatus==="unverified"?"Solana Verify has no matching build on record. ":""}The pinned hash identifies the program bytes. Fair Launch proofs do not cover the receiving program’s behavior.</p>
       </div>
       <div class="ho-links"><span>Program ${acct(p.program,c)}</span><span>Destination ${acct(p.destination,c)}</span>
         ${dirLink(p.program,c,"Proof directory ↗")}
         ${c==="mainnet-beta"?`<a href="https://verify.osec.io/status/${esc(p.program)}" target="_blank" rel="noopener noreferrer">Build record ↗</a>`:""}
       </div>
+      ${!failed && c==="mainnet-beta" ? lpDisclosure(l,esc,acct) : ""}
       <div class="ho-pin">Seed / bump <code>${esc(new TextDecoder().decode(p.seed) || "(none)")} / ${esc(String(p.destBump))}</code></div>
       ${r.proto?.authority ? `<div class="ho-pin">Upgrade authority ${acct(r.proto.authority,c)}</div>`:""}
       <div class="ho-pin">Pinned SHA-256 <code>${esc(p.hash)}</code></div>

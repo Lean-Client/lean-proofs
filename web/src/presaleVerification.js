@@ -2,6 +2,7 @@
 import {PUMP,PUMP_ID} from "./pump.js";
 import {FINALIZED, RECLAIMED, refundable, programData, DLMM_PROGRAM} from "./launch.js";
 import {CPMM, AMM_V2, AMM, DAMM, DLMM, VENUES, NATIVE_AMM, netOf, CLOCK} from "./launchverify.js";
+import {lpEvidence} from "./lpDisclosure.js";
 import {programStatus} from "./protocolLp.js";
 import {handoverChecks,pendingLP,protocolMint} from "./protocolHandover.js";
 import {inspectCreatorMint} from "./creatorToken.js";
@@ -15,6 +16,8 @@ function liquidityCheck(l,now){
   if(pendingLP(l))
     return type===1?["warn","Transfer pending","The pool exists. The launch still holds the position. Once transferred, its holder can withdraw liquidity.","Withdrawal rights pending"]:
       ["warn","Lock pending","The pool exists. The extra step that locks its liquidity has not completed.","Extra step required"];
+  const proof=lpEvidence(l);
+  if(proof)return ["none",proof.label,proof.scope+" "+proof.status+" No venue lock was required by the launch.",proof.pending?"Awaiting settlement":"Custody checked · slot "+proof.p.slot];
   if(type===1 && l.lpProgram)
     return ["warn","Protocol LP · Unlocked",l.state===FINALIZED ?
       "The recorded recipient is a frozen program’s pool address. This does not confirm who holds the position today." :

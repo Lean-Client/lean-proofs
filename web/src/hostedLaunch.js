@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { ACTIVE_VAULT } from "./vaultRelease.js";
 import { launchTools } from "./mcp.js";
 
 const win = {};
@@ -14,6 +15,8 @@ export const tools = launchTools({ pins, verify: nodes, allowCustomRpc: false,
     try {
       const r = await fetch(url, { ...opts, redirect: "error", signal: opts.signal || AbortSignal.timeout(12000) });
       if (!r.ok) throw Error();
+      // Public proof records are streamed through a bounded signature verifier.
+      if (!opts.body && url.startsWith(ACTIVE_VAULT.api+"/api/")) return r;
       const data = await r.json();
       if (data?.error) throw Error();
       return { ok: true, status: r.status, json: async () => data };

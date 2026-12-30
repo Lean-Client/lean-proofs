@@ -48,6 +48,49 @@ const clockClose = (a, b) => { const v = (c) => new DataView(c.data.buffer, c.da
 const agree = (x, y, addresses = []) => x.every((a, i) => (a === null) === (y[i] === null) && (a === null || (a.owner === y[i].owner && a.lamports === y[i].lamports && a.executable === y[i].executable
   && (sameBytes(a.data, y[i].data) || (addresses[i] === CLOCK && clockClose(a, y[i]))))));
 
+// Exactly one bank supplies the full snapshot. An independent node with a
+// ten-key cap may corroborate every byte, never supply a partial result.
+const capped = Symbol('limited account count');
+const bankKey = k => typeof k === 'string' && k.length <= 44 && M.isKey(k);
+const bankError = () => fail('Could not verify a single finalized mainnet snapshot.');
+async function lpNode(url, keys, fetchFn) {
+  const signal = AbortSignal.timeout(6000);
+  async function call(method, params) {
+    const r = await fetchFn(url, {method:'POST', credentials:'omit', redirect:'error', referrerPolicy:'no-referrer',
+      signal, headers:{'content-type':'application/json'}, body:JSON.stringify({jsonrpc:'2.0', id:1, method, params})});
+    if (method==='getMultipleAccounts' && r.status===403 && keys.length>10)throw capped;
+    if (r.ok === false || r.redirected) bankError();
+    const j = await r.json();
+    if (j?.jsonrpc !== '2.0' || j.id !== 1 || j.error || !j.result) bankError();
+    return j.result;
+  }
+  // Check the network on each node whose accounts can count toward consensus.
+  if (await call('getGenesisHash', []) !== '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d') return null;
+  const r = await call('getMultipleAccounts', [keys,{encoding:'base64',commitment:'finalized'}]);
+  const slot = r.context?.slot;
+  if (!Number.isSafeInteger(slot) || slot <= 0 || !Array.isArray(r.value) || r.value.length !== keys.length) bankError();
+  let budget = 10 << 20;
+  const values = Array.from(r.value, a => {
+    if (a === null) return null;
+    if (!bankKey(a?.owner) || typeof a.executable !== 'boolean' ||
+        !Number.isSafeInteger(a.lamports) || a.lamports < 0 || !Array.isArray(a.data) ||
+        a.data.length !== 2 || a.data[1] !== 'base64' || typeof a.data[0] !== 'string' ||
+        a.data[0].length > 4*Math.ceil(budget/3)) bankError();
+    const raw = atob(a.data[0]);
+    if (btoa(raw) !== a.data[0] || (a.space !== undefined && a.space !== raw.length) ||
+        (budget -= raw.length) < 0) bankError();
+    return {owner:a.owner, executable:a.executable, lamports:BigInt(a.lamports),
+      data:Uint8Array.from(raw, c => c.charCodeAt(0))};
+  });
+  const clock = values[keys.indexOf(CLOCK)];
+  if (clock?.owner !== 'Sysvar1111111111111111111111111111111111111' || clock.executable ||
+      clock.data.length !== 40) bankError();
+  const view = new DataView(clock.data.buffer, clock.data.byteOffset, clock.data.byteLength);
+  if (view.getBigUint64(0,true) !== BigInt(slot) ||
+      Math.abs(Number(view.getBigInt64(32,true))-Date.now()/1000) > 90) bankError();
+  return {slot,values};
+}
+
 /** A chain reader over nodes asked directly: read(addresses) → for each, { owner, lamports, data } or null. Every
  * node is asked; at least `min` (default 2) must answer, and all that answer must give the same owner, lamports and bytes for
  * every account (asked again after `retryMs`, then twice and three times that, if too few answer or they differ: public nodes limit bursts, and an account may have changed between two reads).
@@ -76,6 +119,30 @@ export function rpcReader(urls, fetchFn = fetch, { min = 2, retryMs = 1500 } = {
   };
   const read = addresses => query(addresses, 'confirmed');
   read.finalized = addresses => query(addresses, 'finalized');
+  read.lpBank = async addresses => {
+    if (!Array.isArray(addresses) || !addresses.length || addresses.length > 32 ||
+        !addresses.every(bankKey) || list.length < min) bankError();
+    const keys = [...new Set([CLOCK,...addresses])];
+    if (keys.length > 32 || keys.includes(undefined)) bankError();
+    // Never expose reader URLs or upstream diagnostics to the page.
+    const replies = await Promise.allSettled(list.map(url => lpNode(url, keys, fetchFn)));
+    const banks = replies.filter(r => r.status === 'fulfilled').map(r => r.value);
+    if (!banks.length || banks.includes(null) ||
+        !banks.every(b => agree(banks[0].values,b.values,keys))) bankError();
+    const {slot,values} = banks[0];
+    let votes=banks.length;
+    if(votes<min)for(const [n,r] of replies.entries()){
+      if(r.status!=="rejected"||r.reason!==capped)continue;
+      for(let i=1;i<keys.length;i+=9){
+        const group=[CLOCK,...keys.slice(i,i+9)];
+        const other=await lpNode(list[n],group,fetchFn).catch(bankError);
+        if(!other||!agree([values[0],...values.slice(i,i+9)],other.values,group))bankError();
+      }
+      votes++;
+    }
+    if(votes<min)bankError();
+    return {slot,accounts:new Map(keys.map((k,i)=>[k,values[i]]))};
+  };
   // Read a finalized loader header without transferring a multi-megabyte executable.
   read.programHeader = addresses => query(addresses, 'finalized', true);
   read.genesisHash = async () => {

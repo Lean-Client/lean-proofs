@@ -33,6 +33,7 @@ import { mountFreeProof, renderFreeProofs } from "./freeProof.js";
 import { vaultActions } from "./vaultClient.js";
 import { mountVault } from "./vaultPanel.js";
 import * as LV from "./launchverify.js";
+import {prepareSaleLp} from "./lpPolicy.js";
 import { pathOfHash, viewOfPath, TITLES, LAUNCH_TITLE, clientSite, directoryHome as mainDirectory, presalesHome, ownsPath } from "./routes.js";
 
 globalThis.Buffer = globalThis.Buffer || Buffer;
@@ -1810,7 +1811,8 @@ function route() {
     if (v === "free") {
       if (!freeForm) {
         const {wallet,connect,readFile,signMessage} = sponsorContext();
-        freeForm = {...mountFreeProof($("view-free"),publication,{wallet,connect,readFile,read:proofReader(),signMessage,go},arg),key};
+        const prepareLp = (sale,policy)=>prepareSaleLp(sale,policy,readerOn("mainnet-beta"),LV.pinnedLaunches(cfg.launches,"mainnet-beta"));
+        freeForm = {...mountFreeProof($("view-free"),publication,{wallet,connect,readFile,read:proofReader(),signMessage,go,prepareLp},arg),key};
         if (arg) { curProg = null; dir.loaded = 0; }
       } else freeForm.refresh();
     }

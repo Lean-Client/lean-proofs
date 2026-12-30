@@ -390,3 +390,7 @@
   .ho-body dt { font-size: 12px; }
   .ho-links { column-gap: 14px; }
 }
+.ho-proof { padding: 14px 16px; margin: 12px 0; background: var(--page); border-radius: 12px; color: var(--ink-2); }
+.ho-proof b { color: var(--ink); }
+.ho-proof p { margin: 6px 0; }
+.ho-proof .ho-links { margin: 10px 0 0; }

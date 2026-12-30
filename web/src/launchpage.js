@@ -7,6 +7,8 @@ import {dlmmSourceFor} from "./dlmmEvidence.js";
 import {previewGroup,indexAddresses} from "./launchIndex.js";
 import {handoverHtml,noHandover,pendingLP,protocolMint} from "./protocolHandover.js";
 import {protocolBuild} from "./protocolBuild.js";
+import {lpEvidence,lpDisclosure} from "./lpDisclosure.js";
+import {assessLp,lpEligible} from "./lpPolicy.js";
 import {isLpCandidate,poolResolver} from "./protocolLp.js";
 import {liquidityState} from "./presaleVerification.js";
 import {launchEvidencePanel,wireLaunchEvidence} from "./launchEvidencePanel.js";
@@ -182,11 +184,30 @@ export function launchPage(x) {
   const lpResolver = poolResolver();
   // Apply only to decoded sales. Never trust a preview or change settlement terms.
   async function identifyLp(rows,c) {
-    const eligible=rows.filter(r=>isLpCandidate(r.l) && !noHandover(r.l,r.now));
-    if(!eligible.length || c!=="mainnet-beta")return false;
+    if(c!=="mainnet-beta")return false;
+    const active=rows.filter(r=>!noHandover(r.l,r.now));
+    const eligible=active.filter(r=>isLpCandidate(r.l));
     const matches=await lpResolver.resolve(eligible.map(r=>r.l),c,read(c)).catch(()=>new Map());
     for(const r of eligible)r.l.lpProgram=matches.get(r.l.terms.lpDest);
     return matches.size>0;
+  }
+  async function checkLp(r,c){
+    if(c!=="mainnet-beta" || !lpEligible(r.l) || noHandover(r.l,r.now))return false;
+    const result=await assessLp({r:{...r,cluster:c},pin:pinOf(c),read:read(c)});
+    if(result)r.l.lpProof=result;
+    return !!result;
+  }
+  // Do not hold up the list or replace user input while checking proofs.
+  async function proofBadges(g){
+    if(g.cluster!=="mainnet-beta")return;
+    const pending=g.items.filter(r=>lpEligible(r.l)).sort((a,b)=>b.l.announced-a.l.announced).values();
+    async function worker(){
+      for(const r of pending){
+        if(groupFor(g.cluster)!==g || !onList())return;
+        if(await checkLp(r,g.cluster) && onList() && g.cluster===net && browseGroup(net)===g)renderResults();
+      }
+    }
+    await Promise.all([worker(),worker()]);
   }
   const skew = {}; // cluster → the cluster's clock minus this computer's (seconds)
   const nowOn = (c) => Math.floor(Date.now() / 1000) + (skew[c] || 0);
@@ -257,6 +278,8 @@ export function launchPage(x) {
   const lpFate = (l) => {
     const t = l.terms, who = t.lpDest ? whoOf(l) : "";
     if ((l.lpToProtocol || l.lpProgram) && t.lpLock===1) {
+      const proof=lpEvidence(l);
+      if(proof)return {short:proof.label,trust:["i","",proof.scope],line:proof.scope+" "+proof.status,who};
       const line = "the protocol receives an unlocked LP position. Its code governs withdrawals and trading fees";
       return {short:"Protocol-managed LP",trust:["i","",line],line,who};
     }
@@ -363,13 +386,14 @@ export function launchPage(x) {
   const dirLink = (program, c, text = "Its row in the directory →") => `<a href="${PROOFS}/p/${esc(program)}/${esc(c)}" title="The directory's listing comes from this site's backend; this page does not check it">${text}</a>`;
   /** What a protocol gets, in plain words. */
   const protoWords = (l, qd, q) => {
+    const proof=lpEvidence(l);
     const share = `${pct(9500n - l.poolBps, 10000n)} of accepted ${q}`;
     const paid = l.state === L.FINALIZED;
     return [
       paid ? `${fmt(LV.split(l).protocol, qd)} ${q}` : l.poolBps < 9500n ? share : "",
       l.tProtocol ? `${fmt(l.tProtocol, l.decimals)} tokens (${pct(l.tProtocol, l.tPresale + l.tPool + l.tTeam + l.tProtocol)} of the supply)` : "",
       l.lpToProtocol ? (pendingLP(l) ? "LP rights pending transfer" :
-        l.terms.lpLock === 1 ? "an unlocked LP position (its code governs withdrawals)" : "the LP's trading fees (the liquidity stays locked)") : "",
+        proof ? "the LP position ("+proof.label+")" : l.terms.lpLock === 1 ? "an unlocked LP position (its code governs withdrawals)" : "the LP's trading fees (the liquidity stays locked)") : "",
       l.mintMode === 1 ? (l.invalidProtocolDestination ? "mint authority (program control unconfirmed)" : "mint authority (its code governs issuance)") : "",
     ].filter(Boolean);
   };
@@ -381,6 +405,8 @@ export function launchPage(x) {
         `The designated recipient (${esc(whoOf(l))}) can withdraw the pool's liquidity at any time.`;
       return `<div class="${small ? "lc-proto" : "msg bad lprotob"}"><b>⚠ The LP is not locked.</b> ${rights}</div>`;
     }
+    const proof=lpEvidence(l);
+    if(proof && small)return `<div><b>Protocol LP · ${proof.label}</b><span>${proof.scope} ${proof.status} The launch itself does not lock the position.</span></div>`;
     const pending=pendingLP(l),settled=l.state===L.FINALIZED;
     const description=pending?"Fair Launch still holds the position. Transfer to the program is pending.":
       settled?"The launch recorded the program’s pool address as the recipient. The position may have moved since settlement.":
@@ -390,15 +416,16 @@ export function launchPage(x) {
       <summary>
         <span class="ho-mark">${icon("handover")}</span>
         <b>Protocol LP</b><span class="ho-brief">Frozen program · ${esc(short(p.program))} · Its code governs withdrawals.</span>
-        <span class="ho-badge" data-tone="warn">${pending?"Transfer pending":"Unlocked"}</span>${icon("down")}
+        <span class="ho-badge" data-tone="${proof?"info":"warn"}">${proof?.label || (pending?"Transfer pending":"Unlocked")}</span>${icon("down")}
       </summary>
       <div class="ho-body">
         <div class="ho-notes">
-          <p>${description} The program has no upgrade authority. This does not lock liquidity or prove withdrawals are restricted.</p>
+          ${proof?"":`<p>${description} The program has no upgrade authority. This does not lock liquidity or prove withdrawals are restricted.</p>`}
           <p>The recipient matches the program-derived address (PDA) for seed <code>pool</code> and bump ${p.bump}. The program’s code hash was not pinned by the launch.</p>
         </div>
         <div class="ho-links"><span>Program ${acct(p.program,"mainnet-beta")}</span><span>LP recipient ${acct(p.destination,"mainnet-beta")}</span>
           ${dirLink(p.program,"mainnet-beta","Proof directory ↗")}</div>
+        ${lpDisclosure(l,esc,acct)}
       </div>
     </details>`;
   }
@@ -468,7 +495,7 @@ export function launchPage(x) {
         for (const r of g.items) r.name = tokenName(r);
         if (g.items[0]) skew[k.cluster] = g.items[0].now - Math.floor(Date.now() / 1000);
         // Discovery must never delay rendering the board or collecting funds.
-        void identifyLp(g.items,k.cluster).then(changed=>{
+        g.identity=identifyLp(g.items,k.cluster).then(changed=>{
           if(changed && onList() && net===g.cluster && browseGroup(net)===g)renderResults();
         });
         await LM.addMetaplexNames(read(k.cluster), g.items);
@@ -478,7 +505,10 @@ export function launchPage(x) {
     }
     list = { groups, at: Date.now(), indexed };
     if(!groups.some(g=>g.error || (g.unread?.length && !g.items.length)))preview=null;
-    if(onList())for(const g of groups) refreshBadges(g);
+    if(onList())for(const g of groups) {
+      refreshBadges(g);
+      if(g.identity)void g.identity.then(()=>proofBadges(g)).catch(()=>{});
+    }
   }
   function miniBar(l) {
     // The scale and minimum marker stay fixed during an oversubscribed sale.
@@ -610,6 +640,7 @@ export function launchPage(x) {
     const id = esc(r.address);
     const liquidity = pump ? "Bonding curve" : lpWord(l,nowOn(c));
     const controls = l.customToken && tokenWarnings(r.creatorMint,l.mintMode);
+    const proof=lpEvidence(l);
     const allocation = l.protocol && !archived ? protoWords(l,qd,q) : [];
     const cautions = [
       mintWarning(r,c),
@@ -657,7 +688,7 @@ export function launchPage(x) {
         </div>
         <div class="lc-foot">
           ${creatorLabel(l)}
-          ${!archived && !pump && !pendingLP(l) && l.terms.lpLock===1 ? (l.lpProgram ? '<span class="ho-lp">Protocol LP <span class="ho-unlocked">· Unlocked</span></span>' :
+          ${!archived && !pump && !pendingLP(l) && l.terms.lpLock===1 ? (proof ? `<span class="ho-lp">Protocol LP · ${proof.label}</span>` : l.lpProgram ? '<span class="ho-lp">Protocol LP <span class="ho-unlocked">· Unlocked</span></span>' :
             l.lpToProtocol ? '<span class="ho-lp">Protocol LP</span>' : '<span class="bad">LP unlocked</span>') : ""}
           <span data-build="${esc(c)}/${esc(r.program)}" class="${cw[1]}" title="Fair Launch program status">${esc(buildLabel(cw))}</span>
         </div>
@@ -1146,7 +1177,8 @@ export function launchPage(x) {
     r.who = w;
     skew[r.cluster] = r.now - Math.floor(Date.now() / 1000);
     r.name = tokenName(r);
-    const lpCheck=identifyLp([r],r.cluster);
+    const identity=identifyLp([r],r.cluster);
+    const lpCheck=identity.then(()=>checkLp(r,r.cluster));
     await LM.addMetaplexNames(read(r.cluster), [r]);
     if (!current()) return false;
     if (r.l.protocol) {
@@ -1172,9 +1204,21 @@ export function launchPage(x) {
     const props = (await getJson(`/api/programs/${r.program}?cluster=${r.cluster}`).catch(() => null))?.program?.properties || [], build = pinOf(r.cluster).programs.find((p) => p.program === r.program)?.build;
     r.verified = {};
     for (const [id] of SLOTS) { const pp = props.find((x2) => x2.slot === id && x2.record && x2.preflight); if (pp) { const v = await x.verifySlot(pp, id, build); if (v.ok) r.verified[id] = { ...pp, subject: pp.subject || "source" }; } }
-    await lpCheck;
+    // A slow checker cannot block the launch or any claim/refund path.
+    await identity;
+    let timer;
+    const finished=await Promise.race([lpCheck,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),1200);})])
+      .finally(()=>clearTimeout(timer));
     if (!current()) return false;
     cur = r;
+    if(finished===null)lpCheck.then(found=>{
+      if(!found || cur!==r || !current())return;
+      const [view,arg]=x.route();
+      if(view!=="launch" || parseRoute(arg).address!==address || $("lAmount")?.value ||
+        $("lPreviewAmount")?.value || document.activeElement?.closest("#launch") ||
+        document.querySelector("dialog[open], #launch [aria-busy=true], #launch .busy"))return;
+      renderLaunch(address,r.cluster);
+    });
     return true;
   }
   /** The top of a launch: where it stands, the raise against its minimum and maximum, the price, the dates. */
@@ -1273,9 +1317,11 @@ export function launchPage(x) {
       <p class="note">${fin ? "At finalization" : "If this sale succeeds"}, Lean takes 5% of the accepted ${q}, rounded down to the smallest unit. Half goes to the treasury, rounded down, and the rest to buybacks. No token fee applies. ${l.protocol && s.protocol ? "The remaining funds are split between the pool and the protocol." : "The remaining funds open the pool."} Excess deposits are excluded from the fee. A failed sale pays no fee.</p>`;
   }
   function venueCard(r) {
+    const proof=lpEvidence(r.l);
     const l = r.l, c = r.cluster, t = l.terms, f = lpFate(l);
     if (noHandover(l,r.now)) return '<p class="note">This sale ended without a pool. No LP position was created.</p>';
     const lp = pendingLP(l) ? `${lpWord(l,r.now)} · intended recipient ${acct(t.lpDest,c)}` :
+      proof ? `${proof.label} · ${acct(t.lpDest,c)}` :
       (l.lpToProtocol || l.lpProgram) && t.lpLock === 1 ? `Unlocked · protocol-managed · ${acct(t.lpDest,c)}` : l.venue === LV.DLMM ? `${t.lpLock ? "Withdrawal and fee rights" : "Fee rights only"} · ${acct(t.lpDest,c)}` : l.venue === LV.AMM_V2 ? `${t.lpLock ? "Unlocked" : "Locked under current AMM code"} · NFT to ${acct(t.lpDest,c)}` : t.lpLock === 2 ? "burned in Finalize (no one holds it)" : t.lpLock === 1 ? `sent unlocked to ${acct(t.lpDest, c)}: it can withdraw the liquidity` : `locked for ever${l.venue === LV.CPMM ? " in Raydium's locking program" : " (a permanently locked position)"}; its fee rights to ${acct(t.lpDest, c)}`;
     return `<p class="note" style="font-size:14px;color:var(--ink-2)">${esc(VENUE_NOTE[l.venue])}</p>
       <div class="facts"><div><span>Pool</span><b>${l.pool ? acct(l.pool, c) : "made at Finalize"}</b></div><div><span>Trading fee</span><b>${esc(feeWords(l, r.tier))}</b></div>
@@ -1639,7 +1685,7 @@ export function launchPage(x) {
       // Show the latest fill from the same read used to build the transaction. The instruction
       // requests v.a, and the remaining room can still shrink before the wallet signs.
       if (!here() || w !== me() || quoteInput($("lAmount")?.value, qd) !== v.a) return;
-      const latest = t.read.l, got = t.amount;
+      const latest = t.read.l, got = t.amount, proof=lpEvidence(l);
       const pos = position(tokenState(t.read), latest.walletCap ? t.read.receipts : existing ? [...t.read.receipts, ...r.receipts.slice(1)] : [], got);
       const paid = fmt(got, qd, qd), requested = fmt(v.a, qd, qd), debit = latest.extendedQuote ? requested : paid;
       if (!(await x.confirmTx(`Contribute ${debit} ${q}`, [
@@ -1661,8 +1707,10 @@ export function launchPage(x) {
         ["Receipt", latest.walletCap ? `one receipt for this wallet · ${short(t.receipt)} · ${t.receiptDeposit ? fmt(t.receiptDeposit, 9, 9) + " SOL deposit returned on claim or refund" : "no additional rent"}` : existing ? `your receipt ${short(existing)} (topped up)` : `new account · ${fmt(M.rent(L.RECEIPT_SIZE), 9, 9)} SOL deposit returned on claim or refund`],
         ...facts, [latest.venue===PUMP?"Reserved mint":"Token mint", String(l.mint)],
         ...(latest.invalidProtocolDestination ? [["Invalid destination","The handover recipient is not the expected program address."]] : []),
-        ...(latest.protocol ? [["Protocol handover", short(latest.protocol.program)], ...protoWords(latest, qd, q).map((w2) => ["At settlement", w2])] : []),
-        ...(latest.terms.lpLock === 1 && !latest.lpToProtocol ?
+        ...(latest.protocol ? [["Protocol handover", short(latest.protocol.program)], ...protoWords(proof ? {...latest,lpProof:l.lpProof} : latest, qd, q).map((w2) => ["At settlement", w2])] : []),
+        ...(proof && latest.terms.lpLock===1 && l.terms.lpDest===latest.terms.lpDest ?
+          [["Protocol LP · "+proof.label,proof.scope+" The sale has no venue lock. Custody requires a separate check at settlement."]] :
+          latest.terms.lpLock === 1 && !latest.lpToProtocol ?
           (l.lpProgram && latest.terms.lpDest===l.lpProgram.destination ?
             [["Protocol LP · Unlocked",`Frozen program ${short(l.lpProgram.program)} controls withdrawals. No LP lock or launch hash pin.`]] :
             [["Unlocked liquidity", `${whoOf(latest)} can withdraw the pool's liquidity.`]]) : [])],

@@ -5,6 +5,7 @@ import {Buffer} from "buffer";
 import * as L from "./launch.js";
 import {protocolMint,noHandover} from "./protocolHandover.js";
 import {isLpCandidate,verifiedLp} from "./protocolLp.js";
+import {lpKeys} from "./lpPolicy.js";
 import * as LV from "./launchverify.js";
 import * as M from "./market.js";
 import {V2_GENESIS} from "./ammV2.js";
@@ -22,6 +23,7 @@ export const reviewSchema={
   expected_mint:{type:"string",description:"Compare the mint to this independently obtained address."},
   expected_launcher:{type:"string",description:"Compare the creator wallet to this independently obtained address."},
   require_locked_lp:{type:"boolean",description:"Require a permanent initial liquidity lock or burn in the announced terms."},
+  require_proven_lp_custody:{type:"boolean",description:"Require a settled position held by the announced PDA at the review slot and a verified no-sign proof. Announced restrictions and conditional fee claims do not qualify."},
   require_wallet_cap:{type:"boolean",description:"Require an enforced per-wallet limit."},
   require_revoked_authorities:{type:"boolean",description:"Require no current mint, freeze, permanent delegate, transfer hook or fee authorities, including protocol mint rights."},
   max_opening_fee_bps:{type:"integer",minimum:0,maximum:10000,description:"Maximum base swap fee at pool opening in basis points. Excludes dynamic surcharges and transfer taxes."}
@@ -51,6 +53,9 @@ async function snapshot(query,address,pin,resolver){
   const candidate=isLpCandidate(l) && resolver ?
     (await resolver.lookup([l],cluster).catch(()=>new Map())).get(l.terms.lpDest) : null;
   if(candidate){keys.add(candidate.program);keys.add(pd(candidate.program));}
+  // Discover all position and venue addresses before the finalized read.
+  // Re-derive them from the verified sale below before assessing custody.
+  const discovery={cluster,address,program:prog.program,l:{...l,lpProgram:candidate}};
   if(l.venue===LV.AMM_V2){keys.add(LV.NATIVE_AMM);keys.add(pd(LV.NATIVE_AMM));}
   if(l.venue===PUMP){keys.add(GLOBAL);keys.add(CONFIG);}
   if(l.venue===LV.CPMM && l.terms.config) keys.add(l.terms.config);
@@ -58,12 +63,14 @@ async function snapshot(query,address,pin,resolver){
     const {value:[v]}=await query("getMultipleAccounts",[[l.quoteVault],{...opts,minContextSlot:first.context.slot}]);
     assert(v && v.data[1]==="base64");
     const bound=L.bindQuote(l.raw,{...v,data:Buffer.from(v.data[0],"base64")},prog.program,{allowFrozenFinalized:true,extendedQuote:!!prog.extendedQuote});
+    discovery.l={...discovery.l,raw:bound,customQuote:true,extendedQuote:!!prog.extendedQuote};
     const dest=L.quoteAccounts(bound);
     for(const key of [dest.mint,dest.treasury,dest.buyback])keys.add(String(key));
   }else if(l.quote===LV.USDC){
     const n=LV.scheduledNet();
     keys.add(n.treasuryUsdc);keys.add(n.buybackUsdc);
   }
+  for(const k of lpKeys(discovery))keys.add(k);
   const names=[...keys];
   const {context:{slot},value}=await query("getMultipleAccounts",[names,{...opts,minContextSlot:first.context.slot}]);
   assert(Number.isSafeInteger(slot) && slot>0 && slot>=first.context.slot && value.length===names.length);
@@ -119,7 +126,7 @@ async function snapshot(query,address,pin,resolver){
     while(end>45 && d[end-1]===0)end--;
     return digest(d.subarray(45,end));
   };
-  return {r,prog,b,read,slot,directoryHash,epoch:ck.data.readBigUInt64LE(16),liveHash,saleHash:digest(sale.data),mintHash:r.mint.pending?null:digest(r.mintData)};
+  return {r,prog,b,read,slot,bank:{slot,accounts},directoryHash,epoch:ck.data.readBigUInt64LE(16),liveHash,saleHash:digest(sale.data),mintHash:r.mint.pending?null:digest(r.mintData)};
 }
 
 export async function reviewSnapshot(nodes,fetchFn,address,pin,resolver) {
@@ -200,6 +207,11 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   const open=f.phase==="open",funding=["notice","open","filled","finalize"].includes(f.phase);
   const native=l.venue===LV.AMM_V2,pump=l.venue===PUMP,pending=pump && !!r.mint.pending;
   const locked=!pump && (l.terms.lpLock===0 || l.terms.lpLock===2);
+  const proof=l.lpProof;
+  const provenCustody=l.state===L.FINALIZED && proof?.stage==="custody" && proof.policy==="no-sign" &&
+    proof.slot===slot && proof.sale===r.address && proof.recipient===l.terms.lpDest &&
+    !!proof.position && proof.position.mint===l.lpKey && proof.position.atLeastOpening!==false &&
+    proof.program===(l.lpToProtocol ? l.protocol?.program : l.lpProgram?.program);
   const fee=pump?null:native?f.pool.trade_fee_ppb:l.venue===LV.AMM?10000000:
     l.venue===LV.DLMM?l.terms.baseFeeBps*100000:l.venue===LV.CPMM?(tier?Number(tier.fee)*1000:null):Number(l.terms.cliff);
   const knownFee=Number.isSafeInteger(fee) && fee>=0 && fee<=1e9;
@@ -223,10 +235,13 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   } else flag("venue","review","This review does not verify the settlement venue's executable or future behavior.");
   if(tier && !tier.open)flag("venue_paused","stop","The selected pool configuration currently disables creation.");
   if(!pump && !knownFee)flag("swap_fee",unknown,"Could not establish the base trading fee.");
-  if(!pump && !locked)flag("liquidity","risk",noHandover(l,r.now)?"The sale ended without opening a pool.":
+  if(!pump && !locked)flag("liquidity",provenCustody?"review":"risk",f.pool.lp_proof?
+    "There is no venue lock. Review the LP signer proof, current custody and venue assumptions separately.":
+    noHandover(l,r.now)?"The sale ended without opening a pool.":
     f.pool.lp_program?"The announced Protocol LP is unlocked. The frozen program governs withdrawals. Its code hash is not pinned by the launch and its behavior is outside the launch proofs.":
     l.lpToProtocol?"The announced LP position is unlocked. The receiving code governs withdrawals.":
     "The announced LP recipient has withdrawal rights on transfer.");
+  if(f.pool.lp_proof)flag("lp_proof","review",f.pool.lp_proof.scope);
   if(l.venue===LV.CPMM && l.state===L.FINALIZED && !l.raw.lpDone && l.terms.lpLock===0)
     flag("pending_lock","risk","The Raydium LP lock step is still pending.");
   if(f.protocol){
@@ -276,6 +291,7 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   if(a.expected_mint)requirePolicy("expected_mint",l.mint===a.expected_mint);
   if(a.expected_launcher)requirePolicy("expected_launcher",l.launcher===a.expected_launcher);
   if(a.require_locked_lp)requirePolicy("require_locked_lp",locked);
+  if(a.require_proven_lp_custody)requirePolicy("require_proven_lp_custody",provenCustody);
   if(a.require_wallet_cap)requirePolicy("require_wallet_cap",!!l.walletCap);
   if(a.require_revoked_authorities)requirePolicy("require_revoked_authorities",pending?null:
     t.mintAuthority || t.freezeAuthority || f.protocol?.mint_authority || t.permanentDelegate || t.transferHook ||

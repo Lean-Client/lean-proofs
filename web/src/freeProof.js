@@ -16,6 +16,7 @@ import { validAddress, requireThat, SponsorError, makePackage, makeSolution, ins
   proofAccounts, uploadHeaders, reviewRecord, verifyPreflight } from "./sponsor.js";
 import { reader, storedArchive } from "./sponsorUI.js";
 import { invariantCredit, showInvariantCredit } from "./invariantCredit.js";
+import {lpProofForm,mountLpProof} from "./lpProofForm.js";
 
 const encode = s => new TextEncoder().encode(s);
 const solutionLimits = {...LIMITS.archive,gz:2<<20};
@@ -315,6 +316,7 @@ const markup = release => `<div class="proof-heading"><a class="back" href="${ho
         <div class="field"><label for="fpProgram">${release===DEV_FREE?"Devnet":"Mainnet"} program address</label>
           <input id="fpProgram" maxlength="44" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Paste a Solana program ID"></div>
         <p class="sb-note">Open to everyone. <a id="fpProgramLink" class="sb-link" href="${home(release)}">Find a program →</a> · <a class="sb-link" href="${home(release)}#list">List a program</a></p>
+        ${release.cluster==="mainnet-beta"?lpProofForm:""}
         <hr>
         <div class="sb-heading"><span>2</span><h2>State the claim</h2></div>
         <p class="sb-note">Define <code>Bounty.Target</code> as a proposition. The checker uses <code>${FIRST.environment}</code>.</p>
@@ -359,7 +361,8 @@ export function mountFreeProof(root,release,ctx,id) {
   const $ = name=>root.querySelector("#fp"+name);
   const field = name=>$(name).value.trim();
   const context=mountSource($);
-  const address = new URLSearchParams(location.search).get("program");
+  const params = new URLSearchParams(location.search);
+  const address = params.get("program");
   if (isAddress(address)) $("Program").value = address;
   let owner = ctx.wallet(), active, selected, checked, uploaded = false;
   const initial = new AbortController();
@@ -456,6 +459,23 @@ export function mountFreeProof(root,release,ctx,id) {
     };
   }
 
+  const checkLp=$("Lp") && mountLpProof({$,ctx,params,editable:()=>!active && !selected,apply:p=>{
+    const file=$("StatementFile");
+    if(file.files.length && !window.confirm("Replace the selected statement archive with the verified LP package?"))return false;
+    const transfer=new DataTransfer();
+    transfer.items.add(new File([p.archive],"lp-statement.tar.gz",{type:"application/gzip"}));
+    file.files=transfer.files;
+    if(!field("Program"))$("Program").value=p.program;
+    $("StatementUpload").click();
+    file.dispatchEvent(new Event("change"));
+    if(p.solution && !$("Solution").value && !$("SolutionFile").files.length){
+      $("SolutionWrite").click();
+      $("Solution").value=p.solution;
+    }
+    $("StatementUpload").focus();
+    return true;
+  }});
+
   for (const btn of root.querySelectorAll("[data-example]")) btn.onclick=()=>{
     const example=proofExamples.find(e=>e.id===btn.dataset.example);
     if(!example || selected || active) return;
@@ -480,6 +500,7 @@ export function mountFreeProof(root,release,ctx,id) {
     if (!selected) {
       notice("Checking both archives in your browser…");
       const s = await inspectStatement(release,field("Program"),await inputs.Statement(),ctx.readFile);
+      checkLp?.(s.statement);
       const linked = new URLSearchParams(location.search).get("statement");
       requireThat(linked===null || linked===s.statement.statementHash,"These files differ from the linked proposal. Load the original statement.");
       current();

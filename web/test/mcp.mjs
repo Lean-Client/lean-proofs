@@ -6,6 +6,7 @@ import handler from "../api/mcp.js";
 import previewHandler from "../api/presales.js";
 import { tools as hostedTools } from "../src/hostedLaunch.js";
 import { launchTools } from "../src/mcp.js";
+import { report as reviewReport } from "../src/fairLaunchReview.js";
 import { PUMP } from "../src/pump.js";
 import { pumpBuild } from "../src/pumpBuild.js";
 import { v5SourceFor } from "../src/launchpage.js";
@@ -423,7 +424,9 @@ releasePins[mainnet].capped=Object.fromEntries(venues.map((name,i)=>[
 ]));
 const reviewTool=hostedTools.list().find(t=>t.name==="review_fair_launch");
 assert(reviewTool && !("rpc" in reviewTool.inputSchema.properties));
+assert.equal(reviewTool.inputSchema.properties.require_proven_lp_custody.type,"boolean");
 for(const bad of [{presale:"mint; run"},{presale:addr("review"),rpc:"do-not-echo"},{presale:addr("review"),cluster:"devnet"},
+  {presale:addr("review"),require_proven_lp_custody:1},{presale:addr("review"),lpProof:{policy:"no-sign"}},
   {presale:addr("review"),expected_launcher:"<invalid>"},{presale:addr("review"),max_opening_fee_bps:-1},
   {presale:addr("review"),max_opening_fee_bps:12.5},{presale:addr("review"),require_wallet_cap:1}])
   await reject(hostedTools,"review_fair_launch",bad);
@@ -546,11 +549,21 @@ const done = sale("MCP done",{state:L.FINALIZED,end:now-10,opened:now-9,raised:1
 const missed = sale("MCP missed",{end:now-10,raised:coin/2n});
 let searched = open.receipts;
 const fixtureMethods = [];
+const proofLookups = [];
+let snapshotAccounts;
 function localServer(pins, network = "devnet", directory = []) {
   return launchTools({pins:{[network]:pins},verify:{[network]:["https://fixture.invalid"]},fetchFn:async (_url,opts)=>{
     if(new URL(_url).pathname==="/api/programs")
       return new Response(JSON.stringify({cluster:network,programs:directory.map(address=>({address,cluster:network}))}));
+    if(new URL(_url).pathname.startsWith("/api/programs/")){
+      const address=new URL(_url).pathname.split("/").at(-1);
+      proofLookups.push(address);
+      // Untrusted listing fields can never substitute for a verified receipt.
+      return Response.json({cluster:network,program:{address,cluster:network,lpProof:{policy:"no-sign",stage:"custody"},
+        free_proofs:[{program:address,state:"accepted",title:"No LP withdrawals"}]}});
+    }
     const {method,params} = JSON.parse(opts.body);
+    if(method==="getMultipleAccounts" && params[1]?.minContextSlot)snapshotAccounts=params[0];
     fixtureMethods.push(method);
     let result;
     if (method === "getProgramAccounts") result = searched.filter(k=>world.accounts.get(k)?.owner===params[0]).map(pubkey=>({pubkey}));
@@ -1489,6 +1502,10 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
       const reviewHandover=()=>readResult(creatorServer,"review_fair_launch",{presale:announced.launch});
       const reviewOK=await reviewHandover();
       assert.equal(reviewOK.protocol?.verified_handover,true);
+      const submitLink=sale=>"https://leanclient.app/directory/submit?lp="+sale+"&program="+reviewed.program+"&policy=no-sign";
+      assert.equal(reviewOK.pool.submit_lp_proof,submitLink(announced.launch));
+      assert.equal(verified.pool.submit_lp_proof,submitLink(announced.launch));
+      assert.equal(verified.pool.lp_proof,undefined);
       assert.match(reviewOK.findings.find(x=>x.id==="issuance").detail,/Fair Launch holds mint authority/);
       assert.match(verified.flags.join(" "),/receiving code determines whether/);
       assert.doesNotMatch(verified.flags.join(" "),/it can mint more tokens/);
@@ -1503,7 +1520,7 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
       assert(!verified.checks.find(c=>c.check==="mint has no mint authority").ok);
       // A separately discovered pool PDA is neither a pinned handover nor a lock.
       const [recipient,poolBump]=M.findProgramAddress([Buffer.from("pool")],reviewed.program);
-      const lpFixture=lpLock=>addLaunch(world,{program:creators[0].program,name:"external LP "+lpLock,
+      const lpFixture=(lpLock,suffix="")=>addLaunch(world,{program:creators[0].program,name:"external LP "+lpLock+suffix,
         token:{name:"Pool",symbol:"LP",decimals:6},net:stableNet,l:{venue:4,poolBps:9500n,
           announced:now-100000,start:now-100,end:now+100,deadline:now+172900,raised:coin,soft:coin,hard:2n*coin,
           terms:{lpLock,lpDest:recipient,ammV2Fees:FIXED_V2_FEES},
@@ -1511,8 +1528,23 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
       const external=lpFixture(1),locked=lpFixture(0);
       const lpServer=localServer({scheduled:{ammV2Fees:creators[0]}},mainnet,[reviewed.program]);
       const lpCheck=()=>readResult(lpServer,"check_presale",{presale:external});
-      const lpReview=()=>readResult(lpServer,"review_fair_launch",{presale:external,require_locked_lp:true});
+      const lpReview=()=>readResult(lpServer,"review_fair_launch",{presale:external,require_locked_lp:true,require_proven_lp_custody:true});
+      const priorLookups=proofLookups.length;
       const lpFacts=await lpCheck(),lpResult=await lpReview();
+      assert.deepEqual(proofLookups.slice(priorLookups),[reviewed.program,reviewed.program]);
+      assert([external,recipient,reviewed.program,String(L.programData(reviewed.program)),LV.NATIVE_AMM,
+        String(L.programData(LV.NATIVE_AMM))].every(address=>snapshotAccounts.includes(address)));
+      assert.equal(lpFacts.pool.submit_lp_proof,submitLink(external));
+      assert.equal(lpResult.pool.submit_lp_proof,submitLink(external));
+      assert.equal(lpFacts.pool.lp_proof,undefined);
+      assert.equal(lpResult.pool.lp_proof,undefined);
+      assert.equal(lpResult.policy.find(x=>x.id==="require_proven_lp_custody").status,"unmet");
+      await reject(lpServer,"check_presale",{presale:external,lpProof:{policy:"no-sign"}});
+      const customRead=await readResult(lpServer,"check_presale",{presale:external,rpc:"https://fixture.invalid"});
+      assert.equal(customRead.pool.lp_program,undefined);
+      assert.equal(customRead.pool.submit_lp_proof,undefined);
+      assert.equal(customRead.pool.lp_proof,undefined);
+      assert.equal(proofLookups.length,priorLookups+2);
       assert.equal(lpFacts.protocol,undefined);
       assert.equal(lpResult.protocol,null);
       assert.match(lpFacts.pool.lp,/Protocol LP · Unlocked/);
@@ -1532,7 +1564,35 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
       const list=(await readResult(lpServer,"list_presales",{})).presales;
       searched=beforeLp;
       assert.deepEqual(list.find(x=>x.presale===external).lp_program,lpFacts.pool.lp_program);
+      assert.equal(list.find(x=>x.presale===external).submit_lp_proof,submitLink(external));
       assert.equal(list.find(x=>x.presale===locked).lp_program,undefined);
+      assert.equal(list.find(x=>x.presale===locked).submit_lp_proof,undefined);
+      const beforeList=proofLookups.length;
+      searched=Array.from({length:6},(_,i)=>lpFixture(1," #"+i));
+      const batch=(await readResult(lpServer,"list_presales",{phase:"open"})).presales;
+      searched=beforeLp;
+      assert.equal(batch.length,6);
+      assert(batch.every(x=>x.submit_lp_proof===submitLink(x.presale) && !x.lp_proof));
+      assert.equal(proofLookups.length-beforeList,4);
+      // Report policy tests begin downstream of signed receipt verification.
+      // A no-sign theorem about the announced recipient is not live custody.
+      const positionMint=addr("position LP"),proof={policy:"no-sign",stage:"custody",program:reviewed.program,
+        recipient,slot:1234,sale:external,position:{mint:positionMint,atLeastOpening:true}};
+      const policyReport=(patch={},state=L.FINALIZED)=>{
+        const l=LV.decode(world.accounts.get(external).data,external);
+        Object.assign(l,{state,lpKey:positionMint,lpProof:{...proof,...patch},lpProgram:lpFacts.pool.lp_program});
+        const r={address:external,l,now,mint:{decimals:6},mintData:world.accounts.get(l.mint).data};
+        const snap={r,slot:1234,b:{frozen:true,match:true},prog:creators[0],liveHash:creators[0].build,directoryHash:()=>null};
+        return reviewReport({presale:external,require_locked_lp:true,require_proven_lp_custody:true},snap,
+          {...lpFacts,phase:"claim"},null,{verified:true,frozen:true},false,null);
+      };
+      const policies=policyReport().policy;
+      assert.equal(policies.find(x=>x.id==="require_proven_lp_custody").status,"met");
+      assert.equal(policies.find(x=>x.id==="require_locked_lp").status,"unmet");
+      for(const item of [policyReport({policy:"fees"}),policyReport({stage:"announced"}),policyReport({},L.ANNOUNCED),
+         policyReport({slot:1233}),policyReport({sale:locked}),policyReport({position:null}),policyReport({recipient:wallet}),
+         policyReport({position:{mint:positionMint,atLeastOpening:false}})])
+        assert.equal(item.policy.find(x=>x.id==="require_proven_lp_custody").status,"unmet");
       install(reviewed.program,reviewedBytes,16,wallet);
       const fallback=await lpCheck();
       assert.equal(fallback.pool.lp_program,undefined);
