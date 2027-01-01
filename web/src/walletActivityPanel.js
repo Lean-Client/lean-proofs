@@ -2,6 +2,7 @@
 // signing helpers or transaction decisions belong in this component.
 import {isKey,b58decode} from "./market.js";
 import {formatInterval} from "./fairness.js";
+import {mountActivityGraph} from "./launchActivityGraph.js";
 
 const mainnet="mainnet-beta",freshMs=180000;
 const count=n=>Number.isSafeInteger(n)&&n>=0;
@@ -130,12 +131,10 @@ export function activityReport(report,r,acct,now=Date.now()){
     `<p>Sampled incoming SOL transfers for ${links.wallets_checked} of ${links.wallets_total} contributors.
       ${senders?`Also compared recent transactions from ${senders} sender${senders===1?"":"s"} against all contributors.`:""}
       ${links.complete===true?"":"Coverage is partial."}</p>
-    <p class="lv-snapshot">Direct transfers ≥0.01 SOL in the 24h before each first deposit. Up to 12 early or large contributors, 25 transactions per wallet${senders?" and 80 per sender":""}. Indirect and token transfers are outside this check.</p>
-    ${groups.length?`<p>A small transfer may only cover fees. A sender may be an exchange. Transfers alone cannot establish who controls these wallets. Groups may overlap.</p>
+    <p class="lv-snapshot">Up to 12 early or large contributors, 25 transactions per wallet${senders?" and 80 per sender":""}. Indirect and token transfers are outside this check.</p>
+    ${groups.length?`<p>A small transfer may only cover fees. Transfers alone cannot establish who controls these wallets.</p>
     ${groups.map(g=>fundingGroup(g,r,acct,full,links.wallets_total)).join("")}
-    ${count(links.group_count)&&groups.length<links.group_count?`<p>Showing ${groups.length} of ${links.group_count} funding groups.</p>`:""}`:
-      "<p>No shared sources identified in this sample. Other links may exist.</p>"}`:
-    "<p>No funding history checked. Wallet relationships are unknown.</p>";
+    `:"<p>Checked direct transfers ≥0.01 SOL in the 24h before each first deposit.</p>"}`:"";
   const sampled=holders?.status==="sample"&&holders.mint===r.l.mint&&count(holders.slot)&&
     count(holders.accounts)&&holders.accounts>0&&bps(holders.largest_owner_bps);
   const balances=sampled?holderBreakdown(holders,acct):
@@ -144,7 +143,8 @@ export function activityReport(report,r,acct,now=Date.now()){
   const map="https://v2.bubblemaps.io/map?address="+r.l.mint+"&chain=solana";
   return `<p class="lv-snapshot">Activity snapshot · slot ${slot} · ${clock(observed)}</p>
     <h4>${heading}</h4>${historySummary(h,r.l.terms.fill===1,acct)}
-    <h4>Funding links</h4>${funding}
+    <div data-activity-graph></div>
+    ${funding?"<h4>Funding sources and coverage</h4>"+funding:""}
     <h4>Supply at launch and today</h4>
     ${issuanceSummary(report.issuance)}
     ${sampled?balances:`<p>${balances}</p>`}
@@ -168,7 +168,7 @@ export function wireLaunchActivity(root,r,acct){
   if(!section || r.cluster!==mainnet || !address(r.address))return;
   const body=section.querySelector("[data-activity-body]"), status=section.querySelector('[role="status"]');
   const refresh=section.querySelector("button");
-  let request,expiry;
+  let request,expiry,unmount;
   async function load(){
     if(!section.open||!section.isConnected||request)return;
     clearTimeout(expiry);
@@ -177,6 +177,7 @@ export function wireLaunchActivity(root,r,acct){
     const timeout=setTimeout(()=>controller.abort(),30000);
     status.textContent="Checking public deposits and wallet links…";
     refresh.disabled=true;
+    unmount?.();
     body.replaceChildren();
     try{
       const response=await fetch("/api/launch-activity?presale="+r.address,{
@@ -186,12 +187,16 @@ export function wireLaunchActivity(root,r,acct){
       const report=await response.json();
       if(request!==controller||!section.isConnected)return;
       body.innerHTML=activityReport(report,r,acct);
+      unmount=mountActivityGraph(body.querySelector("[data-activity-graph]"),report);
       status.textContent="";
       expiry=setTimeout(()=>{
         if(section.isConnected)status.textContent="Activity snapshot may be out of date. Refresh to check again.";
       },Math.max(0,Date.parse(report.observed_at)+freshMs-Date.now()));
     }catch{
-      if(request===controller && section.isConnected)status.textContent="Couldn’t confirm this sale’s activity. Wallet links and timing remain unknown.";
+      if(request===controller && section.isConnected){
+        body.replaceChildren();
+        status.textContent="Couldn’t confirm this sale’s activity. Wallet links and timing remain unknown.";
+      }
     }finally{
       clearTimeout(timeout);
       if(request===controller){

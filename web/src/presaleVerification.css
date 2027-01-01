@@ -68,6 +68,11 @@
 #lvActivity a{color:var(--accent);font-variant-numeric:tabular-nums}
 #lvActivity .lv-external{display:flex;align-items:baseline;gap:6px 15px;flex-wrap:wrap;margin:9px 0}
 #lvActivity .lv-external span{width:100%}
+#lvActivity [data-activity-graph]{
+  margin:14px 0;--activity-accent:var(--accent);--activity-ink:var(--ink);
+  --activity-muted:var(--ink-2);--activity-paper:var(--paper);--activity-tint:var(--paper-2);
+  --activity-line:var(--paper-3)
+}
 @media(max-width:600px){
   #lvActivity .lv-stat{grid-template-columns:repeat(2,minmax(0,1fr))}
   #lvActivity .lv-stat div{padding:8px}

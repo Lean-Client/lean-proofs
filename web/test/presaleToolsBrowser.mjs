@@ -552,6 +552,15 @@ try {
     assert.equal(await tab.locator("#lvActivity a[href*='bubblemaps']").getAttribute("href"),
       "https://v2.bubblemaps.io/map?address="+live.mint+"&chain=solana");
     assert.match(await tab.innerText("#lvActivity"),/cannot establish who controls/);
+    const activity=tab.locator("#lvActivity [data-activity-graph]");
+    assert.equal(await activity.locator(".node").count(),1);
+    await activity.locator(".node").click();
+    assert.equal(await activity.locator(".sample a[href*='/tx/']").first().getAttribute("href"),"https://solscan.io/tx/"+sampleSignature);
+    assert.equal(await activity.locator(".evidence").evaluate(el=>getComputedStyle(el).backgroundColor),
+      await tab.locator("#lvActivity").evaluate(el=>getComputedStyle(el).backgroundColor));
+    await activity.locator("summary").click();
+    assert.equal(await activity.locator("details").evaluate(el=>el.open),true);
+    assert.equal(activityCalls,1,"Inspecting a transfer and the replay is local");
     await tab.click("#lvActivity .lv-funding summary");
     assert.equal(await tab.locator("#lvActivity .lv-funding a[href*='/tx/']").getAttribute("href"),"https://solscan.io/tx/"+sampleSignature);
     assert.match(await tab.innerText("#lvActivity"),/Received 0\.01 SOL/);
@@ -561,6 +570,7 @@ try {
     await tab.click("#lvActivity > button");
     await tab.getByText("Couldn’t confirm this sale’s activity.",{exact:false}).waitFor();
     assert.equal(await tab.locator("#lvActivity .lv-source").count(),0);
+    assert.equal(await activity.count(),0);
     assert.equal(await tab.inputValue("#lAmount"),"5","Investigation failures preserve the contribution form");
     assert.match(await tab.innerText("#lOutcomes"),/6 SOL/);
     assert.match(await tab.innerText("#lOutcomes"),/100,000/);
