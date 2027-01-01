@@ -721,6 +721,9 @@ assert.equal(preview.presales.find(p => p.presale === open.launch).launcher,curr
 assert.deepEqual(preview.presales.find(p => p.presale === open.launch).starting_fdv,
   {soft:1.95,hard:19.5,current:5.85});
 assert(!preview.presales.some(p => p.presale === done.launch));
+assert.deepEqual(preview.review_links.map(r=>r.presale),[done.launch]);
+assert(preview.review_links[0].mint);
+assert.equal(preview.reviews_truncated,false);
 assert.deepEqual(preview.launched,[]); // The settled sale is on Lean AMM v1.
 assert(preview.presales.every(p => p.currency === "SOL" && p.phase === "open"));
 searched=[];

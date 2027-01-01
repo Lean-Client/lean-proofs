@@ -767,7 +767,12 @@ export function launchTools({ pins, verify, launchActivity, fetchFn = fetch, all
         quote_mint: l.quoteMint ?? usdc ?? M.NATIVE_MINT,
         name: name?.name || null, symbol: name?.symbol || null, opened: l.opened,
       }));
-    return { cluster, presales, launched, unreadable, truncated:active.length>presales.length };
+    // All venues, for history links only. Keep the pool-discovery list v2-only.
+    const settled=items.filter(f=>f.phase==="claim");
+    const review_links=settled.sort((a,b)=>b.window.opens.localeCompare(a.window.opens)).slice(0,500)
+      .map(f=>({mint:f.token.mint,presale:f.presale}));
+    return { cluster, presales, launched, review_links, reviews_truncated:settled.length>review_links.length,
+      unreadable, truncated:active.length>presales.length };
   }
   tool("list_presales", "Read Fair Launch notice, scheduled window, allocation mode, phases, creators, raises, venues, LP terms and flags. First-come deposits can fill early. Checks LP proofs for up to four newest eligible sales. Confirm any individual match with review_fair_launch.", { cluster: P.cluster, phase: { type: "string", enum: PHASES }, rpc: P.rpc }, [], async (a) => {
     const { cluster: c, items, unreadable } = await presaleIndex(a);
