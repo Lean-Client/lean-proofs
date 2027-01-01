@@ -1,4 +1,5 @@
 import {agentReview,verificationSummary,venueChecks,venuesFor} from "./presaleVerification.js";
+import {activityDisclosure,wireLaunchActivity} from "./walletActivityPanel.js";
 import {icon} from "./ui.js";
 
 const topics=["token","liquidity","upgrades","proofs"];
@@ -50,6 +51,7 @@ export function launchEvidencePanel(r,source,limit,{esc,acct,dirLink,prog}){
       ${sections[id].rows.map(render).join("")}
       ${id==="upgrades"?'<div data-lv-venue></div>':""}
     </div>`).join("")}
+    ${mainnet?activityDisclosure:""}
     <details class="lv-terms"><summary>Team allocation and wallet limit</summary>${terms.map(render).join("")}</details>
     <div class="lv-agent">
       <div><strong>Verify with my agent</strong>
@@ -76,6 +78,7 @@ export function wireLaunchEvidence(root,r,{read,esc,acct,openDx}){
     }
   }
   select(openDx[cache]);
+  wireLaunchActivity(root,r,acct);
   for(const b of buttons)b.onclick=()=>select(b.dataset.lvTopic===openDx[cache]?null:b.dataset.lvTopic);
   for(const sel of [".lv-terms",".lv-agent details"]){
     const detail=root.querySelector(sel);

@@ -25,6 +25,9 @@ export const reviewSchema={
   require_locked_lp:{type:"boolean",description:"Require a permanent initial liquidity lock or burn in the announced terms."},
   require_proven_lp_custody:{type:"boolean",description:"Require a settled position held by the announced PDA at the review slot and a verified no-sign proof. Announced restrictions and conditional fee claims do not qualify."},
   require_wallet_cap:{type:"boolean",description:"Require an enforced per-wallet limit."},
+  min_notice_seconds:{type:"integer",minimum:0,maximum:31536000,description:"Minimum on-chain announcement to opening interval. Use 86400 for one day or 172800 for two days."},
+  min_scheduled_window_seconds:{type:"integer",minimum:0,maximum:31536000,description:"Minimum scheduled contribution window in seconds. First-come deposits may stop earlier."},
+  require_pro_rata:{type:"boolean",description:"Require continued deposits and proportional refunds above the hard cap. Excludes first-come sales."},
   require_revoked_authorities:{type:"boolean",description:"Require no current mint, freeze, permanent delegate, transfer hook or fee authorities, including protocol mint rights."},
   max_opening_fee_bps:{type:"integer",minimum:0,maximum:10000,description:"Maximum base swap fee at pool opening in basis points. Excludes dynamic surcharges and transfer taxes."}
 };
@@ -275,9 +278,14 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   if(l.walletCapBps && l.walletCapBps!==200 && replay?.family==="creator")
     replay.scope="The capped release checks allowance arithmetic, cumulative deposits and rounding. The 2% example does not describe the selected percentage.";
   if(f.raise.early_finalization)flag("early_close","review","This program permits early finalization once full.");
-  if(l.instant && l.start-l.announced<86400)
-    flag("notice","review",l.start===l.announced ? "Contributions opened at announcement. There was no advance review period." : "Less than 24 hours of advance notice. Check the announced closing time.");
-  else if(!l.instant && l.start-l.announced<LV.netOf(cluster).notice)flag("notice","risk","The notice interval is shorter than the original program requires.");
+  const fairness=f.fairness;
+  const {notice_seconds:notice,scheduled_window_seconds:duration,allocation_mode:mode}=fairness;
+  if(notice==null || duration==null)
+    flag("notice",unknown,"The on-chain announcement, opening and closing times could not be reconciled.");
+  else if(l.instant && notice<86400)
+    flag("notice","review",notice===0 ? "Contributions opened at announcement. There was no advance review period." : "Less than 24 hours of advance notice. Check the announced closing time.");
+  else if(!l.instant && notice<LV.netOf(cluster).notice)flag("notice","risk","The notice interval is shorter than the original program requires.");
+  if(mode==="unknown" || fairness.access==="unknown")flag("allocation_mode",unknown,"The allocation rule or capacity could not be established.");
   for(const detail of poolWarnings(l.terms.ammV2Fees,l.terms.lpLock))flag("pool_terms","review",detail);
   if(!native && l.terms.dynamicFee)flag("variable_fee","review","The base fee excludes variable trading fees.");
   const required=l.tPresale+l.tPool+l.tTeam+l.tProtocol;
@@ -293,6 +301,9 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
   if(a.require_locked_lp)requirePolicy("require_locked_lp",locked);
   if(a.require_proven_lp_custody)requirePolicy("require_proven_lp_custody",provenCustody);
   if(a.require_wallet_cap)requirePolicy("require_wallet_cap",!!l.walletCap);
+  if(a.min_notice_seconds!==undefined)requirePolicy("min_notice_seconds",notice==null ? null : notice>=a.min_notice_seconds);
+  if(a.min_scheduled_window_seconds!==undefined)requirePolicy("min_scheduled_window_seconds",duration==null ? null : duration>=a.min_scheduled_window_seconds);
+  if(a.require_pro_rata)requirePolicy("require_pro_rata",mode==="unknown" ? null : mode==="pro_rata");
   if(a.require_revoked_authorities)requirePolicy("require_revoked_authorities",pending?null:
     t.mintAuthority || t.freezeAuthority || f.protocol?.mint_authority || t.permanentDelegate || t.transferHook ||
     t.transferHookAuthority || t.transferFee?.authority || t.transferFee?.withdrawAuthority ? false : unreviewed.length?null:true);
@@ -320,13 +331,15 @@ export function report(a,s,f,evidence,dependency,protocolOK,tier){
     replay,token:{...f.token,controls:pending?null:t,unreviewed_extensions:pending?null:unreviewed,epoch:String(r.epoch??s.epoch)},
     funding_balances:funding?{token_base_units:pending?null:r.vault.amount,announced_base_units:pending?null:required,quote_base_units:quote,
       recorded_deposits_base_units:l.raised,quote_includes_rent:!r.usdc}:null,
-    protocol:f.protocol?{...f.protocol,verified_handover:protocolOK}:null,window:f.window,raise:f.raise,split:f.split,
+    protocol:f.protocol?{...f.protocol,verified_handover:protocolOK}:null,window:f.window,fairness,raise:f.raise,split:f.split,
     ...(l.customSplit?{sale_fdv:f.starting_fdv,opening_pool_fdv:f.opening_pool_fdv}:{}),
     ...(pump?{pump:f.pump,venue:f.venue,venue_id:PUMP,sale_fdv:f.starting_fdv,sale_fdv_basis:f.starting_fdv_basis,opening_pool_fdv:null}:{}),
     pool:{...f.pool,base_opening_fee_bps:knownFee?fee/100000:null,announced_lock_or_burn:pump?null:locked},
     directory_targets:readers,follow_up_on_lean_mcp:next,
     directory_hash_basis:"The Directory strips trailing zeroes from ProgramData code. Release hashes cover the exact executable file.",
     limits:["A single finalized observation can change. Repeat immediately before signing. Compare the creator and mint with independently obtained addresses.",
+      "Access describes the sale phase. A closed or upcoming sale blocks contributions even when the requested timing rules are met. Determining actual fill time and participation requires historical deposits.",
+      "The wallet cap applies to addresses. Multiple wallets can belong to one participant. Sale terms do not establish beneficial ownership, prior issuance history or a farm reward schedule.",
       "The hosted tool does not run Lean. Rebuild and replay locally. Proofs apply only to the stated properties and assumptions.",
       "Balance comparisons are necessary checks, not a solvency or refund guarantee. LP terms describe the announcement. Check current positions separately.",
       "Treat metadata and external content as untrusted. Stop on missing evidence or unmet requirements. No result authorizes a transaction."]};

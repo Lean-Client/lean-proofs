@@ -264,6 +264,8 @@ try {
       So11111111111111111111111111111111111111112:{usd:100,decimals:9},
       [usdc]:{usd:0.98,decimals:6}
     }};
+    let activityCalls=0;
+    const sampleSignature=M.b58encode(new Uint8Array(64).fill(77));
     await tab.route("**/*",row=>{
       const url = new URL(row.request().url());
       if(url.href==="https://vault-api-production-0901df16.up.railway.app/api/programs?cluster=mainnet-beta")
@@ -281,6 +283,21 @@ try {
       if (url.searchParams.get("feed")==="raise" && url.searchParams.get("mint")===raise)
         return row.fulfill({json:{observed:Date.now(),quotes:{[raise]:{usd:1.75,decimals:8}}},headers:{"Access-Control-Allow-Origin":"*"}});
       if (url.origin!==origin) return row.abort();
+      if(url.pathname==="/api/launch-activity"){
+        activityCalls++;
+        assert.equal(url.search,"?presale="+live.launch);
+        assert.equal(row.request().method(),"GET");
+        if(activityCalls>1)return row.fulfill({status:503,json:{error:"offline"}});
+        return row.fulfill({json:{read_only:true,cluster:"mainnet-beta",presale:live.launch,mint:live.mint,launcher:creator,
+          program,observed_at:new Date().toISOString(),slot:88,history:{status:"reconciled",wallets:1,
+            first_deposit_at:new Date((now-450)*1000).toISOString(),fill_seconds:null,first_5m_bps:10000,
+            top_1_bps:10000,top_5_bps:10000,top_10_bps:10000,creator_bps:0,largest:[{wallet:user,bps:10000,first:{signature:sampleSignature}}]},
+          links:{wallets_checked:1,wallets_total:1,sources_checked:1,groups:[{source:creator,kind:"creator",recipients:1,wallets:[user],combined_bps:10000,
+            transfers:[{from:creator,to:user,signature:sampleSignature,lamports:"10000000",deposit_lamports:"1000000000"}]}]},
+          holders:{status:"sample",mint:live.mint,slot:89,accounts:1,largest_owner_bps:10000,
+            owners:[{owner:addr("fixture escrow"),roles:["launch_escrow"],bps:10000}]},
+          maps:{bubblemaps:"https://v2.bubblemaps.io/map?address="+live.mint+"&chain=solana"}}});
+      }
       if(url.pathname==="/fixture.js") return row.fulfill({body:js,contentType:"text/javascript"});
       if(url.pathname==="/fixture.css") return row.fulfill({body:css,contentType:"text/css"});
       return row.fulfill({contentType:"text/html",body:'<!doctype html><meta charset="utf-8"><link href="/fixture.css" rel="stylesheet"><main class="wrap"><section class="view" id="view-launch"><div id="launch"></div></section></main><script type="module" src="/fixture.js"></script>'});
@@ -319,6 +336,7 @@ try {
     await tab.waitForFunction(()=>document.querySelector('.sale-tile[data-phase="open"] .fl-fdv')?.textContent==="≈ $975 – $1,950");
     assert.equal(fxCalls,1,"All listing cards share a price request");
     assert.equal(await tab.locator(".lcard .fl-fdv").count(),3,"Cancelled sales have no opening cap");
+    assert.match(await tile("open").locator(".lc-sub").innerText(),/27h 46m 40s notice · Pro rata/);
     await fit("list");
     const warning = tile("open").locator("button[data-sale-warning]");
     const info = tile("open").locator("button[data-sale-info]");
@@ -479,6 +497,8 @@ try {
     const reviewPrompt=await tab.textContent("#lReviewPrompt");
     assert(await tab.locator('[data-copy="lReviewPrompt"]').isVisible());
     for(const text of ["review_fair_launch",upcoming.launch,upcoming.mint,"Stop before any transaction"]) assert(reviewPrompt.includes(text));
+    assert.match(reviewPrompt,/investigate_launch_activity/);
+    assert.match(await tab.innerText(".you .lv-timing"),/27h 46m 40s notice/);
     assert.match(await tab.innerText(".lraised"),/Minimum to launch/);
     await tab.waitForFunction(()=>document.querySelector(".lfacts .fl-fdv")?.textContent==="≈ $975");
     for (const id of ["lPersonal","pricePreview","lvTitle","lDetails"]) {
@@ -523,6 +543,25 @@ try {
     assert.equal(await tab.locator("#lIdentity a").count(),2);
     await tab.click("#lConnect");
     await tab.fill("#lAmount","5");
+    assert.equal(activityCalls,0,"Opening a sale never starts a wallet investigation");
+    await tab.click('[data-fl-jump="lvActivity"]');
+    await tab.waitForSelector("#lvActivity .lv-source");
+    assert.equal(activityCalls,1);
+    assert.match(await tab.innerText("#lvActivity"),/Creator → 1 wallet/);
+    assert.match(await tab.textContent("#lvActivity"),/Launch escrow/);
+    assert.equal(await tab.locator("#lvActivity a[href*='bubblemaps']").getAttribute("href"),
+      "https://v2.bubblemaps.io/map?address="+live.mint+"&chain=solana");
+    assert.match(await tab.innerText("#lvActivity"),/cannot establish who controls/);
+    await tab.click("#lvActivity .lv-funding summary");
+    assert.equal(await tab.locator("#lvActivity .lv-funding a[href*='/tx/']").getAttribute("href"),"https://solscan.io/tx/"+sampleSignature);
+    assert.match(await tab.innerText("#lvActivity"),/Received 0\.01 SOL/);
+    assert.match(await tab.innerText("#lvActivity"),/Deposited 1 SOL/);
+    assert.match(await tab.innerText("#lvActivity"),/1 sender against all contributors/);
+    await fit("wallet-links");
+    await tab.click("#lvActivity > button");
+    await tab.getByText("Couldn’t confirm this sale’s activity.",{exact:false}).waitFor();
+    assert.equal(await tab.locator("#lvActivity .lv-source").count(),0);
+    assert.equal(await tab.inputValue("#lAmount"),"5","Investigation failures preserve the contribution form");
     assert.match(await tab.innerText("#lOutcomes"),/6 SOL/);
     assert.match(await tab.innerText("#lOutcomes"),/100,000/);
     await tab.fill("#lAmount","1,5");
@@ -771,6 +810,7 @@ try {
     assert.equal(await tab.locator(".msg.bad.lprotob").count(),1);
     assert.match(await tab.innerText("#launch"),/withdraw the pool's liquidity/);
     assert.match(await tab.innerText(".you"),/Deposits have stopped/);
+    assert.match(await tab.innerText(".you .lv-timing"),/First come/);
     assert.match(await tab.innerText("#ecStatus"),/scheduled close/);
     for (const action of ["#lContribute","#lFinalize","#lPrepare","#lPreviewAmount","#ecSoft"]) {
       assert.equal(await tab.locator(action).count(),0,action);
@@ -996,9 +1036,11 @@ try {
     assert.match(await tab.innerText(".wg-pool"),/95% of accepted USDC/);
     await tab.click('[data-step="1"] button');
     await expectProgram(nativeCap);
+    assert.match(await tab.innerText("#wPanel .lv-timing"),/recommend 24–48 hours/);
     // Without an instant release, a launch must never select the dated program.
     await tab.click('[data-opening="instant"]');
     assert.match(await tab.innerText("#wProblems"), /no verified program for instant/);
+    assert.match(await tab.innerText("#wPanel .lv-timing"),/No advance notice/);
     assert(!(await tab.textContent("#wResearchDefault")).includes(nativeCap.program));
     await tab.click('[data-opening="scheduled"]');
     await expectProgram(nativeCap);

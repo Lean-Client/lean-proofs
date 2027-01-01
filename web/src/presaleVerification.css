@@ -45,3 +45,32 @@
   .sale-verification .lv-agent{gap:10px}
   .sale-verification .lv-agent .go{width:100%}
 }
+
+/* Keep review time separate from the contribution window and observed fills. */
+.lv-timing{padding:12px 14px;border-radius:12px;line-height:1.45;color:var(--ink-2);background:var(--paper-2);font-size:14px}
+.lv-timing>div{display:flex;justify-content:space-between;gap:2px 12px;align-items:baseline;flex-wrap:wrap;font-size:13px;font-variant-numeric:tabular-nums}
+.lv-timing strong,.lv-timing b{font-weight:620;color:var(--ink)}
+.lv-timing p,#lvActivity p{margin:5px 0 0}
+.lv-timing button.linkbtn,#lvActivity button.linkbtn{font:580 14px var(--sans);text-decoration:none;padding:6px 0}
+.lv-timing button.linkbtn:hover,#lvActivity a:hover,#lvActivity button.linkbtn:hover{text-decoration:underline}
+#lvActivity{scroll-margin-top:calc(var(--nav-height) + 22px);font-size:14px;line-height:1.5;color:var(--ink-2);overflow-wrap:anywhere}
+#lvActivity[open]{border-radius:12px;background:var(--paper-2);padding:15px}
+#lvActivity summary{font-weight:600}
+#lvActivity h4{margin:15px 0 6px;font-size:15px;color:var(--ink);font-weight:620}
+#lvActivity .lv-snapshot{font-size:12px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+#lvActivity .lv-stat{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:6px 0}
+#lvActivity .lv-stat div{background:var(--paper);padding:10px 12px;border-radius:9px}
+#lvActivity dt,#lvActivity .lv-external span{font-size:13px}
+#lvActivity dd{color:var(--ink);font:640 17px var(--display);margin:4px 0 0;font-variant-numeric:tabular-nums}
+#lvActivity .lv-source{border-top:1px solid var(--paper-3);margin-top:9px;padding-top:9px}
+#lvActivity .lv-source ul{list-style:none;padding:0;margin:6px 0 0}
+#lvActivity .lv-source li{display:flex;align-items:baseline;gap:3px 12px;justify-content:space-between;flex-wrap:wrap;padding:6px 10px;background:var(--paper);border-radius:7px;margin-top:4px}
+#lvActivity a{color:var(--accent);font-variant-numeric:tabular-nums}
+#lvActivity .lv-external{display:flex;align-items:baseline;gap:6px 15px;flex-wrap:wrap;margin:9px 0}
+#lvActivity .lv-external span{width:100%}
+@media(max-width:600px){
+  #lvActivity .lv-stat{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #lvActivity .lv-stat div{padding:8px}
+  #lvActivity dd{font-size:16px}
+  #lvActivity[open]{padding:12px}
+}

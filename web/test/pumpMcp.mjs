@@ -189,6 +189,12 @@ calls.length=0;
 const review=await read("review_fair_launch",{presale,expected_mint:String(mint),expected_launcher:launcher,
   require_locked_lp:true,require_revoked_authorities:true,require_wallet_cap:true,max_opening_fee_bps:500});
 assert.equal(review.venue,"pump_fun");assert.equal(review.status,"stop");
+assert.deepEqual(review.fairness,open.fairness);
+assert.deepEqual(review.fairness,list.presales[0].fairness);
+assert.equal(review.fairness.notice_seconds,3400);
+assert.equal(review.fairness.scheduled_window_seconds,86700);
+assert.equal(review.fairness.access,"open");
+assert(review.findings.some(x=>x.id==="notice"));
 assert.equal(calls.length,3);
 assert.equal(review.replay.family,"pump");
 assert.equal(review.replay.revision,pin.revision);

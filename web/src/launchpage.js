@@ -11,6 +11,7 @@ import {lpEvidence,lpDisclosure} from "./lpDisclosure.js";
 import {assessLp,lpEligible} from "./lpPolicy.js";
 import {isLpCandidate,poolResolver} from "./protocolLp.js";
 import {liquidityState} from "./presaleVerification.js";
+import {timingSummary,timingPanel,noticePreview} from "./launchTiming.js";
 import {launchEvidencePanel,wireLaunchEvidence} from "./launchEvidencePanel.js";
 import { capSourceFor } from "./walletCapEvidence.js";
 import { icon } from "./ui.js";
@@ -624,6 +625,7 @@ export function launchPage(x) {
     const range = active ? `${priceAt(l.soft)}${l.soft !== l.hard ? ` – ${priceAt(l.hard)}` : ""} ${q}` : "";
     const venue = esc(VENUE_PICK[l.venue]?.[0] || LV.VENUES[l.venue]);
     const ticker = r.name?.symbol ? esc(r.name.symbol) : "Mint";
+    const review=timingSummary(l,r.now);
     const timing = `<div class="lc-when">${phasePill(p)}<span>${icon("clock")}<span>${when}</span></span></div>`;
     // The listing rounds long fractional amounts. Keep the
     // exact figure available and never round a sub-unit contribution to zero.
@@ -659,7 +661,9 @@ export function launchPage(x) {
           <span><span>Soft cap</span><b>${min} ${q}</b></span>
           <span><span>Hard cap</span><b>${max} ${q}</b></span>
           ${active ? `<span><span>${pump?"Est. average price":"Token price"}</span><b>≈ ${range}</b></span>` : ""}
-          <span><span>Allocation</span><b>${l.terms.fill ? "First come, first served" : "Proportional split"}</b></span>
+          <span><span>Advance notice</span><b>${review.notice_seconds===0?"Instant":review.delay}</b></span>
+          <span><span>Scheduled window</span><b>${review.duration}</b></span>
+          <span><span>Allocation</span><b>${review.allocation_mode==="first_come" ? "First come, first served" : review.allocation_mode==="pro_rata" ? "Proportional split" : "Unknown"}</b></span>
           <span><span>Wallet limit</span><b>${l.walletCap ? (l.walletCapBps ? capRate(l.walletCapBps) + "% · " : "")+fmt(l.walletCap,qd)+" "+q : "None"}</b></span>
           <span><span>Liquidity</span><b>${liquidity}</b></span>
           <span><span>Venue</span><b>${venue}</b></span>
@@ -676,11 +680,12 @@ export function launchPage(x) {
         ${timing}
         ${accepted ? `<div class="lc-progress fl-settled">
           <div class="lc-raise"><b class="num">${amount} ${q}</b><small>accepted</small></div>
+          <div class="lc-sub"><span>${review.notice} · ${review.mode}</span></div>
         </div>` : `<div class="lc-progress">
           <div class="lc-raise"><b class="num">${amount} ${q}</b><small>of ${max} ${q}</small><span>${pct(l.raised, l.hard)}</span></div>
           ${miniBar(l)}
           <div class="lc-sub"><span class="${reached ? "good" : ""}">${reached ? icon("check") : ""}Soft cap ${min} ${q}</span>
-          <span>${l.terms.fill ? "First come, first served" : "Pro rata"}</span></div>
+          <span>${review.notice} · ${review.mode}</span></div>
         </div>`}
         <div class="fl-metrics">
           ${cap ? `<div><span title="Estimated market cap at launch using the full supply">Starting cap</span><b>${cap}</b></div>` : ""}
@@ -1415,8 +1420,9 @@ export function launchPage(x) {
     const l = r.l, c = r.cluster, w = me(), p = LV.phase(l, r.now), q = qsym(l), qd = l.quoteDecimals;
     const head = { notice: "Opens soon", open: "Join this Fair Launch", filled: "Hard cap reached", finalize: "Ready to launch", claim: "Your tokens", refund: "Your refund", reclaimed: "Cancelled" }[p];
     const promise = `<ul class="lpromise">${l.walletCap ? `<li>Up to <b>${fmt(l.walletCap, qd, qd)} ${q} per wallet</b> across all deposits, before refunds.${l.walletCapBps ? ` The limit is ${capRate(l.walletCapBps)}% of the larger of the soft cap or the amount already raised. It increases as the raise grows.` : ""}</li>` : ""}<li>${l.terms.fill && l.scheduled ? `Deposits stop at the cap. Launch can start from ${date(l.end)}.` : `Locked until the sale ends, ${date(l.end)}${l.terms.fill ? ", or until it is full" : ""}.`}</li><li>Request a refund if less than ${fmt(l.soft, qd)} ${q} comes in.</li><li>${l.extendedQuote ? (l.terms.fill ? "If a deposit no longer fits, it fails. " : "")+"Issuer fees and hooks also apply to excess and refunds." : l.terms.fill ? `Only the amount that fits under the ${fmt(l.hard, qd, qd)} ${q} maximum is taken.` : `Above the ${fmt(l.hard, qd)} ${q} maximum, the extra comes back to you.`}</li><li>${isTest(c) ? "Devnet: test funds." : "<b>Real funds.</b>"}</li></ul>`;
+    const timing=timingPanel(l,r.now,c==="mainnet-beta",esc);
     const waiting = p === "filled" ? `<p class="note">Deposits have stopped. Anyone can settle from ${date(l.end)}. If nobody finalizes by ${date(l.deadline)}, contributors can claim a refund.</p>` : "";
-    if (!w) return `<div class="card panel you"><h3>${head}</h3>${waiting}<p class="note">${p === "open" ? "Connect a wallet to contribute." : p === "filled" ? "Connect a wallet to see your contribution." : p === "notice" ? `Contributions open ${until(l.start, c)}. Connect a wallet to be ready.` : "Connect a wallet to see your contribution, and claim or refund it."}</p><button class="go" id="lConnect" type="button">Connect a wallet</button>${p === "open" || p === "notice" ? promise : ""}${actions(r)}</div>`;
+    if (!w) return `<div class="card panel you"><h3>${head}</h3>${timing}${waiting}<p class="note">${p === "open" ? "Connect a wallet to contribute." : p === "filled" ? "Connect a wallet to see your contribution." : p === "notice" ? `Contributions open ${until(l.start, c)}. Connect a wallet to be ready.` : "Connect a wallet to see your contribution, and claim or refund it."}</p><button class="go" id="lConnect" type="button">Connect a wallet</button>${p === "open" || p === "notice" ? promise : ""}${actions(r)}</div>`;
     const sh = position(tokenState(r), r.receipts), mine = sh.amount;
     const missed = p === "open" && l.raised < l.soft;
     const est = mine ? `<div class="facts lmine">
@@ -1435,7 +1441,7 @@ export function launchPage(x) {
       <div id="lEst" class="lest" role="status" aria-live="polite"></div>
       <button class="go" id="lContribute" type="button">Review contribution</button>${promise}` : "";
     const gap = r.receiptGap ? '<p class="msg warn" role="alert">Some receipts could not be checked. <button type="button" class="linkbtn" id="lReadAgain">Retry receipt search</button></p>' : "";
-    return `<div class="card panel you"><h3>${head}</h3>${waiting}${gap}${est}${form}${actions(r)}<div id="lMsg" role="alert"></div></div>`;
+    return `<div class="card panel you"><h3>${head}</h3>${timing}${waiting}${gap}${est}${form}${actions(r)}<div id="lMsg" role="alert"></div></div>`;
   }
   function actions(r) {
     const l = r.l, w = me(), p = LV.phase(l, r.now), out = [], c = r.cluster;
@@ -1608,6 +1614,7 @@ export function launchPage(x) {
       button.onclick = () => {
         const target = $(button.dataset.flJump);
         if (!target) return;
+        if(target.id==="lvActivity")target.open=true;
         target.tabIndex = -1;
         target.focus({ preventScroll: true });
         target.scrollIntoView({ block: "start" });
@@ -1686,6 +1693,7 @@ export function launchPage(x) {
       // requests v.a, and the remaining room can still shrink before the wallet signs.
       if (!here() || w !== me() || quoteInput($("lAmount")?.value, qd) !== v.a) return;
       const latest = t.read.l, got = t.amount, proof=lpEvidence(l);
+      const review=timingSummary(latest,t.read.now);
       const pos = position(tokenState(t.read), latest.walletCap ? t.read.receipts : existing ? [...t.read.receipts, ...r.receipts.slice(1)] : [], got);
       const paid = fmt(got, qd, qd), requested = fmt(v.a, qd, qd), debit = latest.extendedQuote ? requested : paid;
       if (!(await x.confirmTx(`Contribute ${debit} ${q}`, [
@@ -1696,6 +1704,7 @@ export function launchPage(x) {
         ...(t.debited>got?[["Token transfer fee",fmt(t.debited-got,qd,qd)+" "+q],["Credited to your receipt",paid+" "+q]]:[]),
         ["You send", latest.extendedQuote ? requested+" "+q : got < v.a ? `${paid} ${q} fits now (requested ${requested} ${q})` : `${paid} ${q}`],
         ["Your total", `${fmt(pos.amount, qd, qd)} ${q}`],
+        ["Sale terms", `${review.notice} · ${review.mode}. ${review.early_access}`],
         ...(latest.customSplit ? [["Token split", `${pct(latest.tPresale, latest.tPresale+latest.tPool)} for contributors after reserves. Pool and sale prices may differ.`]] : []),
         ...(LV.roundsToZero({...latest,raised:latest.raised+got},got+(t.read.receipts[0]?.r.amount ?? 0n)) ? [["Rounding",LV.receiptWarning]] : []),
         ...(latest.venue===PUMP ? [["Pump.fun","One curve purchase after closing. The token is created in that transaction."],
@@ -2520,6 +2529,7 @@ export function launchPage(x) {
           <div class="field"><label for="wEnd">${W.fill && pl.scheduled ? "Earliest launch" : "Closes"}</label>${pick("data-len", W.lenPick, [["1", "After 1 day"], ["3", "After 3 days"], ["7", "After a week"]])}<input id="wEnd" type="datetime-local" value="${esc(W.end)}"></div></div>
         ${pl.start && pl.end ? `<ol class="track">${[["Announce", nowOn(c)], ["Opens", pl.start], [W.fill && pl.scheduled ? "Launch from" : "Closes", pl.end], ["Last day to launch", pl.end + pin.window]].map(([n, tt], i) => `<li class="${i ? "" : "done now"}"><b>${n}</b><span class="num">${date(tt)}</span></li>`).join("")}</ol>` : ""}
         `}
+        ${isTest(c)?"":noticePreview(pl,nowOn(c),W.fill===1)}
         <p class="note">${isTest(c) && !pl.pump ? `Give at least ${span(pin.notice)} of notice. ` : `${pl.immediate ? "" : "Use local times and open within 30 days. "}Allow 24 hours to 30 days for contributions. ${W.fill ? "Deposits stop at the cap. Settlement waits until closing. " : ""}`}Anyone can finalize for ${span(pin.window)} after closing. After that, an unfinished sale opens for refunds. ${pl.walletCapBps ? "A small opening allowance can lower the minimum contribution." : `The minimum contribution is ${minimumText()}.`}</p>`,
       () => `<h3>Choose a liquidity pool</h3>
         <p class="fl-guide">Choose where trading opens if the sale succeeds. Review who can withdraw liquidity and collect trading fees.</p>

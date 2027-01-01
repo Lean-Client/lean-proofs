@@ -8,6 +8,7 @@ import {isLpCandidate,poolResolver} from "./protocolLp.js";
 import {assessLp,lpKeys,lpProofLink,prepareSaleLp} from "./lpPolicy.js";
 import {buildLaunchIndex} from "./launchIndex.js";
 import {reviewSchema,validAddresses,incomplete,reviewSnapshot,report} from "./fairLaunchReview.js";
+import {deriveFairness} from "./fairness.js";
 import { CAP_SOURCE, capBuildMatches, capSourceFor } from "./walletCapEvidence.js";
 import { scheduledSource, scheduledBuildFor, scheduledSourceFor } from "./scheduledEvidence.js";
 import { nativeSource, nativeBuildFor, nativeSourceFor, creatorSource, creatorSourceFor, creatorBuildFor } from "./ammV2Evidence.js";
@@ -202,7 +203,7 @@ export const NOT_COVERED = ["Price: nothing here says what a token is worth.", "
   V5.limits, "How a receiving program uses LP rights, allocations or mint authority."];
 
 /** The tools. `pins`: config.js `launches`; `verify`: config.js `verify` (node URLs by cluster); `fetchFn`. */
-export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = true }) {
+export function launchTools({ pins, verify, launchActivity, fetchFn = fetch, allowCustomRpc = true }) {
   const pinOf = (c) => LV.pinnedLaunches(pins, c);
   const resolver = poolResolver(fetchFn);
   // Enrich read-only responses only. The sale's wire terms and pinned handover
@@ -269,6 +270,7 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
           {mint_authority:r.mint.mintAuthority || null,freeze_authority:r.mint.freezeAuthority || null}) },
       phase: ph, what_now: { notice: "Not open yet.", open: "Open: anyone can buy in.", filled: "Full. Deposits have stopped. Finalization opens at the scheduled close.", finalize: "Closed with its minimum reached: anyone can finalize to open the pool.", claim: "Launched: buyers claim their tokens.", refund: l.extendedQuote ? "Refunds open. Issuer fees or a hook may reduce or block the return." : "Refunds open: every buyer can take back 100%.", reclaimed: "Cancelled by its creator: buyers take their money back." }[ph],
       program: r.program, venue: VENUE_NAME[l.venue], launcher: l.launcher,
+      fairness:deriveFairness(l,r.chainClock ? now : null),
       window: { announced: iso(l.announced), opens_immediately:!!l.instant && l.start === l.announced, duration_seconds:l.end-l.start, opens: iso(l.start), closes: iso(l.end), refunds_from_if_not_finalized: iso(l.deadline), now: iso(now) },
       raise: { currency: q, ...(l.extendedQuote?{extended_quote:true,quote_controls:quotePolicy(l.quoteInfo)}:{}), ...(l.customQuote ? {quote_mint:l.quoteMint,quote_token_program:l.quoteTokenProgram,quote_decimals:qd} : {}), raised: tok(l.raised, qd), minimum: tok(l.soft, qd), maximum: tok(l.hard, qd), ...walletLimit(l),
         ...(l.walletCap ? { wallet_cap_rule: l.walletCapBps ? variableCapRule : capRule } : {}), early_finalization: !!l.terms.fill && !l.scheduled,
@@ -673,7 +675,8 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
     const c = cl(a), pin = pinOf(c);
     return { what: `Announce fixes the Fair Launch terms. Everyone pays one price. ${feeRule} Successful USDC sales use the same percentage in USDC. The remaining funds go to the announced venue and any disclosed protocol allocation. Buyers can request a refund of their receipt balance if the minimum is missed or the sale expires without finalization. Issuer fees, hooks and freezes can reduce or block payouts.`,
       default_venue:defaultVenue(pin),
-      review: "Before contributing, call review_fair_launch on mainnet. Compare independent creator and mint addresses. Reproduce eligible proofs locally.",
+      ...(launchActivity?{activity:"Use investigate_launch_activity for observed credits and possible wallet links after opening. Always distinguish accounts, owners and funding evidence."}:{}),
+      review: "Call review_fair_launch even before opening. Compare independent creator and mint addresses. Set min_notice_seconds to 86400 or 172800 for one or two days of advance notice. Check min_scheduled_window_seconds separately. Use require_pro_rata to exclude first-come sales. Reproduce eligible proofs locally.",
       ...(c==="mainnet-beta" ? {lp_proofs:{tool:"prepare_lp_proof",guide_url:LP_GUIDE,
         scope:"Prepare a Lean statement for a frozen LP controller. Use review_fair_launch to check accepted evidence and current custody separately from a venue lock."}} : {}),
       wallet_caps: "Custom token split, Pump.fun and DLMM releases support optional wallet limits. Other capped sales use a separate program. Check wallet_cap_available and preview_only in plan_presale. Use check_programs to verify the frozen build before signing.",
@@ -766,17 +769,21 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
       }));
     return { cluster, presales, launched, unreadable, truncated:active.length>presales.length };
   }
-  tool("list_presales", "Read Fair Launches, phases, creators, raises, venues, LP terms and flags. Checks LP proofs for up to four newest eligible sales in the results. Use review_fair_launch for a particular sale.", { cluster: P.cluster, phase: { type: "string", enum: PHASES }, rpc: P.rpc }, [], async (a) => {
+  tool("list_presales", "Read Fair Launch notice, scheduled window, allocation mode, phases, creators, raises, venues, LP terms and flags. First-come deposits can fill early. Checks LP proofs for up to four newest eligible sales. Confirm any individual match with review_fair_launch.", { cluster: P.cluster, phase: { type: "string", enum: PHASES }, rpc: P.rpc }, [], async (a) => {
     const { cluster: c, items, unreadable } = await presaleIndex(a);
     const out = items.filter((f) => !a.phase || f.phase === a.phase)
       .map((f) => ({ presale: f.presale, launcher: f.launcher, token: f.token.name ? `${f.token.name} (${f.token.symbol})` : f.token.mint, phase: f.phase, raised: `${f.raise.raised} / min ${f.raise.minimum} / max ${f.raise.maximum} ${f.raise.currency}`,
         ...(f.raise.extended_quote?{extended_quote:true,quote_controls:f.raise.quote_controls}:{}), ...(f.raise.quote_mint?{quote_mint:f.raise.quote_mint,quote_token_program:f.raise.quote_token_program,quote_decimals:f.raise.quote_decimals,wallet_cap_quote:f.raise.wallet_cap_quote}:{}), wallet_cap_sol: f.raise.wallet_cap_sol, wallet_cap_usdc: f.raise.wallet_cap_usdc, wallet_cap_enforced: f.raise.wallet_cap_enforced, wallet_cap_bps:f.raise.wallet_cap_bps,
-        ...(f.pump ? {venue_id:PUMP,mint:f.token.mint,mint_pending:f.token.mint_pending} : {}),
+        program:f.program, mint:f.token.mint, currency:f.raise.currency,
+        fairness:f.fairness, observed_at:f.fairness.observed_at, announced_at:f.fairness.announced_at,
+        notice_seconds:f.fairness.notice_seconds, scheduled_window_seconds:f.fairness.scheduled_window_seconds,
+        allocation_mode:f.fairness.allocation_mode, capacity_rule:f.fairness.capacity_rule,
+        ...(f.pump ? {venue_id:PUMP,mint_pending:f.token.mint_pending} : {}),
         ...(f.pool.lp_program ? {lp_program:f.pool.lp_program} : {}),
         ...(f.pool.lp_proof ? {lp_proof:f.pool.lp_proof} : {}),
         ...(f.pool.submit_lp_proof ? {submit_lp_proof:f.pool.submit_lp_proof} : {}),
         opens: f.window.opens, closes: f.window.closes, venue: f.venue, trading_fee:f.pool.trading_fee, lp: f.pool.lp, flags: f.flags.length, page: f.page }));
-    return { cluster: c, count: out.length, presales: out, unreadable };
+    return { cluster: c, fairness_version:1, count: out.length, presales: out, unreadable };
   });
   // Keep the program data, pool, vaults and NFT in one finalized RPC response.
   // The ordinary reader splits long lists across batches, which can span slots.
@@ -855,7 +862,13 @@ export function launchTools({ pins, verify, fetchFn = fetch, allowCustomRpc = tr
         "After acceptance, call review_fair_launch to inspect pool.lp_proof. Custody needs a separate check after settlement. A proof does not create a venue lock."
       ]};
   });
-  tool("review_fair_launch", "Investigate one mainnet Fair Launch before contributing. From a finalized snapshot check identities, custody, permissions, LP, fees and release hashes against optional requirements. Get the exact local replay command and proof limits. No wallet, transaction, hosted execution or safety verdict.", reviewSchema, ["presale"], async a=>{
+  if(launchActivity)tool("investigate_launch_activity",
+    "Read finalized mainnet deposits, fill times, creator participation, supply and the largest token accounts. Trace a bounded sample of direct pre-deposit SOL transfers. Shared funding may be an exchange. Never infer common ownership. Check history.status, links coverage, review_fair_launch and the underlying transactions.",
+    {presale:reviewSchema.presale},["presale"],async ({presale})=>{
+      need(presale.length<=44 && presale!==M.SYSTEM && validAddresses({presale}),"Enter a mainnet Fair Launch address.");
+      return launchActivity(presale);
+    });
+  tool("review_fair_launch", "Investigate one mainnet Fair Launch at a finalized slot. Check notice, scheduled contribution time, first-come or pro rata terms, identities, custody, authorities, LP, fees and releases against optional requirements. Access is separate from policy. Check findings and proof limits. A snapshot cannot establish historical fill time or common wallet ownership. Read only.", reviewSchema, ["presale"], async a=>{
     need(validAddresses(a),"Use canonical Solana addresses for the sale and optional identities.");
     const c="mainnet-beta";
     try {

@@ -370,7 +370,9 @@ assert.throws(()=>changed({v:2,walletCap:"1",hard:"18446744073.709551616"}));
 assert.throws(()=>changed({v:2,walletCap:"1",handover:true}));
 assert.throws(()=>changed({v:2,walletCap:"1",tm:{...raw.tm,issued:true}}));
 let reads=0;
-const blocked=launchTools({pins:previewPins,verify:{"mainnet-beta":["https://fixture.invalid"]},fetchFn:async()=>{reads++;throw Error("do-not-echo");}});
+let activityCalls=0;
+const blocked=launchTools({pins:previewPins,verify:{"mainnet-beta":["https://fixture.invalid"]},fetchFn:async()=>{reads++;throw Error("do-not-echo");},
+  launchActivity:async presale=>{activityCalls++;return {presale,read_only:true};}});
 for (const value of [null,0.5,false,{},"","0","-1",".009999999","0.0100000001","2.000000001","1e0","1,2"," 1","1 ","18446744073.709551616"]) {
   await reject(blocked,"plan_presale",{...sample,wallet_cap_sol:value});
   assert.throws(()=>changed({v:2,walletCap:value}));
@@ -379,6 +381,15 @@ for (const tool of list) {
   assert.equal(tool.inputSchema.additionalProperties,false);
   await reject(blocked,tool.name,{unknown:"do-not-echo"},/Unknown argument/);
 }
+const activityTool="investigate_launch_activity";
+const activitySale=addr("activity");
+assert.deepEqual(Object.keys(list.find(t=>t.name===activityTool).inputSchema.properties),["presale"]);
+for(const bad of [{},{presale:M.SYSTEM},{presale:"do-not-echo"},{presale:activitySale,cluster:"devnet"},
+  {presale:activitySale,rpc:"https://invalid.example"},{presale:activitySale,wallet:addr("someone")}])
+  await reject(blocked,activityTool,bad);
+assert.equal(activityCalls,0);
+assert.deepEqual(await readResult(blocked,activityTool,{presale:activitySale}),{presale:activitySale,read_only:true});
+assert.equal(activityCalls,1);
 for (const name of ["plan_presale","build_announce"]) {
   const props = list.find(t => t.name === name).inputSchema.properties;
   assert.equal(props.wallet_cap_sol.type,"string");
@@ -442,7 +453,12 @@ for(const bad of [{},{presale:M.SYSTEM},{presale:"do-not-echo"},{presale:prepAdd
 assert.equal(reads,0);
 assert(reviewTool && !("rpc" in reviewTool.inputSchema.properties));
 assert.equal(reviewTool.inputSchema.properties.require_proven_lp_custody.type,"boolean");
+assert.equal(reviewTool.inputSchema.properties.min_notice_seconds.type,"integer");
+assert.equal(reviewTool.inputSchema.properties.min_scheduled_window_seconds.minimum,0);
+assert.equal(reviewTool.inputSchema.properties.require_pro_rata.type,"boolean");
 for(const bad of [{presale:"mint; run"},{presale:addr("review"),rpc:"do-not-echo"},{presale:addr("review"),cluster:"devnet"},
+  {presale:addr("review"),min_notice_seconds:-1},{presale:addr("review"),min_notice_seconds:0.5},
+  {presale:addr("review"),require_pro_rata:"true"},{presale:addr("review"),min_scheduled_window_seconds:31536001},
   {presale:addr("review"),require_proven_lp_custody:1},{presale:addr("review"),lpProof:{policy:"no-sign"}},
   {presale:addr("review"),expected_launcher:"<invalid>"},{presale:addr("review"),max_opening_fee_bps:-1},
   {presale:addr("review"),max_opening_fee_bps:12.5},{presale:addr("review"),require_wallet_cap:1}])
@@ -812,7 +828,22 @@ assert((await readResult(enabled,"check_programs",{})).programs.every(p=>p.sched
 assert.match(status.what_now,/scheduled close/);
 assert.equal(current.raise.early_finalization,true);
 searched=[filled.launch,accepting.launch];
-assert.equal((await readResult(enabled,"list_presales",{phase:"filled"})).count,1);
+const fullList=await readResult(enabled,"list_presales",{phase:"filled"});
+assert.equal(fullList.count,1);
+assert.equal(fullList.fairness_version,1);
+const [fullRow]=fullList.presales;
+assert.equal(fullRow.mint,filled.mint);
+assert.equal(fullRow.program,status.program);
+assert.equal(fullRow.currency,"USDC");
+assert.deepEqual(fullRow.fairness,status.fairness);
+assert.equal(fullRow.fairness.access,"full");
+assert.equal(fullRow.fairness.observed_fill.status,"unknown");
+assert.equal(fullRow.announced_at,status.window.announced);
+assert.equal(fullRow.observed_at,status.window.now);
+assert.equal(fullRow.notice_seconds,99900);
+assert.equal(fullRow.scheduled_window_seconds,200);
+assert.equal(fullRow.allocation_mode,"first_come");
+assert.equal(fullRow.capacity_rule,"stop_at_hard_cap");
 const scheduledFeed=await enabled.previewPresales();
 assert.deepEqual(scheduledFeed.presales.map(p=>[p.phase,p.full,p.currency]),[
   ["open",false,"USDC"], ["filled",true,"USDC"]
@@ -1742,6 +1773,14 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
         const evaluate=options=>readResult(creatorServer,"review_fair_launch",{presale:record.launch,...options});
         const review=await evaluate({expected_mint:record.mint,expected_launcher:current.launcher,require_wallet_cap:true,
           require_revoked_authorities:true,max_opening_fee_bps:200});
+        assert.deepEqual(review.fairness,current.fairness);
+        assert.equal(review.fairness.access,"open");
+        const thresholds=await evaluate({min_notice_seconds:99900,min_scheduled_window_seconds:200,require_pro_rata:true});
+        assert.equal(thresholds.policy_status,fill?"unmet":"met");
+        assert.equal(thresholds.policy.find(x=>x.id==="require_pro_rata").status,fill?"unmet":"met");
+        assert.equal((await evaluate({min_notice_seconds:99901})).policy_status,"unmet");
+        assert.equal((await evaluate({min_scheduled_window_seconds:201})).policy_status,"unmet");
+        assert.equal((await evaluate({min_notice_seconds:0,require_pro_rata:false})).policy_status,"met");
         assert.equal(review.snapshot?.slot,1234);
         assert.equal(review.snapshot.commitment,"finalized");
         assert.equal(review.release.matched,true);
@@ -1760,6 +1799,21 @@ if (process.env.LEAN_LAUNCH_NATIVE) {
         for(const id of ["issuance","freeze","delegate","tax","hook","amm_upgrade"])
           assert(review.findings.some(x=>x.id===id),id);
         if(!usdc && !fill){
+          launchBytes.writeBigUInt64LE(BigInt(now+50),184);
+          launchBytes.writeBigUInt64LE(0n,256);
+          const upcoming=await evaluate({min_notice_seconds:86400,require_pro_rata:true});
+          assert.equal(upcoming.policy_status,"met");
+          assert.equal(upcoming.fairness.access,"not_open_yet");
+          assert.equal(upcoming.status,"stop");
+          assert(upcoming.findings.some(x=>x.id==="phase" && x.severity==="stop"));
+          launchBytes.writeBigUInt64LE(BigInt(now-100),184);
+          launchBytes.writeBigUInt64LE(amt,256);
+          launchBytes.writeBigUInt64LE(0n,176);
+          const missingTime=await evaluate({min_notice_seconds:0});
+          assert.equal(missingTime.policy_status,"unknown");
+          assert.equal(missingTime.fairness.notice_seconds,null);
+          assert.equal(missingTime.fairness.access,"unknown");
+          launchBytes.writeBigUInt64LE(BigInt(now-100000),176);
           for(const options of [{expected_mint:wallet},{expected_launcher:delegate},{max_opening_fee_bps:0}])
             assert.equal((await evaluate(options)).policy_status,"unmet");
           const vault=world.accounts.get(String(L.decodeLaunch(launchBytes).vault)).data;
