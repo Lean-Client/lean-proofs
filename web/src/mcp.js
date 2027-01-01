@@ -868,7 +868,7 @@ export function launchTools({ pins, verify, launchActivity, fetchFn = fetch, all
       ]};
   });
   if(launchActivity)tool("investigate_launch_activity",
-    "Read finalized mainnet deposits, fill times, creator participation, supply and the largest token accounts. Trace a bounded sample of direct pre-deposit SOL transfers. Shared funding may be an exchange. Never infer common ownership. Check history.status, links coverage, review_fair_launch and the underlying transactions.",
+    "Read finalized mainnet deposits, fill times, creator participation, supply and the largest token accounts. Compare indexed minting and burns to escrow at announcement. An earlier mint alone does not imply an insider allocation. Trace a bounded sample of direct pre-deposit SOL transfers. Shared funding may be an exchange. Never infer common ownership. Check history.status, links coverage, review_fair_launch and the underlying transactions.",
     {presale:reviewSchema.presale},["presale"],async ({presale})=>{
       need(presale.length<=44 && presale!==M.SYSTEM && validAddresses({presale}),"Enter a mainnet Fair Launch address.");
       return launchActivity(presale);

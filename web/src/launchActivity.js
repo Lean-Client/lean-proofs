@@ -40,7 +40,7 @@ function unpack(x) {
     append(ix,String(i),1);
     (nests.get(i)||[]).forEach((inner,j)=>append(inner,i+"."+j,inner.stackHeight));
   });
-  return {sig,slot:x.slot,index:idx,time:timestamp(x.blockTime)?x.blockTime:null,calls,
+  return {sig,slot:x.slot,index:idx,time:timestamp(x.blockTime)?x.blockTime:null,calls,keys,
     signers:new Set(m.accountKeys.slice(0,n)),meta:x.meta};
 }
 function native(ix){
@@ -263,6 +263,69 @@ export async function fundingLinks(s,ledger,rpc) {
     limits:"Recipient shares can overlap. Excludes the sender’s deposits. Exchanges and services can fund unrelated wallets. Transfers do not establish common ownership, coordination, or the source of any particular deposit. Indirect and token transfers are outside this check."};
 }
 
+// Compare the ordinary SPL issuance record with actual escrow custody. A
+// separate mint transaction can be routine launch setup. Never infer who
+// controlled the tokens between transactions, or what happened off chain.
+export async function issuance(s,rpc,announcement) {
+  const {l,mint}=s.r;
+  if(l.pump)return {status:"curve",note:"The curve creates its mint at settlement. This pre-announcement check does not cover curve issuance."};
+  const limits="First 80 successful indexed mint transactions through the announcement transaction. Standard SPL MintTo and Burn instructions, including checked variants and inner calls. No complete transfer history, confidential supply accounting or inference about insider access.";
+  let checked=0;
+  try{
+    const token=mint.tokenProgram;
+    check([TOKEN,TOKEN_2022].includes(token)&&int(mint.decimals)&&mint.decimals<=255);
+    const reply=await rpc("getTransactionsForAddress",[l.mint,{...base,limit:PAGE,sortOrder:"asc",
+      filters:{status:"succeeded",slot:{lte:announcement?.slot??s.slot}}}]);
+    check(Array.isArray(reply?.data)&&reply.data.length<=PAGE);
+    let init=null,created=0n,destroyed=0n,last=null,tx=null,anchor=null,prior=0n;
+    const examples=[],seen=new Set();
+    let count=0;
+    for(const x of reply.data){
+      tx=unpack(x);
+      check(Array.isArray(x.meta.innerInstructions)&&tx.slot<=s.slot&&!seen.has(tx.sig)&&
+        (!last||tx.slot>last.slot||tx.slot===last.slot&&tx.index>last.index));
+      seen.add(tx.sig);last=tx;checked++;
+      prior=created-destroyed;
+      for(const ix of tx.calls){
+        if(ix.program===s.prog.program&&ix.keys[0]===l.key){
+          const tag=readData(ix.data,2500)[0];
+          if(tag===0||tag===1){
+            check(init&&!anchor&&tag===(l.quote?1:0)&&ix.keys[1]===l.launcher&&ix.keys[3]===l.vault&&ix.keys[4]===l.mint);
+            anchor=reference({...tx,path:ix.path});
+          }
+        }
+        if(ix.program!==token||!ix.keys.slice(0,2).includes(l.mint))continue;
+        const d=readData(ix.data,6000),tag=d[0],at=reference({...tx,path:ix.path});
+        if([0,20].includes(tag)&&ix.keys[0]===l.mint){
+          check(!init&&d.length>=35&&d[1]===mint.decimals);
+          init=at;continue;
+        }
+        const add=tag===7||tag===14;
+        if((!add&&tag!==8&&tag!==15)||ix.keys[add?0:1]!==l.mint)continue;
+        check(init&&ix.keys.length>=3&&(tag<14?d.length===9:d.length===10&&d[9]===mint.decimals));
+        const amount=d.readBigUInt64LE(1),account=ix.keys[add?1:0];
+        check(address(account));
+        if(add)created+=amount;else destroyed+=amount;
+        check(created>=destroyed);
+        count++;
+        if(examples.length<8)examples.push({...at,kind:add?"mint":"burn",token_account:account,base_units:String(amount)});
+      }
+      if(anchor)break;
+    }
+    check(init&&anchor&&(!announcement||["signature","slot","transaction_index","instruction"].every(k=>anchor[k]===announcement[k])));
+    const vault=tx.meta.postTokenBalances.filter(b=>tx.keys[b.accountIndex]===l.vault);
+    check(vault.length===1&&vault[0].mint===l.mint&&vault[0].programId===token&&
+      vault[0].uiTokenAmount.decimals===mint.decimals&&/^[0-9]{1,20}$/.test(vault[0].uiTokenAmount.amount));
+    const escrow=BigInt(vault[0].uiTokenAmount.amount),allocated=l.tPresale+l.tPool+l.tTeam+l.tProtocol;
+    const net=created-destroyed;
+    return {status:escrow===allocated&&net===allocated&&allocated>0n?"matched":"mismatch",
+      limits,transactions_checked:checked,initialized:init,announcement:anchor,
+      before_announcement_tx:String(prior),minted:String(created),burned:String(destroyed),
+      net_issued:String(net),escrow_after_announcement_tx:String(escrow),allocated:String(allocated),
+      decimals:mint.decimals,event_count:count,examples};
+  }catch{return {status:"unknown",transactions_checked:checked,limits};}
+}
+
 function distribution(s) {
   const {l,mint,now}=s.r;
   if(l.pump)return {basis:"pump_curve",mint_pending:!!mint.pending,
@@ -282,10 +345,10 @@ export async function investigate(s,rpc,holderSample){
   check(s.b.frozen&&s.b.match&&!s.b.problem&&!s.b.authority&&s.prog.build===s.liveHash&&address(l.key)&&
     address(l.mint)&&address(l.launcher)&&int(s.slot)&&timestamp(now)&&Math.abs(Date.now()/1000-now)<100);
   const [ledger,holders]=await Promise.all([deposits(s,rpc),holderSample(s,rpc)]);
-  const links=await fundingLinks(s,ledger,rpc);
+  const [links,issue]=await Promise.all([fundingLinks(s,ledger,rpc),issuance(s,rpc,ledger.history.announcement)]);
   return {version:1,read_only:true,cluster:"mainnet-beta",presale:l.key,program:s.prog.program,mint:l.mint,
     launcher:l.launcher,slot:s.slot,observed_at:timestamp(now),sale_sha256:s.saleHash,
-    history:ledger.history,links,holders,distribution:distribution(s),
+    history:ledger.history,links,holders,issuance:issue,distribution:distribution(s),
     maps:{bubblemaps:mint.pending?null:"https://v2.bubblemaps.io/map?address="+l.mint+"&chain=solana",
       insightx:"https://app.insightx.network/atlas?network=sol"},
     scope:"Finalized sale plus separately indexed history. Only reconciled credited amounts have shares. Current largest accounts are sampled separately and can include pooled funds. External maps are optional links. No inference about beneficial owners. No transaction prepared."};

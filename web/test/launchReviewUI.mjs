@@ -50,6 +50,19 @@ test("wallet links give a source, sampling scope and an exact transfer, not iden
   small.history.creator_bps=0;
   assert.match(html(small),/lt;0.01%/);
 });
+test("issuance reports distinguish pre-existing tokens from the final announcement escrow",()=>{
+  const s=sample();
+  s.issuance={status:"matched",decimals:6,before_announcement_tx:"1000000000000",minted:"1000000000003",burned:"3",
+    escrow_after_announcement_tx:"1000000000000",allocated:"1000000000000",initialized:{signature:sig},announcement:{signature:sig}};
+  assert.match(html(s),/Tokens existed before/);
+  assert.match(html(s),/1,000,000\.000003/);
+  s.issuance.status="mismatch";
+  assert.match(html(s),/escrow differed/);
+  s.issuance.minted="<img>";
+  assert.throws(()=>html(s));
+  s.issuance.status="unknown";
+  assert.match(html(s),/Issuance history could not/);
+});
 test("partial history, unknown holders and an unsupported map URL stay qualified",()=>{
   const s=sample();
   s.history.status="partial";

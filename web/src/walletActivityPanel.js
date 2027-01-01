@@ -81,6 +81,29 @@ function holderBreakdown(holders,acct) {
     ${rows?`<details class="lv-source"><summary>Owner addresses and shares</summary><ul>${rows}</ul></details>`:""}`;
 }
 
+function issuanceSummary(issue){
+  if(!issue||issue.status==="curve")return "";
+  if(!["matched","mismatch"].includes(issue.status))return "<p>Issuance history could not be confirmed through the announcement.</p>";
+  const n=issue.decimals;
+  requireData(count(n)&&n<=255);
+  const units=text=>{
+    requireData(typeof text==="string"&&/^\d{1,24}$/.test(text));
+    const v=text.padStart(n+1,"0");
+    return (n?v.slice(0,-n):v).replace(/\B(?=(\d{3})+(?!\d))/g,",")+(n?("."+v.slice(-n)).replace(/\.?0+$/,""):"");
+  };
+  const rows=[["Before announcement transaction",issue.before_announcement_tx],
+    ["Minted through announcement",issue.minted],["Burned through announcement",issue.burned],
+    ["In escrow after announcement",issue.escrow_after_announcement_tx],["Announced allocation",issue.allocated]];
+  const matched=issue.status==="matched";
+  return `<details class="lv-source"${matched?"":" open"}>
+    <summary>${matched?"Issuance and launch escrow matched":"Issuance or escrow differed from the announced amount"}</summary>
+    <p>${issue.before_announcement_tx==="0"?"No earlier outstanding supply was observed.":"Tokens existed before the announcement transaction."} Earlier minting can be part of launch setup.</p>
+    <ul>${rows.map(([name,value])=>`<li>${name} <b>${units(value)}</b></li>`).join("")}</ul>
+    <p>${txLink(issue.initialized?.signature,"Mint initialized")} · ${txLink(issue.announcement?.signature,"Escrow at announcement")}</p>
+    <p>Standard mint and burn instructions in up to 80 indexed transactions. This does not establish who had prior trading access or who controls the tokens today.</p>
+  </details>`;
+}
+
 function allocationSummary(d) {
   if(d?.basis!=="announced_base_units")return "";
   const delta=typeof d.supply_change==="string" && /^-?\d{1,20}$/.test(d.supply_change)?BigInt(d.supply_change):null;
@@ -122,7 +145,8 @@ export function activityReport(report,r,acct,now=Date.now()){
   return `<p class="lv-snapshot">Activity snapshot · slot ${slot} · ${clock(observed)}</p>
     <h4>${heading}</h4>${historySummary(h,r.l.terms.fill===1,acct)}
     <h4>Funding links</h4>${funding}
-    <h4>Current supply</h4>
+    <h4>Supply at launch and today</h4>
+    ${issuanceSummary(report.issuance)}
     ${sampled?balances:`<p>${balances}</p>`}
     ${allocationSummary(report.distribution)}
     ${holders?.status==="pending"?"":`<p class="lv-external">

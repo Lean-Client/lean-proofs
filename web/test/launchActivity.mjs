@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {deposits,fundingLinks,investigate} from '../src/launchActivity.js';
-import {SYSTEM,TOKEN,b58encode} from '../src/market.js';
+import {deposits,fundingLinks,investigate,issuance} from '../src/launchActivity.js';
+import {SYSTEM,TOKEN,TOKEN_2022,b58encode} from '../src/market.js';
 import handler from '../api/launch-activity.js';
 import {activityService} from '../src/activityService.js';
 
@@ -31,6 +31,38 @@ const credit=(id,time,wallet,amount,request=amount)=>tx(id,time,wallet,[[program
 const first=credit(8,start,a,nano);
 const second=credit(9,start+192,b,nano,3n*nano);
 const answer=rows=>async()=>({data:rows});
+test("mint, checked burn, escrow and atomic announcements use transaction boundaries",async()=>{
+ for(const tokenProgram of [TOKEN,TOKEN_2022]){
+  const s=saleState({tPresale:700n,tPool:300n,tProtocol:0n,tTeam:0n});
+  s.r.mint={tokenProgram,decimals:6};
+  const checkAmount=(tag,amount)=>{const d=Buffer.alloc(10);d[0]=tag;d[9]=6;d.writeBigUInt64LE(amount,1);return b58encode(d)};
+  const initialize=[tokenProgram,[mint],b58encode(Buffer.from([20,6,...Buffer.alloc(33)]))];
+  const issue=[tokenProgram,[mint,ata,creator],checkAmount(14,1200n)];
+  const burn=[tokenProgram,[ata,mint,creator],checkAmount(15,200n)];
+  const announce=[program,[sale,creator,ata,vault,mint],data(0)];
+  const extra=[tokenProgram,[mint,ata,creator],data(7,100n)];
+  const escrow=(x,amount="1000")=>{
+   x.meta.postTokenBalances=[{mint,programId:tokenProgram,accountIndex:x.transaction.message.accountKeys.indexOf(vault),uiTokenAmount:{decimals:6,amount}}];
+   return x;
+  };
+  const early=tx(1,start-300,creator,[initialize,issue,burn]);
+  const end=escrow(tx(2,start-240,creator,[announce]));
+  const review=(rows,anchor)=>issuance(s,answer(rows),anchor);
+  const q=await review([early,end]);
+  assert.equal(q.status,"matched");assert.equal(q.before_announcement_tx,"1000");
+  assert.equal(q.minted,"1200");assert.equal(q.burned,"200");assert.equal(q.escrow_after_announcement_tx,"1000");
+  const atomic=await review([escrow(tx(2,start-240,creator,[initialize,issue,burn,announce]))]);
+  assert.equal(atomic.status,"matched");assert.equal(atomic.before_announcement_tx,"0");
+  assert.equal((await review([escrow(tx(2,start-240,creator,[initialize,issue,burn,announce,extra]))])).status,"mismatch");
+  assert.equal((await review([early,escrow(structuredClone(end),"999")])).status,"mismatch");
+  assert.equal((await review([early,end],{...q.announcement,slot:1})).status,"unknown");
+  for(const rows of [[early],[end],[early,early,end],[end,early],[escrow(tx(1,start,creator,[announce,initialize,issue,burn]))]]){
+   assert.equal((await review(rows)).status,"unknown");
+  }
+  s.r.l.pump=true;
+  assert.equal((await issuance(s,async()=>assert.fail())).status,"curve");
+ }
+});
 const run=(rows,s=saleState())=>deposits(s,answer(rows));
 test("reconcile actual capped credits, not gross request, with a duplicate, donation and clipped fill",async()=>{
  const donation=tx(5,start-10,creator,[[SYSTEM,[creator,sale],sys(4n*nano)]]);
